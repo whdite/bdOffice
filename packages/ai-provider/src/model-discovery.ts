@@ -1,4 +1,6 @@
 import { aiFetch } from './fetch'
+import { invalidApiKey } from './api-key'
+import { imageProviderMeta } from './image-providers'
 import { getProviderAdapter } from './registry'
 import { MAX_CATALOG_MODELS, isModelId, modelCatalogBaseUrl } from './model-catalog'
 import type { AiModelListErrorCode, AiModelListRequest, AiModelListResponse } from './types'
@@ -44,6 +46,55 @@ function supportsChat(value: unknown, now: number): boolean {
       name,
     ) && !/^gemini-.*(?:image|tts|audio)/iu.test(name)
   )
+}
+
+function imageSupport(
+  id: string,
+  row: Record<string, unknown>,
+  provider: string,
+): 'yes' | 'unknown' | undefined {
+  const name = id.split('/').at(-1)!.toLowerCase()
+  const methods = row.supportedGenerationMethods
+  if (
+    Array.isArray(methods) &&
+    !methods.includes('generateContent') &&
+    !(name.startsWith('imagen-') && methods.includes('predict'))
+  )
+    return
+  if (provider === 'qwen' && /^wan[0-9.-]/.test(name)) return // separate asynchronous API
+  const capabilities = record(row.capabilities)
+  const generation =
+    capabilities.image_generation ?? capabilities.text_to_image ?? capabilities.imageGeneration
+  if (
+    generation === false ||
+    (generation !== true && /(?:^|[-_])(?:inpaint|outpaint|upscaler?|edit)(?:$|[-_])/.test(name))
+  )
+    return
+  const output =
+    record(row.architecture).output_modalities ??
+    record(row.modalities).output_modalities ??
+    row.output_modalities ??
+    row.outputModalities
+  if (Array.isArray(output))
+    return output.some((x) => String(x).toLowerCase() === 'image') ? 'yes' : undefined
+  if (
+    generation === true ||
+    ['text-to-image', 'image_generation'].includes(String(row.task ?? row.type))
+  )
+    return 'yes'
+  if (
+    /^(?:gpt-image|chatgpt-image|dall-e|imagen-|gemini-.*image|doubao-seedream|seedream|qwen-image|grok-imagine-image|flux[.-]|stable-diffusion|cogview|image-0)/i.test(
+      name,
+    )
+  )
+    return 'yes'
+  if (
+    provider === 'custom' &&
+    !/^(?:gpt-|o[1-9](?:-|$)|gemini-|qwen|deepseek|claude|text-|embedding|bge-|rerank|tts-|whisper|sora|veo-|llama|glm-|vision)/i.test(
+      name,
+    )
+  )
+    return 'unknown'
 }
 
 async function readJson(response: Response, signal: AbortSignal): Promise<unknown> {
@@ -106,19 +157,37 @@ export async function listModelsForProvider(
     ) {
       throw new DiscoveryError('invalid_request')
     }
-    let adapter
-    try {
-      adapter = getProviderAdapter(request.provider)
-    } catch {
-      throw new DiscoveryError('unsupported_provider')
-    }
+    if (
+      request.capability !== undefined &&
+      request.capability !== 'image' &&
+      request.capability !== 'chat'
+    )
+      throw new DiscoveryError('invalid_request')
+    const image = request.capability === 'image'
+    const imageMeta = image ? imageProviderMeta(request.provider) : undefined
+    if (image && !imageMeta) throw new DiscoveryError('unsupported_provider')
     const apiKey = request.config.apiKey.trim()
+    if (invalidApiKey(apiKey)) throw new DiscoveryError('invalid_key')
     if (!apiKey && request.provider !== 'custom') throw new DiscoveryError('missing_key')
     let endpoint
-    try {
-      endpoint = adapter.resolveEndpoint({ ...request.config, apiKey, model: '' })
-    } catch {
-      throw new DiscoveryError('invalid_base_url')
+    if (imageMeta) {
+      endpoint = {
+        baseUrl: request.config.baseUrl?.trim() || imageMeta.defaultBaseUrl,
+        protocol:
+          imageMeta.id === 'gemini' ? 'gemini' : imageMeta.id === 'qwen' ? 'dashscope' : 'openai',
+      }
+    } else {
+      let adapter
+      try {
+        adapter = getProviderAdapter(request.provider)
+      } catch {
+        throw new DiscoveryError('unsupported_provider')
+      }
+      try {
+        endpoint = adapter.resolveEndpoint({ ...request.config, apiKey, model: '' })
+      } catch {
+        throw new DiscoveryError('invalid_base_url')
+      }
     }
     const baseUrl = modelCatalogBaseUrl(endpoint.baseUrl)
     if (!baseUrl) throw new DiscoveryError('invalid_base_url')
@@ -134,7 +203,13 @@ export async function listModelsForProvider(
       headers['x-goog-api-key'] = apiKey
       url.searchParams.set('pageSize', '1000')
     } else if (apiKey) headers.Authorization = `Bearer ${apiKey}`
+    if (endpoint.protocol === 'dashscope') {
+      url.searchParams.set('page_size', '100')
+      url.searchParams.set('page_no', '1')
+    }
     const models = new Set<string>()
+    const unclassified = new Set<string>()
+    let received = 0
     const cursors = new Set<string>()
     const now = options.now?.() ?? Date.now()
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -159,17 +234,33 @@ export async function listModelsForProvider(
       }
       const raw = await readJson(response, controller.signal)
       const payload = record(raw)
+      const native = endpoint.protocol === 'dashscope' ? record(payload.output) : {}
       const rows =
-        endpoint.protocol === 'gemini' ? payload.models : Array.isArray(raw) ? raw : payload.data
+        endpoint.protocol === 'gemini'
+          ? payload.models
+          : (native.models ?? (Array.isArray(raw) ? raw : payload.data))
       if (!Array.isArray(rows)) throw new DiscoveryError('invalid_response')
       if (rows.length > MAX_CATALOG_MODELS) throw new DiscoveryError('too_large')
       for (const value of rows) {
-        if (!supportsChat(value, now)) continue
         const row = record(value)
-        const id = String(row.id ?? row.name).replace(/^models\//u, '')
-        if (id === apiKey) continue
+        const id = String(row.id ?? row.model ?? row.name ?? '').replace(/^models\//u, '')
+        if (!isModelId(id) || id === apiKey) continue
+        if (image) {
+          if (typeof row.shutdown_date === 'string' && Date.parse(row.shutdown_date) <= now)
+            continue
+          const support = imageSupport(id, row, request.provider)
+          if (support === 'unknown') unclassified.add(id)
+          if (support !== 'yes') continue
+        } else if (!supportsChat(value, now)) continue
         models.add(id)
         if (models.size > MAX_CATALOG_MODELS) throw new DiscoveryError('too_large')
+      }
+      received += rows.length
+      if (received > MAX_CATALOG_MODELS) throw new DiscoveryError('too_large')
+      if (typeof native.total === 'number' && received < native.total) {
+        if (!rows.length) throw new DiscoveryError('invalid_response')
+        url.searchParams.set('page_no', String(page + 2))
+        continue
       }
       const next =
         endpoint.protocol === 'gemini'
@@ -179,8 +270,19 @@ export async function listModelsForProvider(
             : undefined
       if (next === undefined || next === null || next === '') {
         if (payload.has_more === true) throw new DiscoveryError('invalid_response')
-        if (!models.size) throw new DiscoveryError('empty_list')
-        return { ok: true, catalog: { baseUrl, models: [...models].sort(), fetchedAt: now } }
+        const ids = [...(models.size ? models : unclassified)].sort()
+        if (!ids.length) throw new DiscoveryError('empty_list')
+        const suggestedModel =
+          image && models.size
+            ? models.has(imageMeta!.defaultModel)
+              ? imageMeta!.defaultModel
+              : ids[0]
+            : undefined
+        return {
+          ok: true,
+          catalog: { baseUrl, models: ids, fetchedAt: now },
+          ...(suggestedModel ? { suggestedModel } : {}),
+        }
       }
       if (typeof next !== 'string' || next.length > 2048 || cursors.has(next)) {
         throw new DiscoveryError('invalid_response')

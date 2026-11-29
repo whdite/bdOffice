@@ -46,6 +46,8 @@ const readers = new Set([
   'get_selection',
   'read_context',
   'list_tools',
+  'list_inserted_text',
+  'search_images',
 ])
 
 // Tools on the current document. File creation, network/media and extension tools keep their own gate.
@@ -87,17 +89,92 @@ const edits = new Set([
   'edit_annotation',
   'remove_annotation',
   'plan_page',
+  'add_form_mark',
+  'add_note',
+  'reply_note',
+  'delete_image',
+  'crop_image',
+  'flip_image',
+  'rotate_image',
+  'set_image_opacity',
+  'remove_image_background',
+  'transform_image',
+  'delete_inserted_text',
+  'delete_markup',
+  'edit_inserted_text',
+  'move_inserted_text',
+  'move_text_block',
+  'fill_form_field',
+  'insert_blank_page',
+  'delete_page',
+  'rotate_page',
 ])
+
+const external = new Set([
+  'generate_image',
+  'analyze_media',
+  'create_document',
+  'merge_attached_workbooks',
+  'split_pdf',
+  'split_pages',
+  'merge_pages',
+  'replace_pages',
+  'extract_pages',
+  'crop_pages',
+  'set_page_size',
+  'save_style_template',
+  'run_cli',
+  'run_genoffice',
+  'generate_deck',
+  'regenerate_slide',
+  'insert_image',
+  'insert_web_image',
+  'replace_image',
+])
+
+export function declaredEditorToolCapability(
+  call: Pick<AgentToolCall, 'name' | 'input'>,
+  editor?: string,
+): ToolCapability | undefined {
+  if (readers.has(call.name)) return 'read'
+  if (
+    (call.name === 'run_cli' || call.name === 'run_genoffice') &&
+    Array.isArray(call.input.args)
+  ) {
+    const args = call.input.args
+    if (
+      args.length &&
+      args.every(
+        (a) =>
+          typeof a === 'string' &&
+          (!a.startsWith('-') || ['--json', '--full', '--help'].includes(a)),
+      ) &&
+      (['info', 'guide', 'help'].includes(args[0]) ||
+        (['docs', 'sheet', 'slides'].includes(args[0]) && ['read', 'check'].includes(args[1])))
+    )
+      return 'read'
+  }
+  if (
+    call.name === 'plan_deck' ||
+    (editor === 'docs' && call.name === 'apply_ops' && call.input.dryRun === true)
+  )
+    return 'preview'
+  if (call.name === 'set_watermark' && typeof call.input.image === 'string') return 'external'
+  if (call.name === 'generate_mindmap' || call.name === 'insert_picture') return 'edit'
+  if (
+    ['docs', 'slides', 'pdf'].includes(editor ?? '') &&
+    ['insert_image', 'insert_web_image', 'replace_image'].includes(call.name)
+  )
+    return 'edit'
+  if (edits.has(call.name)) return 'edit'
+  return external.has(call.name) ? 'external' : undefined
+}
 
 export function editorToolCapability(
   call: Pick<AgentToolCall, 'name' | 'input'>,
   editor?: string,
 ): ToolCapability {
-  if (readers.has(call.name)) return 'read'
-  // Only the Docs executor guarantees this flag validates without writing.
-  if (editor === 'docs' && call.name === 'apply_ops' && call.input.dryRun === true) return 'preview'
-  if (call.name === 'set_watermark' && typeof call.input.image === 'string') return 'external'
-  return edits.has(call.name) ? 'edit' : 'external'
+  return declaredEditorToolCapability(call, editor) ?? 'external'
 }
 
 // The visible Word rollback restores the body snapshot. Independent Word parts and external effects require a separate decision.

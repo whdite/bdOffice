@@ -523,10 +523,7 @@ export interface MarkdownApi {
     model?: string
     size?: string
     aspectRatio?: string
-  }): Promise<{
-    url?: string
-    error?: string
-  }>
+  }): Promise<import('@genoffice/ai-provider').AiImageResult>
 }
 
 export interface UserSkillEntry {

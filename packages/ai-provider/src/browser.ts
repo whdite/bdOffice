@@ -25,6 +25,15 @@ export {
 export type { AiImageProviderConfig, AiImageProviderId } from './types'
 
 export { activeProvider } from './providers'
+export { invalidApiKey } from './api-key'
+export {
+  MODEL_CATALOG_TTL_MS,
+  chatModelOptions,
+  isModelId,
+  modelCatalogBaseUrl,
+  normalizeModelIds,
+  usableModelCatalog,
+} from './model-catalog'
 
 export { normalizeCustomProfile } from './custom-profile'
 export { endpointSupportsVision } from './registry'

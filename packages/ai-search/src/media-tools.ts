@@ -16,8 +16,9 @@ import {
   defaultAiSettings,
   generateImageWithProvider,
   generateImageForSettings,
-  imageConfigurationError,
-  resolveImageSettings,
+  imageConfigForRequest,
+  ImageProviderError,
+  type AiImageResult,
   resolveAiSettings,
   type AiSettings,
   type LegacyAiSettings,
@@ -344,33 +345,52 @@ async function generateConfiguredImage(
   op: GenerateImageToolOp,
   prompt: string,
   mediaRoots: readonly string[],
-): Promise<{ url?: string; error?: string }> {
-  const images = resolveImageSettings(settings.imageGeneration, settings)
-  const config = { ...images.providers[images.provider], ...(op.model ? { model: op.model } : {}) }
-  const invalid = imageConfigurationError(images.provider, config)
-  if (invalid) return { error: invalid }
+): Promise<AiImageResult> {
+  const reject = (error: string): AiImageResult => ({ error, requestEffect: 'not_applied' })
   const refs = op.referenceImageUrls ?? []
-  if (!Array.isArray(refs) || refs.length > 8)
-    return { error: 'Provide at most 8 reference images.' }
+  if (!Array.isArray(refs) || refs.length > 8) return reject('Provide at most 8 reference images.')
   if (!refs.length && !op.transparentBackground) {
-    return generateImageForSettings(settings, prompt, {
+    const result = await generateImageForSettings(settings, prompt, {
       ...(op.model ? { model: op.model } : {}),
       ...(op.size || op.imageSize ? { size: op.size || op.imageSize } : {}),
       ...(op.aspectRatio ? { aspectRatio: op.aspectRatio } : {}),
     })
+    if (result.url?.startsWith('data:image/') && result.url.length > 4096) {
+      const match = /^data:(image\/(?:png|jpeg|gif|webp));base64,/i.exec(result.url)
+      if (match) {
+        try {
+          return {
+            ...result,
+            url: storeGeneratedImage(
+              Buffer.from(result.url.slice(match[0].length), 'base64'),
+              match[1]!,
+            ),
+          }
+        } catch {
+          return {
+            error: 'Image was generated but could not be cached locally.',
+            requestEffect: 'applied',
+          }
+        }
+      }
+    }
+    return result
   }
+  const images = await imageConfigForRequest(settings, op.model)
+  if (!images.ok) return reject(images.error)
+  const config = images.config
   // Never silently send the reference/transparency request to a different vendor.
   if (
     op.transparentBackground &&
     (!['openai', 'custom'].includes(images.provider) || !/gpt-image/i.test(config.model))
   )
-    return { error: 'The configured image model does not support native transparent PNG output.' }
+    return reject('The configured image model does not support native transparent PNG output.')
   if (refs.length && images.provider === 'qwen')
-    return { error: 'The configured Qwen image adapter supports text-to-image only.' }
+    return reject('The configured Qwen image adapter supports text-to-image only.')
   const references: MediaBlob[] = []
   let referenceBytes = 0
   for (const ref of refs) {
-    if (typeof ref !== 'string') return { error: 'Reference image URLs must be strings.' }
+    if (typeof ref !== 'string') return reject('Reference image URLs must be strings.')
     const image = await loadMediaReference(ref, 20 * 1024 * 1024, mediaRoots)
     referenceBytes += image.bytes.byteLength
     if (
@@ -379,35 +399,56 @@ async function generateConfiguredImage(
       image.bytes.byteLength > 20 * 1024 * 1024 ||
       referenceBytes > 64 * 1024 * 1024
     )
-      return { error: 'Reference images exceed the image input limit.' }
+      return reject('Reference images exceed the image input limit.')
     references.push(image)
   }
-  const image = await generateImageWithProvider(
-    images.provider,
-    {
-      apiKey: config.apiKey,
-      baseUrl: config.baseUrl ?? '',
-      imageModel: config.model,
-      analysisModel: '',
-    },
-    { prompt, aspectRatio: op.aspectRatio, references, transparent: op.transparentBackground },
-  )
-  return { url: storeGeneratedImage(image.bytes, image.mime) }
+  try {
+    const image = await generateImageWithProvider(
+      images.provider,
+      {
+        apiKey: config.apiKey,
+        baseUrl: config.baseUrl ?? '',
+        imageModel: config.model,
+        analysisModel: '',
+      },
+      { prompt, aspectRatio: op.aspectRatio, references, transparent: op.transparentBackground },
+    )
+    try {
+      return { url: storeGeneratedImage(image.bytes, image.mime) }
+    } catch {
+      return {
+        error: 'Image was generated but could not be cached locally.',
+        requestEffect: 'applied',
+      }
+    }
+  } catch (error) {
+    if (error instanceof ImageProviderError)
+      return error.generatedUrl
+        ? { url: error.generatedUrl }
+        : { error: error.message, requestEffect: error.requestEffect }
+    return { error: errorText(error), requestEffect: 'unknown' }
+  }
 }
 
 export async function generateImageTool(
   settingsPath: string,
   op: GenerateImageToolOp,
   options: MediaToolOptions = {},
-): Promise<{ url?: string; error?: string }> {
+): Promise<AiImageResult> {
   const prompt = String(op.prompt ?? '').trim()
-  if (!prompt) return { error: 'prompt must not be empty' }
+  if (!prompt) return { error: 'prompt must not be empty', requestEffect: 'not_applied' }
   const mediaRoots = options.mediaRoots ?? NO_MEDIA_ROOTS
   const settings = readAiSettingsFile(settingsPath)
   const byok = activeMediaConfig(settings, 'image')
   try {
-    if (options.allowGsk === false)
-      return await generateConfiguredImage(settings, op, prompt, mediaRoots)
+    if (options.allowGsk === false) {
+      // Exceptions escaping this branch come from reference loading before provider dispatch.
+      try {
+        return await generateConfiguredImage(settings, op, prompt, mediaRoots)
+      } catch (error) {
+        return { error: errorText(error), requestEffect: 'not_applied' }
+      }
+    }
     if (!byok) {
       const gate = gskGate(settings, options.notLoggedInError ?? GSK_NOT_LOGGED_IN_ERROR)
       if (gate) return gate

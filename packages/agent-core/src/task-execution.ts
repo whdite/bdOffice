@@ -51,6 +51,7 @@ export interface AgentTaskExecution {
   ): Promise<void>
   /** Undefined when the task has no on-disk deliverable requirement. */
   checkSaved?(): Promise<boolean | undefined>
+  recordGeneratedImage?(permit: TaskToolPermit, asset: string): Promise<void>
   pendingWordParts?(): Promise<string[]>
   /** Host checks the actual deliverables against this brief, without another user decision. */
   checkDelivery?(): Promise<string[]>

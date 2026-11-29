@@ -51,6 +51,7 @@ export interface AiModelCatalog {
 
 export type AiModelListErrorCode =
   | 'invalid_request'
+  | 'invalid_key'
   | 'missing_key'
   | 'invalid_base_url'
   | 'unsupported_provider'
@@ -66,13 +67,14 @@ export type AiModelListErrorCode =
   | 'network'
 
 export interface AiModelListRequest {
+  capability?: 'chat' | 'image'
   requestId: string
   provider: AiProviderId
   config: Pick<AiProviderConfig, 'apiKey' | 'baseUrl'>
 }
 
 export type AiModelListResponse =
-  | { ok: true; catalog: AiModelCatalog }
+  | { ok: true; catalog: AiModelCatalog; suggestedModel?: string }
   | { ok: false; errorCode: AiModelListErrorCode; status?: number }
 
 export interface AiProviderMeta {
@@ -192,6 +194,8 @@ export interface AiImageProviderConfig {
   apiKey: string
   model: string
   baseUrl?: string | undefined
+  customModels?: string[] | undefined
+  modelCatalog?: AiModelCatalog | undefined
 }
 
 export interface AiImageSettings {
@@ -221,10 +225,14 @@ export interface AiImageRequest {
   model?: string
 }
 
-export interface AiImageResponse {
-  ok: boolean
+/** A returned URL is a generation receipt. A failed HTTP call can have an unknown upstream effect. */
+export interface AiImageResult {
   url?: string
   error?: string
+  requestEffect?: 'not_applied' | 'applied' | 'unknown'
+}
+export interface AiImageResponse extends AiImageResult {
+  ok: boolean
 }
 
 /** pre-provider settings shape (single OpenAI-compatible endpoint); migrated into "custom" */

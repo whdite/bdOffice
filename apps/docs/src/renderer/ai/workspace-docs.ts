@@ -1,3 +1,4 @@
+import { documentCommandError } from '../../../../shell/src/shared/document-tool-contracts'
 import type { Editor } from '@tiptap/core'
 import {
   executeWordOperation,
@@ -134,4 +135,17 @@ export async function workspaceWordOperation(editor: Editor, command: Record<str
     exclusiveWordDraft: result.exclusiveWordDraft,
     description: result.output,
   }
+}
+
+export async function mutateWorkspaceWord(editor: Editor, command: Record<string, unknown>) {
+  const invalid = documentCommandError('docx', command)
+  if (invalid)
+    return { ok: false, changed: 0, effect: 'not_applied' as const, description: invalid }
+  const native = command.kind === 'word_tool' ? command : workspaceWordCommand(editor, command)
+  if (typeof native === 'string')
+    return { ok: false, changed: 0, effect: 'not_applied' as const, description: native }
+  const result = await workspaceWordOperation(editor, native)
+  return command.kind === 'replace_text' && result.ok && !result.changed
+    ? { ...result, ok: false, description: 'No matching document text.' }
+    : result
 }

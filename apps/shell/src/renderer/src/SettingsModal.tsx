@@ -18,6 +18,7 @@ import {
   AI_SEARCH_PROVIDERS,
   resolveAiSearchSettings,
   imageConfigurationError,
+  invalidApiKey,
   imageProviderMeta,
   resolveImageSettings,
 } from '@genoffice/ai-provider/browser'
@@ -486,7 +487,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
     )
     if (userEdit) touch()
   }
-  const updateImageConfig = (patch: Partial<AiImageProviderConfig>) => {
+  const updateImageConfig = (patch: Partial<AiImageProviderConfig>, userEdit = true) => {
     if (
       !settings?.imageGeneration ||
       Object.entries(patch).every(
@@ -506,12 +507,21 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
           ...images,
           providers: {
             ...images.providers,
-            [images.provider]: { ...images.providers[images.provider], ...patch },
+            [images.provider]: {
+              ...images.providers[images.provider],
+              ...patch,
+              ...((patch.apiKey !== undefined &&
+                patch.apiKey !== images.providers[images.provider].apiKey) ||
+              (patch.baseUrl !== undefined &&
+                patch.baseUrl !== images.providers[images.provider].baseUrl)
+                ? { modelCatalog: undefined }
+                : {}),
+            },
           },
         },
       }
     })
-    touch()
+    if (userEdit) touch()
   }
   const commitMaxTokens = () => {
     if (maxTokensDraft === null || !settings) return
@@ -523,6 +533,15 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
   }
   const save = async () => {
     if (!settings || saving) return
+    if (page === 'images' && settings.imageGeneration) {
+      const images = settings.imageGeneration,
+        current = images.providers[images.provider]
+      if (invalidApiKey(current.apiKey)) {
+        setFeedback({ kind: 'err', text: copy.modelErrors.invalid_key })
+        document.getElementById('set-ai-image-key')?.focus()
+        return
+      }
+    }
     const next =
       maxTokensDraft === null
         ? settings
@@ -876,31 +895,17 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
                 </p>
               </div>
             )}
-            <div className="set-field">
-              <div className="set-field-text">
-                <div className="set-field-stack">
-                  <label className="set-field-label" htmlFor="set-ai-image-model">
-                    {copy.imageModel}
-                  </label>
-                  <div className="set-field-desc">{copy.imageModelHint}</div>
-                </div>
-              </div>
-              <input
-                id="set-ai-image-model"
-                className="set-input"
-                type="text"
-                list="set-ai-image-model-options"
-                value={imageConfig.model}
-                placeholder={imageMeta.defaultModel || 'image-model-id'}
-                spellCheck={false}
-                onChange={(event) => updateImageConfig({ model: event.target.value.trim() })}
-              />
-              <datalist id="set-ai-image-model-options">
-                {imageMeta.models.map((model) => (
-                  <option key={model} value={model} />
-                ))}
-              </datalist>
-            </div>
+            <ApiModelPicker
+              key={'image-' + images.provider}
+              capability="image"
+              provider={images.provider}
+              config={imageConfig}
+              meta={imageMeta}
+              label={copy.imageModel}
+              lang={lang}
+              settledRevision={modelDiscoveryRevision}
+              onChange={updateImageConfig}
+            />
             <div className="set-field">
               <div className="set-field-text">
                 <div className="set-field-stack">
@@ -919,6 +924,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
                 spellCheck={false}
                 autoComplete="off"
                 onChange={(event) => updateImageConfig({ apiKey: event.target.value.trim() })}
+                onBlur={() => setModelDiscoveryRevision((value) => value + 1)}
               />
             </div>
             <div className="set-field">
@@ -938,6 +944,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
                 placeholder={imageMeta.defaultBaseUrl || 'https://…/v1'}
                 spellCheck={false}
                 onChange={(event) => updateImageConfig({ baseUrl: event.target.value.trim() })}
+                onBlur={() => setModelDiscoveryRevision((value) => value + 1)}
               />
             </div>
             <p className="set-field-desc set-ai-note">{copy.imageCheckHint}</p>

@@ -17,6 +17,43 @@ import type { ActiveSheetInfo, FrozenSelection } from './tools'
 import { NO_REDACTIONS, placeholderSource, type RedactionIndex } from './redact'
 
 /** The App refs the readers need; passed per call so they never go stale. */
+/** Univer's cell snapshot does not include the native drawing layer. Keep the saved visual
+ * identities, pending additions and edits without embedding picture bytes in task checkpoints. */
+export function workbookDrawingState(state: LazyWorkbookState | null) {
+  if (!state) return []
+  const journal = state.editJournal
+  return [...state.file.visuals, ...journal.visualAdds].flatMap((visual) => {
+    const edit = journal.visualEdits.get(visual.id)
+    if (edit?.remove) return []
+    const chart = visual.chart
+    return [
+      {
+        id: visual.id,
+        sheetId: visual.sheetId,
+        kind: visual.kind,
+        chartPath: visual.chartPath,
+        anchor: edit?.anchor ?? visual.anchor,
+        ...(edit ? { edit } : {}),
+        ...(chart
+          ? {
+              chart: {
+                title: journal.chartEdits.get(visual.chartPath ?? visual.id)?.title ?? chart.title,
+                types: chart.chartTypes,
+                barDirection: chart.barDirection,
+                series: chart.series.map((s) => ({
+                  name: s.name,
+                  valuesRef: s.valuesRef,
+                  categoriesRef: s.categoriesRef,
+                })),
+                edits: journal.chartEdits.get(visual.chartPath ?? visual.id),
+              },
+            }
+          : {}),
+      },
+    ]
+  })
+}
+
 export interface WorkbookReadContext {
   univerRef: { readonly current: UniverRuntime | null }
   lazyWorkbookRef: { readonly current: LazyWorkbookState | null }
@@ -405,12 +442,12 @@ export function getActiveSheetInfo(
       merges: worksheet.getMergedRanges().map((range) => range.getA1Notation()),
       // Session-added charts have no chart part yet; their visual id
       // doubles as the edit_chart path.
-      charts: [...state.file.visuals, ...state.editJournal.visualAdds]
+      charts: workbookDrawingState(state)
         .filter((visual) => visual.kind === 'chart' && (visual.chartPath || visual.chart))
         .map((visual) => ({
           path: visual.chartPath ?? visual.id,
           title: visual.chart?.title ?? '',
-          types: visual.chart?.chartTypes.join('+') ?? '',
+          types: visual.chart?.edits?.chartType ?? visual.chart?.types.join('+') ?? '',
           sheetId: visual.sheetId,
         })),
     }

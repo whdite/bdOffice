@@ -16,6 +16,7 @@ import {
 } from './shared'
 import { gskImageSearch, gskWebSearch, hasGskAuth } from './gsk'
 import { parallelMcpSearch } from './parallel-mcp'
+import { invalidApiKey, INVALID_API_KEY } from '@genoffice/ai-provider'
 
 export type { ImageSearchResult, WebSearchResult } from './shared'
 export * from './gsk'
@@ -200,6 +201,9 @@ export async function webSearch(
 ): Promise<WebSearchResponse> {
   const o = normalizeOptions(options)
   const { query: q, max } = normalizeSearchArgs(query, maxResults)
+  const key =
+    o.prefer === 'parallel' ? o.parallelKey : o.prefer === 'tavily' ? o.tavilyKey : o.serperKey
+  if (key && invalidApiKey(key)) return { results: [], method: 'error', error: INVALID_API_KEY }
   // useGsk=false: the user turned Genspark cloud tools off or picked their own
   // search key — skip straight to the keyed/free backends
   if (o.useGsk && hasGskAuth()) {
@@ -251,6 +255,7 @@ export async function imageSearch(
   }
   // Tavily and Parallel have no image endpoint; Serper is the only keyed image backend
   const key = o.serperKey
+  if (key && invalidApiKey(key)) return { images: [], method: 'error', error: INVALID_API_KEY }
   if (key) {
     try {
       const resp = await fetchWithTimeout('https://google.serper.dev/images', {

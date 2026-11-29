@@ -1,3 +1,5 @@
+import { invalidApiKey } from './api-key'
+import { normalizeModelCatalog, normalizeModelIds } from './model-catalog'
 import type {
   AiImageProviderConfig,
   AiImageProviderId,
@@ -109,10 +111,14 @@ export function resolveImageSettings(
     const providers = record(raw.providers)
     for (const meta of AI_IMAGE_PROVIDERS) {
       const config = record(providers[meta.id])
+      const modelCatalog = normalizeModelCatalog(config.modelCatalog)
+      const customModels = normalizeModelIds(config.customModels, 100)
       result.providers[meta.id] = {
         apiKey: string(config.apiKey),
         model: string(config.model, meta.defaultModel),
         baseUrl: string(config.baseUrl),
+        ...(modelCatalog ? { modelCatalog } : {}),
+        ...(customModels.length ? { customModels } : {}),
       }
     }
     return result
@@ -150,7 +156,7 @@ export function resolveImageSettings(
 }
 
 /** Local validation only: does not authenticate or make a billable request. */
-export function imageConfigurationError(
+export function imageEndpointError(
   provider: AiImageProviderId,
   config: AiImageProviderConfig,
   language = 'en',
@@ -161,10 +167,10 @@ export function imageConfigurationError(
     return zh
       ? '不支持此生图服务，请重新选择厂商。'
       : `Unsupported image-generation provider: ${provider}`
-  if (!config.model.trim())
+  if (invalidApiKey(config.apiKey))
     return zh
-      ? '请填写生图模型 ID。'
-      : 'Configure an image-generation model in Settings → AI models → Image generation.'
+      ? '生图 API Key 含有无效字符。请在设置的生图密钥栏填写服务商密钥。'
+      : 'Invalid image API key. Enter the provider key using printable ASCII in the image generation settings.'
   if (provider !== 'custom' && !config.apiKey.trim()) {
     return zh
       ? `请填写 ${meta.label} 的生图 API Key。`
@@ -195,4 +201,19 @@ export function imageConfigurationError(
       : 'Configure a valid image API Base URL (including https://).'
   }
   return undefined
+}
+
+export function imageConfigurationError(
+  provider: AiImageProviderId,
+  config: AiImageProviderConfig,
+  language = 'en',
+) {
+  return (
+    imageEndpointError(provider, config, language) ??
+    (!config.model.trim()
+      ? /^zh(?:-|$)/u.test(language)
+        ? '请填写生图模型 ID。'
+        : 'Configure an image-generation model in Settings → AI models → Image generation.'
+      : undefined)
+  )
 }

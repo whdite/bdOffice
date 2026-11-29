@@ -1,3 +1,4 @@
+import { IMAGE_VARIATION, finishImageTool } from '@genoffice/agent-core'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import type { AgentToolCall, AgentToolDef, ToolExecution } from '@genoffice/agent-core'
 import type { OutlineNode } from '../OutlinePanel'
@@ -190,10 +191,7 @@ export interface PdfAiDeps {
     model?: string
     size?: string
     aspectRatio?: string
-  }): Promise<{
-    url?: string
-    error?: string
-  }>
+  }): Promise<import('@genoffice/ai-provider').AiImageResult>
   /** Download a URL (main-process, SSRF-guarded) and re-encode as PNG; null on failure */
   fetchImage(url: string): Promise<{ png: string; width: number; height: number } | null>
   /** Session watermark / header-footer configuration; null when none is queued */
@@ -683,6 +681,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        variation: IMAGE_VARIATION,
         prompt: {
           type: 'string',
           description:
@@ -2900,21 +2899,21 @@ async function imageSearchTool(
 async function generateImageTool(
   deps: PdfAiDeps,
   input: Record<string, unknown>,
+  call: AgentToolCall,
 ): Promise<ToolExecution> {
   const summary = t('aiToolGenImage')
   const prompt = String(input.prompt ?? '').trim()
-  if (!prompt) return err('prompt must not be empty', summary)
+  if (!prompt) return { ...err('prompt must not be empty', summary), effect: 'not_applied' }
   const r = await deps.generateImage({
     prompt,
     model: input.model === undefined ? undefined : String(input.model),
     size: input.size === undefined ? undefined : String(input.size),
     aspectRatio: input.aspect_ratio === undefined ? undefined : String(input.aspect_ratio),
   })
-  if (!r.url) return err(`image generation failed: ${r.error ?? 'unknown error'}`, summary)
-  return {
-    output: `Generated image URL: ${r.url}\nInsert it into the document with insert_image.`,
+  return finishImageTool(call, r, summary, (url) => ({
+    output: `Generated image URL: ${url}\nInsert it into the document with insert_image.`,
     summary,
-  }
+  }))
 }
 
 async function insertImageTool(
@@ -3702,7 +3701,7 @@ export async function executePdfTool(
     case 'image_search':
       return imageSearchTool(deps, input)
     case 'generate_image':
-      return generateImageTool(deps, input)
+      return generateImageTool(deps, input, call)
     case 'list_page_images':
       return listPageImagesTool(deps, input)
     case 'insert_image':

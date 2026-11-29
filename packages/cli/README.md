@@ -5,6 +5,7 @@ The CLI creates, reads, edits, converts and renders Office documents with the sa
 ```sh
 bigdogoffice --version
 bigdogoffice info report.docx --json
+bigdogoffice create --type docx --from report.md --word-brief layout.txt --out formatted.docx
 bigdogoffice docs read report.docx --full --json
 bigdogoffice sheet read budget.xlsx --range A1:D20 --json
 bigdogoffice slides read proposal.pptx --full --json

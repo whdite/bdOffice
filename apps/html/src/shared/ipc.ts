@@ -329,10 +329,10 @@ export interface HtmlApi {
   /** Download an image URL in the main process (CORS-free, scheme/target validated) */
   fetchImage(url: string): Promise<ImageData | null>
   /** Independent image-provider generation through the HTML-owned channel. */
-  aiGenerateImage(op: { prompt: string; aspectRatio?: string }): Promise<{
-    url?: string
-    error?: string
-  }>
+  aiGenerateImage(op: {
+    prompt: string
+    aspectRatio?: string
+  }): Promise<import('@genoffice/ai-provider').AiImageResult>
 }
 
 export interface UserSkillEntry {

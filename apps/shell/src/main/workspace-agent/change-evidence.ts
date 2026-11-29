@@ -274,6 +274,20 @@ export async function observeDocument(
         sheets = record(book.sheets),
         styles = record(book.styles)
       if (!book.sheets || typeof book.sheets !== 'object') incomplete = true
+      for (const raw of array(book.bigdogDrawings)) {
+        const drawing = record(raw),
+          id = text(drawing.id),
+          sheet = text(record(sheets[text(drawing.sheetId)]).name)
+        if (!id) continue
+        const category =
+          drawing.kind === 'chart' ? 'chart' : drawing.kind === 'image' ? 'image' : 'layout'
+        add(
+          'drawing:' + id,
+          { kind: 'resource', category, name: id, sheet },
+          text(record(drawing.chart).title),
+          drawing,
+        )
+      }
       const order = Array.isArray(book.sheetOrder) ? book.sheetOrder.map(text) : Object.keys(sheets)
       for (const sheetId of order) {
         const sheet = record(sheets[sheetId]),
@@ -434,6 +448,8 @@ export async function observeDocument(
     content: hash(
       stable(
         units
+          // Native drawing IDs are session-local. Package drawing changes are verified separately.
+          .filter((unit) => !unit.key.startsWith('drawing:'))
           .map((unit) => {
             const location = unit.location
             const address =

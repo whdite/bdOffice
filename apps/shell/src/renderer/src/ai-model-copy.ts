@@ -14,7 +14,9 @@ export function aiModelCopy(lang: string) {
         imageHint: '所有编辑器共用，与对话模型独立配置。',
         imageProvider: '生图厂商',
         imageModel: '生图模型 ID',
-        imageModelHint: '填写已开通的生图型号。',
+        imageModelHint: '自动获取上游生图型号，也可手动填写已开通的模型。',
+        noImageModels: '上游没有列出可用的生图型号，可手动填写。',
+        imageModelsSaved: '保留已选型号。型号留空时自动选用上游确认的生图型号。',
         imageKey: '生图 API Key',
         imageKeyHint: '独立于对话 API；账号订阅不包含生图 API 额度。',
         imageBase: '生图 API 地址',
@@ -47,6 +49,7 @@ export function aiModelCopy(lang: string) {
           'GPT-6 Astra 在此 API 配置下暂不支持工具调用，请使用账号登录或其他模型。',
         modelErrors: {
           invalid_request: '模型查询请求无效。',
+          invalid_key: 'API Key 含有无效字符，请检查密钥栏。',
           missing_key: '请先填写该厂商的 API Key。',
           invalid_base_url: '请填写有效的 API 基础地址，不要在地址中包含密码、查询参数或片段。',
           unsupported_provider: '该服务商暂不支持模型发现。',
@@ -81,7 +84,10 @@ export function aiModelCopy(lang: string) {
         imageHint: 'Shared by all editors, configured independently of chat.',
         imageProvider: 'Image provider',
         imageModel: 'Image-generation model ID',
-        imageModelHint: 'Enter an enabled image-generation model.',
+        imageModelHint: 'Fetch available image models or enter an enabled model ID.',
+        noImageModels: 'No image models listed. You can enter an enabled model ID.',
+        imageModelsSaved:
+          'Keeps your selected model. An empty field can use a confirmed upstream image model.',
         imageKey: 'Image API key',
         imageKeyHint:
           'Saved independently of the chat API. Subscription sign-in does not grant access or credits for this API.',
@@ -119,6 +125,7 @@ export function aiModelCopy(lang: string) {
           'GPT-6 Astra cannot use tools with this API configuration yet. Use account sign-in or another model.',
         modelErrors: {
           invalid_request: 'Invalid model discovery request.',
+          invalid_key: 'The API key contains invalid characters. Check the key field.',
           missing_key: 'Enter the provider API key first.',
           invalid_base_url:
             'Enter a valid API base URL without credentials, query parameters or fragments.',

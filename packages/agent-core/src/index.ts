@@ -15,6 +15,8 @@ export type {
   ToolExecution,
 } from './types'
 export { composeSkills } from './skill'
+export { embeddingRaster } from './embedded-raster'
+export { finishImageTool, isGeneratedAssetUrl, IMAGE_VARIATION } from './generated-image-receipt'
 export {
   deliveryInstruction,
   DOCUMENT_DELIVERY_GUIDE,
@@ -26,6 +28,7 @@ export {
 } from './document-delivery'
 export {
   editorToolCapability,
+  declaredEditorToolCapability,
   isRoundWordEdit,
   isObservation,
   recoveryForCapability,

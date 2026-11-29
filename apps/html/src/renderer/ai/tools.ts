@@ -1,3 +1,4 @@
+import { IMAGE_VARIATION, finishImageTool } from '@genoffice/agent-core'
 import type { AgentSkill, AgentToolCall, AgentToolDef, ToolExecution } from '@genoffice/agent-core'
 import { t } from '../i18n/locale'
 import type { ElementEntry, ParseMap } from '../document/parse-map'
@@ -424,6 +425,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        variation: IMAGE_VARIATION,
         prompt: {
           type: 'string',
           description: 'detailed English description of the image to generate',
@@ -729,57 +731,58 @@ export function createHtmlSkillCore(access: HtmlDocAccess): {
   const generateImage = async (call: AgentToolCall): Promise<ToolExecution> => {
     const summary = t('aiToolGenImage')
     const prompt = String(call.input.prompt ?? '').trim()
-    if (!prompt) return { output: 'prompt must not be empty', isError: true, summary }
+    if (!prompt)
+      return { output: 'prompt must not be empty', isError: true, effect: 'not_applied', summary }
     const aspectRatio = String(call.input.aspectRatio ?? '').trim()
     const generated = await window.htmlApi.aiGenerateImage({
       prompt,
       ...(aspectRatio ? { aspectRatio } : {}),
     })
-    // never write after the user hit stop (generation may resolve long after the abort)
-    if (currentSignal?.aborted)
-      return { output: 'stopped by the user; the image was not inserted', isError: true, summary }
-    if (!generated.url)
-      return { output: generated.error ?? 'image generation failed', isError: true, summary }
-    const { src, where } = await persistImageSrc(generated.url)
-    if (currentSignal?.aborted)
-      return { output: 'stopped by the user; the image was not inserted', isError: true, summary }
-    // the generation + download can take long: user edits made meanwhile must
-    // keep the freshness baseline stale, so only our own insertion marks it seen
-    if (stale()) return { output: STALE_MESSAGE, isError: true, summary }
-    const alt = String(call.input.alt ?? '').trim()
-    const img = `<img src="${escAttr(src)}"${alt ? ` alt="${escAttr(alt)}"` : ''} style="max-width: 100%;">`
-    const selectedSid = access.getSelectedSid()
-    const op = insertOp(
-      access.getMap(),
-      selectedSid !== null ? access.getMap().bySid.get(selectedSid) : undefined,
-      img,
-    )
-    if (!op)
+    return finishImageTool(call, generated, summary, async (url) => {
+      // never write after the user hit stop (generation may resolve long after the abort)
+      if (currentSignal?.aborted)
+        return { output: 'stopped by the user; the image was not inserted', isError: true, summary }
+      const { src, where } = await persistImageSrc(url)
+      if (currentSignal?.aborted)
+        return { output: 'stopped by the user; the image was not inserted', isError: true, summary }
+      // the generation + download can take long: user edits made meanwhile must
+      // keep the freshness baseline stale, so only our own insertion marks it seen
+      if (stale()) return { output: STALE_MESSAGE, isError: true, summary }
+      const alt = String(call.input.alt ?? '').trim()
+      const img = `<img src="${escAttr(src)}"${alt ? ` alt="${escAttr(alt)}"` : ''} style="max-width: 100%;">`
+      const selectedSid = access.getSelectedSid()
+      const op = insertOp(
+        access.getMap(),
+        selectedSid !== null ? access.getMap().bySid.get(selectedSid) : undefined,
+        img,
+      )
+      if (!op)
+        return {
+          output: 'the document has no element to anchor an image to',
+          isError: true,
+          summary,
+        }
+      const result = access.applyOps([op], 'generate_image')
+      if (!result.ok)
+        return {
+          output: result.errors.map((e) => `${e.kind.toUpperCase()}: ${e.message}`).join('\n'),
+          isError: true,
+          summary,
+        }
+      markSeen()
+      const at = lineOf(access.getText(), result.ranges[0]![0])
+      const landed =
+        where === 'assets'
+          ? `saved as ${src}`
+          : where === 'inline'
+            ? 'inlined as a data URL because the document has no saved location yet'
+            : `hot-linked (${src}); the host may expire it`
       return {
-        output: 'the document has no element to anchor an image to',
-        isError: true,
-        summary,
+        output: `Inserted the image at L${at} (${landed}). Document is now version ${access.getVersion()}.`,
+        mutated: true,
+        summary: t('aiToolGenImageDone'),
       }
-    const result = access.applyOps([op], 'generate_image')
-    if (!result.ok)
-      return {
-        output: result.errors.map((e) => `${e.kind.toUpperCase()}: ${e.message}`).join('\n'),
-        isError: true,
-        summary,
-      }
-    markSeen()
-    const at = lineOf(access.getText(), result.ranges[0]![0])
-    const landed =
-      where === 'assets'
-        ? `saved as ${src}`
-        : where === 'inline'
-          ? 'inlined as a data URL because the document has no saved location yet'
-          : `hot-linked (${src}); the host may expire it`
-    return {
-      output: `Inserted the image at L${at} (${landed}). Document is now version ${access.getVersion()}.`,
-      mutated: true,
-      summary: t('aiToolGenImageDone'),
-    }
+    })
   }
 
   return {

@@ -125,6 +125,7 @@ const BLOCKER =
   /[?？]|(?:无法|不能|未能|没有权限|需要你|请先|尚未|未完成|失败)|\b(?:cannot|can't|unable|need you|please provide|please save|not completed|failed)\b/i
 
 export interface EditorResponseIssue {
+  required?: boolean
   correction: string
   fallback: string
 }
@@ -162,6 +163,27 @@ export function verifyEditorResponse(
 ): EditorResponseIssue | null {
   if (executed.some((call) => call.denied)) return null
   const zh = /[\u3400-\u9fff]/u.test(instruction)
+  const wantsImagePlaced =
+    !CONSULT.test(instruction) &&
+    !/(?:不要|无需|不用|不必|自己|手动|do not|don't|manually)\s*(?:将.{0,15})?(?:插入|添加|insert|embed)/i.test(
+      instruction,
+    ) &&
+    /(?:插入|放入|嵌入|插到|添加|insert|embed|place|add).{0,35}(?:图|image|picture|文档|document|slide|sheet)|(?:图片|图像|image|picture).{0,28}(?:插入|放入|嵌入|insert|embed)/is.test(
+      instruction,
+    )
+  if (
+    wantsImagePlaced &&
+    executed.some((c) => c.name === 'generate_image' && c.externalEffect === 'applied') &&
+    !executed.some((c) => c.placedImage)
+  )
+    return {
+      required: true,
+      correction:
+        'The provider already generated the image. Reuse its returned asset in the requested document with a placement tool and verify it. Do not call generate_image again.',
+      fallback: zh
+        ? '图片已生成，文档内的插入结果尚未核实。'
+        : 'The image was generated. Placement in the document was not verified.',
+    }
   let lastMutation = -1
   executed.forEach((call, index) => {
     if (call.mutated || call.effect === 'applied') lastMutation = index

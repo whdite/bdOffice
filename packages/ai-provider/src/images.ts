@@ -1,6 +1,12 @@
-import { aiFetch } from './fetch'
+import { aiFetch, failedBeforeConnect } from './fetch'
 import { httpBodyDetail } from './http-error'
-import { imageConfigurationError, imageProviderMeta, resolveImageSettings } from './image-providers'
+import {
+  imageConfigurationError,
+  imageEndpointError,
+  imageProviderMeta,
+  resolveImageSettings,
+} from './image-providers'
+import { listModelsForProvider } from './model-discovery'
 import type {
   AiImageProviderConfig,
   AiImageProviderId,
@@ -137,6 +143,17 @@ function requestFor(
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   if (meta.protocol === 'gemini-image') {
     headers['x-goog-api-key'] = config.apiKey.trim()
+    const model = config.model.replace(/^models\//u, '')
+    if (model.startsWith('imagen-')) {
+      return {
+        url: `${base}/models/${encodeURIComponent(model)}:predict`,
+        headers,
+        body: {
+          instances: [{ prompt }],
+          parameters: { sampleCount: 1, ...geminiImageConfig(options, ratio, model) },
+        },
+      }
+    }
     return {
       url: `${base}/models/${encodeURIComponent(config.model.replace(/^models\//u, ''))}:generateContent`,
       headers,
@@ -202,9 +219,30 @@ function imageResponse(provider: AiImageProviderId, value: unknown): AiImageResp
     str(body.error) ||
     str(itemError.message) ||
     (body.code ? str(body.message) || str(body.code) : '')
-  if (detail) return { ok: false, error: detail }
+  if (detail) {
+    const code = str(error.code) || str(error.status) || str(itemError.code) || str(body.code)
+    return {
+      ok: false,
+      error: detail,
+      requestEffect:
+        /^(?:invalid[_-]?(?:api[_-]?key|argument|request)|permission_denied|unauthenticated|model_not_found)$/i.test(
+          code,
+        )
+          ? 'not_applied'
+          : 'unknown',
+    }
+  }
 
   if (provider === 'gemini') {
+    const prediction = record(list(body.predictions)[0])
+    if (
+      typeof prediction.bytesBase64Encoded === 'string' &&
+      /^image\/(?:png|jpeg|webp)$/.test(str(prediction.mimeType) || 'image/png')
+    )
+      return {
+        ok: true,
+        url: `data:${str(prediction.mimeType) || 'image/png'};base64,${prediction.bytesBase64Encoded}`,
+      }
     const candidate = record(list(body.candidates)[0])
     const parts = list(record(candidate.content).parts).map(record)
     for (const part of parts) {
@@ -216,7 +254,11 @@ function imageResponse(provider: AiImageProviderId, value: unknown): AiImageResp
         return { ok: true, url: `data:${mime};base64,${data}` }
     }
     const reason = str(record(body.promptFeedback).blockReason) || str(candidate.finishReason)
-    return { ok: false, error: `Gemini returned no image data${reason ? ` (${reason})` : ''}.` }
+    return {
+      ok: false,
+      error: `Gemini returned no image data${reason ? ` (${reason})` : ''}.`,
+      requestEffect: record(body.promptFeedback).blockReason ? 'not_applied' : 'unknown',
+    }
   }
   if (provider === 'qwen') {
     const choice = record(list(record(body.output).choices)[0])
@@ -244,50 +286,104 @@ async function generateImage(
   options: AiImageOptions,
 ): Promise<AiImageResponse> {
   const cleanPrompt = prompt.trim()
-  if (!cleanPrompt) return { ok: false, error: 'prompt must not be empty' }
+  if (!cleanPrompt)
+    return { ok: false, error: 'prompt must not be empty', requestEffect: 'not_applied' }
   const config = { ...savedConfig, model: options.model?.trim() || savedConfig.model.trim() }
   const error = imageConfigurationError(provider, config)
-  if (error) return { ok: false, error }
+  if (error) return { ok: false, error, requestEffect: 'not_applied' }
+  let dispatched = false
   try {
     options.signal?.throwIfAborted()
     const request = requestFor(provider, config, cleanPrompt, options)
     const watchdog = createStreamWatchdog(options.signal, AI_CHAT_RESPONSE_TIMEOUT_MS)
     return await watchdog.guard(async () => {
-      const response = await aiFetch(request.url, {
-        method: 'POST',
-        signal: watchdog.signal,
-        headers: request.headers,
-        body: JSON.stringify(request.body),
-      })
+      watchdog.signal.throwIfAborted()
+      dispatched = true
+      const response = await aiFetch(
+        request.url,
+        {
+          method: 'POST',
+          signal: watchdog.signal,
+          headers: request.headers,
+          body: JSON.stringify(request.body),
+        },
+        { replay: false },
+      )
       watchdog.touch()
       if (!response.ok)
         return {
           ok: false,
           error: `HTTP ${response.status}: ${httpBodyDetail(await response.text())}`,
+          requestEffect: [400, 401, 403, 404, 405, 413, 415, 422, 429].includes(response.status)
+            ? 'not_applied'
+            : 'unknown',
         }
       let body: unknown
       try {
         body = await response.json()
       } catch {
         watchdog.signal.throwIfAborted()
-        return { ok: false, error: 'Image endpoint returned an invalid JSON response' }
+        return {
+          ok: false,
+          error: 'Image endpoint returned an invalid JSON response',
+          requestEffect: 'unknown',
+        }
       }
       watchdog.signal.throwIfAborted()
-      return imageResponse(provider, body)
+      const result = imageResponse(provider, body)
+      return result.ok ? result : { ...result, requestEffect: result.requestEffect ?? 'unknown' }
     })
   } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : String(error),
+      requestEffect: dispatched && !failedBeforeConnect(error) ? 'unknown' : 'not_applied',
+    }
   }
 }
 
 /** Canonical editor path: chat models, vision inputs and subscription runtimes do not select the image API. */
-export function generateImageForSettings(
+export async function imageConfigForRequest(
+  settings: AiSettings,
+  override?: string,
+  signal?: AbortSignal,
+) {
+  const images = resolveImageSettings(settings.imageGeneration, settings)
+  const provider = images.provider,
+    saved = images.providers[provider]
+  const config = { ...saved, model: override?.trim() || saved.model.trim() }
+  const invalid = imageEndpointError(provider, config)
+  if (invalid) return { ok: false as const, error: invalid }
+  if (!config.model) {
+    const result = await listModelsForProvider(
+      { requestId: 'image-generation', capability: 'image', provider, config },
+      signal ? { signal } : {},
+    )
+    if (!result.ok || !result.suggestedModel)
+      return {
+        ok: false as const,
+        error:
+          'No image model selected. Select an upstream image model or enter its ID in the image generation settings.' +
+          (result.ok ? '' : ' (' + result.errorCode + ')'),
+      }
+    config.model = result.suggestedModel
+  }
+  return { ok: true as const, provider, config }
+}
+
+export async function generateImageForSettings(
   settings: AiSettings,
   prompt: string,
   options: AiImageOptions = {},
 ): Promise<AiImageResponse> {
+  if (!prompt.trim())
+    return { ok: false, error: 'prompt must not be empty', requestEffect: 'not_applied' }
   const images = resolveImageSettings(settings.imageGeneration, settings)
-  return generateImage(images.provider, images.providers[images.provider], prompt, options)
+  if (options.model?.trim() || images.providers[images.provider].model.trim())
+    return generateImage(images.provider, images.providers[images.provider], prompt, options)
+  const selection = await imageConfigForRequest(settings, options.model, options.signal)
+  if (!selection.ok) return { ok: false, error: selection.error, requestEffect: 'not_applied' }
+  return generateImage(selection.provider, selection.config, prompt, options)
 }
 
 /** Backward-compatible call shapes for editor extensions; never interpret a chat model as an image model. */

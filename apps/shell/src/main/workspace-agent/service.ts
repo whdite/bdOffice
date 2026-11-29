@@ -318,7 +318,9 @@ function chineseWorkspaceLanguage(language: string | undefined): boolean {
 function localizeWorkspaceAgentText(text: string, language: string | undefined): string {
   if (!chineseWorkspaceLanguage(language)) return text
   const exact: Record<string, string> = {
-    task_effect_requires_review: '请核对本对话中上一步操作的结果，然后继续。',
+    task_effect_requires_review: '这项写入仍缺少确定回执。可以在原对话核对，也可以先处理其他文件。',
+    task_resource_requires_review:
+      '这项写入仍缺少确定回执。可以在原对话核对，也可以先处理其他文件。',
     'Run Windows shell command': '运行 Windows Shell 命令',
     'Run workspace command': '运行工作区命令',
     'Confirm destructive action': '确认破坏性操作',

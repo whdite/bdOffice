@@ -2901,9 +2901,13 @@ export const aiSettingsInputSchema = z
           z.string(),
           z
             .object({
-              apiKey: z.string(),
-              model: z.string(),
-              baseUrl: z.string().optional(),
+              ...aiProviderConfigSchema.pick({
+                apiKey: true,
+                model: true,
+                baseUrl: true,
+                modelCatalog: true,
+                customModels: true,
+              }).shape,
             })
             .strict(),
         ),
@@ -3476,10 +3480,7 @@ export interface ImageSearchResponse {
   error?: string
 }
 
-export interface GenerateImageResult {
-  url?: string
-  error?: string
-}
+export type GenerateImageResult = import('@genoffice/ai-provider').AiImageResult
 
 /// A workbook's data connections that can be refreshed: a web query fills a
 /// range on a sheet, and its URL lives in the workbook's connection part.

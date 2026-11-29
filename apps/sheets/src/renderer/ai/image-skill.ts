@@ -1,3 +1,4 @@
+import { IMAGE_VARIATION, finishImageTool } from '@genoffice/agent-core'
 import type { AgentSkill } from '@genoffice/agent-core'
 import { t } from '../i18n/locale'
 
@@ -47,6 +48,7 @@ export function createImageSkill(imageGen: () => boolean = () => true): AgentSki
       inputSchema: {
         type: 'object',
         properties: {
+          variation: IMAGE_VARIATION,
           prompt: {
             type: 'string',
             description: 'What to draw — subject, style, composition (English works better)',
@@ -114,7 +116,12 @@ export function createImageSkill(imageGen: () => boolean = () => true): AgentSki
       if (call.name === 'generate_image') {
         const prompt = String(call.input.prompt ?? '').trim()
         if (!prompt) {
-          return { output: 'prompt must not be empty', isError: true, summary: t('aiToolGenImage') }
+          return {
+            output: 'prompt must not be empty',
+            isError: true,
+            effect: 'not_applied',
+            summary: t('aiToolGenImage'),
+          }
         }
         const aspectRatio = String(call.input.aspectRatio ?? '').trim()
         const result = await window.desktopApi.generateImage({
@@ -123,18 +130,11 @@ export function createImageSkill(imageGen: () => boolean = () => true): AgentSki
           ...(call.input.size ? { size: String(call.input.size) } : {}),
           ...(aspectRatio ? { aspectRatio } : {}),
         })
-        if (!result.url) {
-          return {
-            output: `image generation failed: ${result.error ?? 'unknown error'}`,
-            isError: true,
-            summary: t('aiToolGenImage'),
-          }
-        }
-        return {
-          output: `Image generated: ${result.url}\nInsert it with propose_operations {op:"add_image", path:"${result.url}", ...}.`,
+        return finishImageTool(call, result, t('aiToolGenImage'), (url) => ({
+          output: `Image generated: ${url}\nInsert it with propose_operations {op:"add_image", path:"${url}", ...}.`,
           mutated: false,
           summary: t('aiToolGenImageDone'),
-        }
+        }))
       }
       return { output: `Unknown tool: ${call.name}`, isError: true, summary: call.name }
     },

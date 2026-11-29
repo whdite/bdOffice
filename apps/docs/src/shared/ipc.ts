@@ -679,7 +679,7 @@ export interface DesktopApi {
     model?: string
     size?: string
     aspectRatio?: string
-  }): Promise<{ url?: string; error?: string }>
+  }): Promise<import('@genoffice/ai-provider').AiImageResult>
   /** file picker for chat attachments (multi-select) */
   pickAttachments(): Promise<AttachmentAddResult | null>
   /** validate dropped paths and return attachment metadata */

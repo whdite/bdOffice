@@ -1,3 +1,9 @@
+import {
+  IMAGE_VARIATION,
+  embeddingRaster,
+  finishImageTool,
+  isGeneratedAssetUrl,
+} from '@genoffice/agent-core'
 import type { Editor } from '@tiptap/core'
 import { stylePartValues, patchProperties } from './style-ops'
 import { assertFullContent } from '../phased-content'
@@ -518,6 +524,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        variation: IMAGE_VARIATION,
         prompt: {
           type: 'string',
           description: 'detailed English description of the image to generate',
@@ -900,7 +907,9 @@ function imageSizeOf(dataUrl: string): Promise<{ width: number; height: number }
 const INLINE_IMAGE_URL_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i
 
 function isImageSourceUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value) || INLINE_IMAGE_URL_RE.test(value)
+  return (
+    /^https?:\/\//i.test(value) || INLINE_IMAGE_URL_RE.test(value) || isGeneratedAssetUrl(value)
+  )
 }
 
 /** Async tools: web search / image search / insert web image. */
@@ -1007,22 +1016,15 @@ async function executeAsyncTool(
         ...(call.input.size ? { size: String(call.input.size) } : {}),
         ...(aspectRatio ? { aspectRatio } : {}),
       })
-      if (signal?.aborted)
-        return fail(t('aiSumGenerateImage'), 'stopped by the user; the image was not inserted')
-      if (!generated.url) {
-        return fail(t('aiSumGenerateImage'), generated.error ?? 'image generation failed')
-      }
-      return insertImageFromUrl(
-        editor,
-        generated.url,
-        Number(call.input.maxWidthPx) || 480,
-        signal,
-        {
+      return finishImageTool(call, generated, t('aiSumGenerateImage'), async (url) => {
+        if (signal?.aborted)
+          return fail(t('aiSumGenerateImage'), 'stopped by the user; the image was not inserted')
+        return insertImageFromUrl(editor, url, Number(call.input.maxWidthPx) || 480, signal, {
           failLabel: t('aiSumGenerateImage'),
           doneLabel: t('aiSumInsertedGenImage'),
           blockLabel: 'Image (AI)',
-        },
-      )
+        })
+      })
     }
     case 'create_document': {
       const typeRaw = call.input.type === undefined ? 'docx' : String(call.input.type)
@@ -1204,7 +1206,13 @@ async function insertImageFromUrl(
   signal: AbortSignal | undefined,
   labels: { failLabel: string; doneLabel: string; blockLabel: string },
 ): Promise<ToolExecution> {
-  const fetched = await window.desktop.fetchImage(url)
+  const source = await window.desktop.fetchImage(url)
+  let fetched
+  try {
+    fetched = await embeddingRaster(source)
+  } catch (error) {
+    return fail(labels.failLabel, error instanceof Error ? error.message : 'Image decoding failed.')
+  }
   // never write after the user hit stop (the download may resolve long after the abort)
   if (signal?.aborted)
     return fail(labels.failLabel, 'stopped by the user; the image was not inserted')

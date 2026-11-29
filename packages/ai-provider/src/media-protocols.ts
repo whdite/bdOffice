@@ -9,7 +9,7 @@
  * tools go through the gsk CLI in @genoffice/ai-search.
  */
 
-import { aiFetch } from './fetch'
+import { aiFetch, failedBeforeConnect } from './fetch'
 import { httpBodyDetail } from './http-error'
 import {
   DASHSCOPE_BASE_URL,
@@ -132,6 +132,39 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
 }
 
+export class ImageProviderError extends Error {
+  constructor(
+    message: string,
+    readonly requestEffect: 'not_applied' | 'applied' | 'unknown',
+    readonly generatedUrl?: string,
+  ) {
+    super(message)
+  }
+}
+/** Non-idempotent image endpoints must not repeat a billed generation after a transport error. */
+async function imagePost(url: string, init: RequestInit) {
+  if (init.signal?.aborted)
+    throw new ImageProviderError('Image request cancelled before dispatch.', 'not_applied')
+  let response: Response
+  try {
+    response = await aiFetch(url, init, { replay: false })
+  } catch (error) {
+    throw new ImageProviderError(
+      error instanceof Error ? error.message : 'Image request failed.',
+      failedBeforeConnect(error) ? 'not_applied' : 'unknown',
+    )
+  }
+  if (!response.ok) {
+    const detail = httpBodyDetail(await response.text().catch(() => ''))
+    throw new ImageProviderError(
+      `Image generation failed: ${response.status}: ${detail}`,
+      [400, 401, 403, 404, 405, 413, 415, 422, 429].includes(response.status)
+        ? 'not_applied'
+        : 'unknown',
+    )
+  }
+  return response
+}
 async function failFrom(label: string, resp: Response): Promise<never> {
   const body = await resp.text().catch(() => '')
   throw new Error(`${label} ${resp.status}: ${httpBodyDetail(body)}`)
@@ -148,10 +181,18 @@ function withTimeout(signal: AbortSignal | undefined, ms: number): AbortSignal {
 
 /** vendors that return a URL instead of bytes: download it (the links are short-lived, so right away) */
 async function downloadImage(label: string, url: string, signal: AbortSignal): Promise<MediaBlob> {
-  const img = await aiFetch(url, { signal })
-  if (!img.ok) return failFrom(`${label} download`, img)
-  const bytes = new Uint8Array(await img.arrayBuffer())
-  return { bytes, mime: sniffImageMime(bytes, img.headers.get('content-type') ?? 'image/png') }
+  try {
+    const img = await aiFetch(url, { signal })
+    if (!img.ok) return await failFrom(`${label} download`, img)
+    const bytes = new Uint8Array(await img.arrayBuffer())
+    return { bytes, mime: sniffImageMime(bytes, img.headers.get('content-type') ?? 'image/png') }
+  } catch {
+    throw new ImageProviderError(
+      'The provider returned an image URL; its download did not finish.',
+      'applied',
+      url,
+    )
+  }
 }
 
 function fromBase64(b64: string, declaredMime?: unknown): MediaBlob {
@@ -244,7 +285,7 @@ async function generateImageOpenAi(
     )
   }
   if (refs.length === 0 || style.edits === 'inline') {
-    const resp = await aiFetch(`${base}/images/generations`, {
+    const resp = await imagePost(`${base}/images/generations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...bearer(config) },
       body: JSON.stringify({
@@ -274,7 +315,7 @@ async function generateImageOpenAi(
       ref.name ?? `ref-${i}.${ext}`,
     )
   })
-  const resp = await aiFetch(`${base}/images/edits`, {
+  const resp = await imagePost(`${base}/images/edits`, {
     method: 'POST',
     headers: bearer(config),
     body: form,
@@ -307,7 +348,7 @@ async function generateImageDashscope(
     )
   }
   const size = input.aspectRatio ? DASHSCOPE_SIZES[input.aspectRatio] : undefined
-  const resp = await aiFetch(
+  const resp = await imagePost(
     `${dashscopeRoot(config)}/api/v1/services/aigc/multimodal-generation/generation`,
     {
       method: 'POST',
@@ -354,7 +395,7 @@ async function generateImageMinimax(
   const base = trimSlash(config.baseUrl || MINIMAX_BASE_URL)
   const ratio =
     input.aspectRatio && MINIMAX_RATIOS.has(input.aspectRatio) ? input.aspectRatio : undefined
-  const resp = await aiFetch(`${base}/image_generation`, {
+  const resp = await imagePost(`${base}/image_generation`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...bearer(config) },
     body: JSON.stringify({
@@ -474,7 +515,7 @@ async function generateImageGemini(
   const aspectRatio =
     input.aspectRatio && GEMINI_ASPECT_RATIOS.has(input.aspectRatio) ? input.aspectRatio : undefined
   if (model.startsWith('imagen-')) {
-    const resp = await aiFetch(`${base}/models/${model}:predict`, {
+    const resp = await imagePost(`${base}/models/${model}:predict`, {
       method: 'POST',
       headers: geminiHeaders(config),
       body: JSON.stringify({
@@ -491,7 +532,7 @@ async function generateImageGemini(
     }
     return fromBase64(first.bytesBase64Encoded, first.mimeType)
   }
-  const resp = await aiFetch(`${base}/models/${model}:generateContent`, {
+  const resp = await imagePost(`${base}/models/${model}:generateContent`, {
     method: 'POST',
     headers: geminiHeaders(config),
     body: JSON.stringify({

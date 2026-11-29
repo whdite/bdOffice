@@ -7,6 +7,7 @@ import {
 } from './task-execution'
 import type { AgentSkill, ExecutedToolCall } from './skill'
 import { unverifiedWordParts } from './workspace-word'
+import { withImageWitness } from './generated-image-receipt'
 import {
   editorHarnessPrompt,
   editorHarnessTools,
@@ -1966,7 +1967,7 @@ export class AgentLoop<TSnapshot = unknown> {
       !this.completionError &&
       !saveUnconfirmed &&
       this.activeTask?.checkDelivery &&
-      !this.executedCalls.some((call) => call.denied || call.effect === 'unknown')
+      !this.executedCalls.some((call) => call.denied)
     ) {
       const generation = this.generation
       const issues = await this.activeTask.checkDelivery()
@@ -2030,6 +2031,7 @@ export class AgentLoop<TSnapshot = unknown> {
           return
         }
         // Never loop indefinitely or pass a still-unsupported completion claim.
+        if (issue.required) this.completionError = 'result_not_verified'
         this.turnText = issue.fallback
         events?.onText?.(this.turnText)
       }
@@ -2070,6 +2072,7 @@ export class AgentLoop<TSnapshot = unknown> {
           this.executedCalls,
         )
         if (issue) {
+          if (issue.required) this.completionError = 'result_not_verified'
           this.turnText = issue.fallback
           events?.onText?.(this.turnText)
         }
@@ -2434,6 +2437,28 @@ export class AgentLoop<TSnapshot = unknown> {
       name: call.name,
       ok: !execution.isError,
       ...(execution.mutated ? { mutated: true } : {}),
+      ...(execution.externalEffect ? { externalEffect: execution.externalEffect } : {}),
+      ...(execution.imageAlreadyPlaced ? { placedImage: true } : {}),
+      ...(execution.mutated &&
+      !execution.isError &&
+      ([
+        'generate_image',
+        'insert_image',
+        'insert_web_image',
+        'insert_picture',
+        'replace_image',
+      ].includes(call.name) ||
+        (['apply_ops', 'propose_operations'].includes(call.name) &&
+          [call.input.ops, call.input.operations].some(
+            (ops) =>
+              Array.isArray(ops) &&
+              ops.some(
+                (op) =>
+                  op && ['add_image', 'addImage', 'insert_image', 'insertImage'].includes(op.op),
+              ),
+          )))
+        ? { placedImage: true }
+        : {}),
       ...(execution.effect ? { effect: execution.effect } : {}),
       ...(execution.wordPart ? { wordPart: execution.wordPart } : {}),
       ...(execution.denied ? { denied: true } : {}),
@@ -2533,7 +2558,11 @@ export class AgentLoop<TSnapshot = unknown> {
         signal?.throwIfAborted()
       }
       dispatched = true
-      const effect = this.options.skill.executeTool(call, signal)
+      const execute = () => this.options.skill.executeTool(call, signal)
+      const effect =
+        call.name === 'generate_image' && permit && task?.recordGeneratedImage
+          ? withImageWitness(call, (asset) => task.recordGeneratedImage!(permit!, asset), execute)
+          : execute()
       // Do not release the durable mutation resource while a tool still owns an effect.
       const execution = await (task ? effect : awaitToolOrAbort(effect, signal))
       return {

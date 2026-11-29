@@ -120,6 +120,8 @@ export function createChatPersistence(
         finishTool: (permit, result, checkpoint) =>
           call('finishTool', { ...args(), permit, result, checkpoint }),
         pendingWordParts: () => call('pendingWordParts', args()),
+        recordGeneratedImage: (permit, asset) =>
+          call('recordGeneratedImage', { ...args(), stepId: permit.stepId, asset }),
         checkDelivery: () => call('checkDelivery', args()),
         checkSaved: () => call('checkSaved', args()),
         finish: (result, checkpoint) => call('finish', { ...args(), result, checkpoint }),

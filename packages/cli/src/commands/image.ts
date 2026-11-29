@@ -119,7 +119,9 @@ export const imageCommand: CommandDef = {
     if (!r.url)
       throw new CliError(EXIT.app, r.error ?? 'image generation failed', undefined, {
         suggestion:
-          'retry once later; if it persists, check the Genspark login in the BigDogOffice app, configure a BYOK image provider under Settings (AI Media), or continue without generated images',
+          r.requestEffect === 'unknown'
+            ? 'The upstream request may already have run. Check the provider receipt before generating again.'
+            : 'Check Settings → AI models → Image generation for the provider, credentials and model ID.',
       })
     const image = await loadImage(r.url)
     const ext = EXTS_BY_MIME[image.mime]?.[0] ?? 'png'

@@ -105,6 +105,10 @@ export interface ToolExecution {
   effect?: import('./tool-capability').ToolEffect
   /** External action delivery, not proof of UI postconditions or an Office undo point. */
   externalEffect?: 'applied' | 'not_applied' | 'unknown'
+  /** Reusable output of a completed provider call, independent of editor insertion. */
+  generatedAsset?: string
+  /** A reused host receipt can attest an earlier insertion without claiming a new mutation. */
+  imageAlreadyPlaced?: boolean
   /** Host approval denied/cancelled the call; stop tools for this run. */
   denied?: boolean
   /** short human-readable label for activity UI */

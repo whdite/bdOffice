@@ -1170,10 +1170,7 @@ export interface PdfApi {
     model?: string
     size?: string
     aspectRatio?: string
-  }): Promise<{
-    url?: string
-    error?: string
-  }>
+  }): Promise<import('@genoffice/ai-provider').AiImageResult>
   /** Read and verify the digital (certificate) signatures embedded in a granted PDF */
   listDigitalSignatures(path: string): Promise<PdfSignatureInfo[]>
   /** Open the OS file picker for a PKCS#12 certificate (.p12/.pfx); the file is referenced by the returned opaque id */

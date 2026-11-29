@@ -1,3 +1,9 @@
+import {
+  IMAGE_VARIATION,
+  embeddingRaster,
+  finishImageTool,
+  isGeneratedAssetUrl,
+} from '@genoffice/agent-core'
 import { modelTextOf, redactJson, redactTextBetween } from '../editor/redact'
 import type { Editor, JSONContent } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
@@ -238,6 +244,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        variation: IMAGE_VARIATION,
         prompt: {
           type: 'string',
           description: 'Image description in English, concrete and visual',
@@ -334,7 +341,13 @@ async function insertImageFromUrl(
   signal: AbortSignal | undefined,
   labels: { fail: string; done: string },
 ): Promise<ToolExecution> {
-  const fetched = await window.markdownApi.fetchImage(url)
+  const source = await window.markdownApi.fetchImage(url)
+  let fetched
+  try {
+    fetched = await embeddingRaster(source)
+  } catch (error) {
+    return fail(error instanceof Error ? error.message : 'Image decoding failed.', labels.fail)
+  }
   // never write after the user hit stop (the download may resolve long after the abort)
   if (signal?.aborted) return fail('stopped by the user; the image was not inserted', labels.fail)
   if (!fetched) return fail('download failed (the image may not be accessible)', labels.fail)
@@ -543,7 +556,7 @@ export function executeTool(
     case 'insert_image': {
       if (editedExternally(editor)) return fail(STALE_DOC_ERROR, t('aiToolInsertImage'))
       const url = String(call.input.url ?? '')
-      if (!/^(?:https?:\/\/|data:image\/)/i.test(url))
+      if (!/^(?:https?:\/\/|data:image\/)/i.test(url) && !isGeneratedAssetUrl(url))
         return fail('invalid url', t('aiToolInsertImage'))
       return insertImageFromUrl(editor, url, call.input, signal, {
         fail: t('aiToolInsertImage'),
@@ -552,9 +565,11 @@ export function executeTool(
     }
 
     case 'generate_image': {
-      if (editedExternally(editor)) return fail(STALE_DOC_ERROR, t('aiToolGenImage'))
+      if (editedExternally(editor))
+        return { ...fail(STALE_DOC_ERROR, t('aiToolGenImage')), effect: 'not_applied' }
       const prompt = String(call.input.prompt ?? '').trim()
-      if (!prompt) return fail('prompt must not be empty', t('aiToolGenImage'))
+      if (!prompt)
+        return { ...fail('prompt must not be empty', t('aiToolGenImage')), effect: 'not_applied' }
       const aspectRatio = String(call.input.aspectRatio ?? '').trim()
       return window.markdownApi
         .aiGenerateImage({
@@ -563,18 +578,17 @@ export function executeTool(
           ...(call.input.size ? { size: String(call.input.size) } : {}),
           ...(aspectRatio ? { aspectRatio } : {}),
         })
-        .then((generated): ToolExecution | Promise<ToolExecution> => {
-          if (signal?.aborted) {
-            return fail('stopped by the user; the image was not inserted', t('aiToolGenImage'))
-          }
-          if (!generated.url) {
-            return fail(generated.error ?? 'image generation failed', t('aiToolGenImage'))
-          }
-          return insertImageFromUrl(editor, generated.url, call.input, signal, {
-            fail: t('aiToolGenImage'),
-            done: t('aiToolGenImageDone'),
-          })
-        })
+        .then((generated) =>
+          finishImageTool(call, generated, t('aiToolGenImage'), (url) => {
+            if (signal?.aborted) {
+              return fail('stopped by the user; the image was not inserted', t('aiToolGenImage'))
+            }
+            return insertImageFromUrl(editor, url, call.input, signal, {
+              fail: t('aiToolGenImage'),
+              done: t('aiToolGenImageDone'),
+            })
+          }),
+        )
     }
 
     case 'generate_mindmap': {

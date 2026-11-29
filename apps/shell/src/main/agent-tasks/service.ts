@@ -35,6 +35,13 @@ import {
 import { portableResult } from '../workspace-agent/portable-results'
 import { taskFailureReason } from './failure-reason'
 import { DeliveryReview } from './delivery'
+import { taskToolEffect } from './tool-outcome'
+import {
+  checkEffectReadback,
+  readbackFor,
+  imagePlacementProof,
+  type EffectReadback,
+} from './effect-readback'
 
 export interface TaskExecutorBinding {
   /** Resolves targets through the original device/editor authority, never a renderer path override. */
@@ -65,7 +72,33 @@ function stableInput(value: unknown): unknown {
     )
   return value
 }
-const operation = (call: AgentToolCall) => taskHash([call.name, stableInput(call.input)])
+const cliImage = (call: AgentToolCall) =>
+  ['run_cli', 'run_genoffice'].includes(call.name) &&
+  Array.isArray(call.input.args) &&
+  call.input.args[0] === 'image'
+const operation = (call: AgentToolCall) => {
+  // Placement size/anchor/alt text can be repaired using the same generated asset.
+  const input =
+    call.name === 'generate_image'
+      ? Object.fromEntries(
+          Object.entries(call.input).filter(
+            ([key]) =>
+              [
+                'prompt',
+                'model',
+                'size',
+                'imageSize',
+                'aspectRatio',
+                'aspect_ratio',
+                'referenceImageUrls',
+                'transparentBackground',
+                'variation',
+              ].includes(key) && !(key === 'variation' && call.input.variation === 1),
+          ),
+        )
+      : call.input
+  return taskHash([call.name, stableInput(input)])
+}
 const targets = (items: DocumentObservation[]) =>
   items.map((item) => item.version).sort((a, b) => a.path.localeCompare(b.path))
 
@@ -78,6 +111,8 @@ export class AssistantTaskService {
   private readonly workspaceOwners = new Set<string>()
   private timer?: ReturnType<typeof setInterval>
   private pumping = false
+  private nextReadback = 0
+  private probingReadbacks = false
   private closed = false
   constructor(
     readonly store: AssistantTaskStore,
@@ -188,7 +223,8 @@ export class AssistantTaskService {
     return result
   }
   async stopSession(sessionId: string): Promise<void> {
-    for (const task of this.store.forSession(sessionId)) {
+    for (const { id } of this.store.forSession(sessionId)) {
+      const task = this.store.get(id)
       if (TASK_TERMINAL_STATES.has(task.state)) continue
       const controlled = await this.control({
         taskId: task.id,
@@ -199,7 +235,14 @@ export class AssistantTaskService {
       const outcome = TASK_TERMINAL_STATES.has(controlled.state)
         ? controlled
         : await this.wait(task.id, AbortSignal.timeout(10_000))
-      if (!TASK_TERMINAL_STATES.has(outcome.state)) throw new Error('task_effect_requires_review')
+      // The executor has stopped. Keep its uncertain receipt and resource guard
+      // through a reversible archive or cancellation. Purging checks them separately.
+      const stoppedWithReceiptPending =
+        outcome.state === 'interrupted' &&
+        outcome.pendingControl === 'cancel' &&
+        outcome.reason === 'outcome_unknown'
+      if (!TASK_TERMINAL_STATES.has(outcome.state) && !stoppedWithReceiptPending)
+        throw new Error('task_stopping')
     }
   }
   answer(
@@ -256,6 +299,19 @@ export class AssistantTaskService {
     if (this.pumping || this.closed) return
     this.pumping = true
     try {
+      if (
+        this.options.inspectReviewed &&
+        !this.probingReadbacks &&
+        Date.now() >= this.nextReadback
+      ) {
+        this.nextReadback = Date.now() + 60_000
+        this.probingReadbacks = true
+        void this.recoverInterrupted()
+          .catch(() => {})
+          .finally(() => {
+            this.probingReadbacks = false
+          })
+      }
       for (const task of this.store.queued()) {
         if (this.closed) break
         if (!this.options.isActiveSession(task.sessionId)) {
@@ -282,6 +338,45 @@ export class AssistantTaskService {
     } finally {
       this.pumping = false
     }
+  }
+  private async recoverInterrupted() {
+    for (const owner of this.store.inactiveReadbacks()) {
+      if (this.closed) return
+      const request = this.store.request(owner.taskId)
+      if (!this.options.isActiveSession(request.sessionId)) continue
+      await this.inspectUnknown(owner, (target) => this.options.inspectReviewed!(request, target))
+    }
+  }
+  private async inspectUnknown(
+    owner: TaskLease | { taskId: string; revision: number },
+    inspect: TaskExecutorBinding['inspectTarget'],
+  ) {
+    const unresolved: string[] = []
+    for (const step of this.store.unresolvedSteps(owner.taskId)) {
+      const target = step.targets[0]
+      if (
+        (step.recovery === 'verify_effect' || step.proof.kind === 'image-placement') &&
+        step.proof.kind &&
+        target &&
+        step.targets.length === 1
+      ) {
+        const current = await inspect(target).catch(() => undefined)
+        const effect =
+          current &&
+          (await checkEffectReadback(step.proof as EffectReadback, target, current).catch(
+            () => undefined,
+          ))
+        if (this.closed) break
+        if (effect && current) {
+          this.store.confirmReadback(owner, step.id, effect, current.version)
+          continue
+        }
+      }
+      unresolved.push(
+        target ? step.label + ' (' + target.path.split(/[\\/]/).at(-1) + ')' : step.label,
+      )
+    }
+    return unresolved
   }
   private async runWorkspace(task: AssistantTaskView, lease: TaskLease): Promise<void> {
     try {
@@ -450,12 +545,38 @@ export class AssistantTaskService {
       }
       return true
     }
+    const inspectUnknown = () => this.inspectUnknown(lease, binding.inspectTarget)
     let finishing: Promise<void> | undefined
     const execution: AgentTaskExecution = {
       taskId: id,
       supportsClarification: true,
       checkSaved,
-      checkDelivery,
+      recordGeneratedImage: async (permit, asset) => {
+        const started = before.get(permit.stepId),
+          doc = started?.values[0]
+        if (started?.call.name !== 'generate_image' || !doc)
+          throw new Error('task_step_unavailable')
+        const places = ['docx', 'md', 'html'].includes(doc.version.type ?? '')
+        this.store.recordGeneratedImage(
+          lease,
+          permit.stepId,
+          asset,
+          places ? imagePlacementProof(doc, asset) : undefined,
+        )
+      },
+      checkDelivery: async () => {
+        const pending = await inspectUnknown()
+        const issues = await checkDelivery()
+        if (pending.length)
+          issues.unshift(
+            /[\u3400-\u9fff]/u.test(request.input.text)
+              ? '以下操作尚无可确认的回执，请先回读，继续其余工作，勿重复执行：' +
+                  [...new Set(pending)].join('、')
+              : 'Effects still unconfirmed. Inspect the affected resource, continue other work and do not replay: ' +
+                  [...new Set(pending)].join(', '),
+          )
+        return issues
+      },
       pendingWordParts: async () =>
         Object.keys(this.store.plan(id).pendingWordParts ?? {}).map((key) =>
           (JSON.parse(key) as string[]).filter(Boolean).join(' · '),
@@ -464,8 +585,12 @@ export class AssistantTaskService {
         deliverySignal = signal
         signal.throwIfAborted()
         await this.checkContext(request, id, binding)
-        const memoryContext =
-          request.entry === 'file' ? await this.options.memoryContext?.(request) : undefined
+        const memoryContext = [
+          request.entry === 'file' ? await this.options.memoryContext?.(request) : undefined,
+          this.store.recoveryContext(lease),
+        ]
+          .filter(Boolean)
+          .join('\n\n')
         signal.throwIfAborted()
         return {
           id,
@@ -476,6 +601,7 @@ export class AssistantTaskService {
       reserveModel: async (snapshot, signal) => {
         signal.throwIfAborted()
         if (!binding.alive()) throw new Error('task_editor_unavailable')
+        await inspectUnknown()
         return this.store.reserveModel(lease, snapshot)
       },
       reserveAuxiliaryModel: async (signal) => {
@@ -484,10 +610,20 @@ export class AssistantTaskService {
       },
       usage: async (modelCallId, usage) => this.store.usage(lease, modelCallId, usage),
       beforeApproval: async (call, required, parentCall) => {
+        if (call.name === 'generate_image' && this.store.reusableGeneration(id, operation(call)))
+          return { covered: true }
         if (binding.classify(call) === 'repeat_read' || (!required && !binding.approveEach()))
           return
         const digest = operation(call),
           observed = targets(await binding.observe(call))
+        await inspectUnknown()
+        this.store.assertResourceAvailable({
+          digest,
+          imageRequest: cliImage(call),
+          label: call.name,
+          recovery: binding.classify(call),
+          targets: observed,
+        })
         const head =
           request.entry === 'file' &&
           observed.length === 1 &&
@@ -548,6 +684,14 @@ export class AssistantTaskService {
         if (!binding.alive() || !this.options.isActiveSession(request.sessionId))
           throw new Error('task_session_inactive')
         const recovery = binding.classify(call)
+        if (call.name === 'generate_image' && this.store.reusableGeneration(id, operation(call)))
+          return this.store.prepareStep(lease, {
+            digest: operation(call),
+            label: call.name,
+            recovery,
+            targets: [],
+          })
+        if (recovery !== 'repeat_read') await inspectUnknown()
         const values = recovery === 'repeat_read' ? [] : await binding.observe(call)
         // Revalidate only previously observed targets involved in this step.
         const known =
@@ -567,6 +711,8 @@ export class AssistantTaskService {
           digest: operation(call),
           label: call.name,
           recovery,
+          ...(recovery === 'verify_effect' ? { readback: readbackFor(call, values) } : {}),
+          imageRequest: cliImage(call),
           targets: targets(values),
         })
         if (!permit.reused)
@@ -575,12 +721,7 @@ export class AssistantTaskService {
       },
       finishTool: async (permit: TaskToolPermit, result: ToolExecution, snapshot) => {
         if (permit.reused) {
-          this.store.finishStep(
-            lease,
-            permit.stepId,
-            { result, effect: 'not_applied', targets: [] },
-            snapshot,
-          )
+          this.store.checkpointReused(lease, permit.stepId, snapshot)
           return
         }
         const started = before.get(permit.stepId)
@@ -609,8 +750,8 @@ export class AssistantTaskService {
             witness.sha256 === sha256 &&
             (type === 'docx' || type === 'pdf' || type === 'html' || type === 'md')
           ) {
-            const created = await observeTaskDocument({ path, type })
-            if (created.version.complete && created.version.diskDigest === sha256) {
+            const created = await observeTaskDocument({ path, type }).catch(() => undefined)
+            if (created?.version.complete && created.version.diskDigest === sha256) {
               created.version.generatedFile = true
               started.values = []
               after = [created]
@@ -636,22 +777,11 @@ export class AssistantTaskService {
         const changed = observed && observedEffect(started.values, after)
         const complete =
           observed && after.length > 0 && after.every((item) => item.version.complete)
-        const effect =
-          result.effect ??
-          result.externalEffect ??
-          (started.recovery === 'repeat_read' || result.denied
-            ? 'not_applied'
-            : changed && complete
-              ? 'applied'
-              : started.recovery === 'verify_effect' && complete && !changed && !result.mutated
-                ? 'not_applied'
-                : started.recovery === 'user_reconcile' && !result.isError
-                  ? result.mutated
-                    ? 'applied'
-                    : 'not_applied'
-                  : 'unknown')
+        const effect = taskToolEffect(started.recovery, result, changed, complete)
+        const externalImageOnly =
+          started.call.name === 'generate_image' && result.effect === 'not_applied'
         const changes =
-          changed && effect === 'applied'
+          !externalImageOnly && changed && effect === 'applied'
             ? await taskFileChanges(started.values, after).catch(() => [])
             : []
         for (const change of changes) {
@@ -659,7 +789,7 @@ export class AssistantTaskService {
           mergeTaskFileChange(fileChanges, change)
         }
         const source = !result.isError && delivery.wantsSource(started.call)
-        const track = source || (effect === 'applied' && observed)
+        const track = source || (effect === 'applied' && observed && !externalImageOnly)
         const tracked =
           track &&
           (await delivery.record(

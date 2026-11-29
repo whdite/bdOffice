@@ -1,3 +1,4 @@
+import { IMAGE_VARIATION, finishImageTool } from '@genoffice/agent-core'
 import type { AgentSkill, ToolDisplay } from '@genoffice/agent-core'
 import type {
   GroupRenderNode,
@@ -348,6 +349,7 @@ const TOOLS: AgentToolDef[] = [
     inputSchema: {
       type: 'object',
       properties: {
+        variation: IMAGE_VARIATION,
         prompt: {
           type: 'string',
           description:
@@ -1524,7 +1526,11 @@ async function executeTool(
 
     case 'generate_image': {
       const prompt = String(call.input.prompt ?? '').trim()
-      if (!prompt) return fail(t('aiFailGenImage'), 'prompt must not be empty')
+      if (!prompt)
+        return {
+          ...fail(t('aiFailGenImage'), 'prompt must not be empty'),
+          effect: 'not_applied' as const,
+        }
       const refs = Array.isArray(call.input.referenceImageUrls)
         ? (call.input.referenceImageUrls as unknown[]).map(String).filter(Boolean)
         : undefined
@@ -1535,21 +1541,22 @@ async function executeTool(
         aspectRatio: call.input.aspectRatio ? String(call.input.aspectRatio) : undefined,
         transparentBackground: call.input.transparentBackground === true,
       })
-      if (!r.url) return fail(t('aiFailGenImage'), r.error ?? 'Generation failed')
-      const display: ToolDisplay = {
-        kind: 'images',
-        items: [{ url: r.url, title: prompt.slice(0, 60) }],
-      }
-      return {
-        output:
-          `Image generated, URL: ${r.url}\n` +
-          'New imagery: insert it with insert_web_image. If this edits an existing slide picture (e.g. background removal), swap it in place with replace_image instead.',
-        mutated: false,
-        summary: t('aiSumGenImage', {
-          prompt: `${prompt.slice(0, 20)}${prompt.length > 20 ? '…' : ''}`,
-        }),
-        display,
-      }
+      return finishImageTool(call, r, t('aiFailGenImage'), (url) => {
+        const display: ToolDisplay = {
+          kind: 'images',
+          items: [{ url: url, title: prompt.slice(0, 60) }],
+        }
+        return {
+          output:
+            `Image generated, URL: ${url}\n` +
+            'New imagery: insert it with insert_web_image. If this edits an existing slide picture (e.g. background removal), swap it in place with replace_image instead.',
+          mutated: false,
+          summary: t('aiSumGenImage', {
+            prompt: `${prompt.slice(0, 20)}${prompt.length > 20 ? '…' : ''}`,
+          }),
+          display,
+        }
+      })
     }
 
     case 'analyze_media': {

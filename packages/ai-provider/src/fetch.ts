@@ -8,6 +8,7 @@
  * stack. Renderers never inject one (their fetch already is Chromium's).
  */
 
+import { INVALID_API_KEY } from './api-key'
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 let rescueFetch: FetchLike | null = null
@@ -54,18 +55,49 @@ function isBlockPage(response: Response): boolean {
   )
 }
 
-export async function aiFetch(url: string, rawInit: RequestInit): Promise<Response> {
+export function failedBeforeConnect(error: unknown): boolean {
+  const cause =
+    (error as { cause?: { code?: string }; code?: string })?.cause ??
+    (error as { code?: string } | undefined)
+  return [
+    'ENOTFOUND',
+    'EAI_AGAIN',
+    'ECONNREFUSED',
+    'ENETUNREACH',
+    'EHOSTUNREACH',
+    'UND_ERR_CONNECT_TIMEOUT',
+  ].includes(cause?.code ?? '')
+}
+
+export async function aiFetch(
+  url: string,
+  rawInit: RequestInit,
+  options: { replay?: boolean } = {},
+): Promise<Response> {
   const init = withUserAgent(rawInit)
+  for (const [name, value] of Object.entries(init.headers as Record<string, string>)) {
+    if (
+      /^(?:authorization|x-api-key|x-goog-api-key|api-key)$/i.test(name) &&
+      /[^\x20-\x7e]/u.test(value)
+    )
+      throw new TypeError(INVALID_API_KEY)
+  }
   const signal = init.signal as AbortSignal | null | undefined
   let response: Response
   try {
     response = await fetch(url, init)
   } catch (primaryError) {
-    if (!rescueFetch || signal?.aborted) throw primaryError
+    if (
+      !rescueFetch ||
+      (options.replay === false && !failedBeforeConnect(primaryError)) ||
+      signal?.aborted
+    )
+      throw primaryError
     console.warn('[ai-provider] fetch failed, retrying via rescue fetch:', String(primaryError))
     try {
       return await rescueFetch(url, init)
-    } catch {
+    } catch (rescueError) {
+      if (options.replay === false) throw rescueError
       throw primaryError
     }
   }

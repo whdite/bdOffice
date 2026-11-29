@@ -8,6 +8,8 @@
 
 import {
   activeSearchProvider,
+  invalidApiKey,
+  INVALID_API_KEY,
   type AiSearchProviderId,
   type AiSettings,
 } from '@genoffice/ai-provider'
@@ -39,6 +41,7 @@ export async function testSearchProvider(
 ): Promise<{ ok: boolean; error?: string }> {
   if (provider === 'genspark') return { ok: true }
   apiKey = apiKey.trim()
+  if (invalidApiKey(apiKey)) return { ok: false, error: INVALID_API_KEY }
   if (!apiKey && provider !== 'parallel') return { ok: false, error: 'API key is empty' }
   const options: SearchOptions = {
     useGsk: false,

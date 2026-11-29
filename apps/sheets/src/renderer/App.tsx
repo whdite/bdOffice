@@ -291,6 +291,7 @@ import {
 } from './reorder-gate'
 import {
   getActiveSheetInfo as getActiveSheetInfoImpl,
+  workbookDrawingState,
   readCells as readCellsImpl,
   readFormats as readFormatsImpl,
   readSheetFeatures as readSheetFeaturesImpl,
@@ -1286,7 +1287,7 @@ export function App({
   function proposeOperations(
     operations: readonly WorkbookOperation[],
     summary: string,
-  ): { ok: true; plan: ChangePlan } | { ok: false; error: string } {
+  ): ReturnType<typeof proposeOperationsImpl> {
     return proposeOperationsImpl(planContext(), operations, summary)
   }
 
@@ -5766,7 +5767,7 @@ export function App({
       },
       mutate: async (command: Record<string, unknown>) => {
         const invalid = documentCommandError('xlsx', command)
-        if (invalid) return { ok: false, changed: 0, description: invalid }
+        if (invalid) return { ok: false, changed: 0, effect: 'not_applied', description: invalid }
         const kind = typeof command.kind === 'string' ? command.kind : 'edit'
         let operation: Record<string, unknown>
         if (kind === 'insert_sheet') {
@@ -5781,7 +5782,18 @@ export function App({
             ...(command.seriesColors === undefined ? {} : { seriesColors: command.seriesColors }),
           }
         } else {
-          const { sheet } = resolveSheet(command.sheet ?? command.sheetName ?? command.sheetId)
+          let sheet
+          try {
+            ;({ sheet } = resolveSheet(command.sheet ?? command.sheetName ?? command.sheetId))
+          } catch (error) {
+            return {
+              ok: false,
+              changed: 0,
+              effect: 'not_applied',
+              description:
+                error instanceof Error ? error.message : 'The target sheet is unavailable.',
+            }
+          }
           const rawRange = rangeText(command.range ?? command.dataRange ?? command.address)
           let bounds
           try {
@@ -5790,6 +5802,7 @@ export function App({
             return {
               ok: false,
               changed: 0,
+              effect: 'not_applied',
               description: error instanceof Error ? error.message : `Invalid range: ${rawRange}`,
             }
           }
@@ -5919,12 +5932,13 @@ export function App({
             }
           }
         }
-        const proposal = sheetsSkillDeps().proposeOperations(
+        const proposal = proposeOperations(
           [operation as WorkbookOperation],
           'Workspace Agent workbook edit',
         )
-        if (!proposal.ok) return { ok: false, changed: 0, description: proposal.error }
-        const outcome = proposal.applied ? await proposal.applied : { ok: true }
+        if (!proposal.ok)
+          return { ok: false, changed: 0, effect: 'not_applied', description: proposal.error }
+        const outcome = await proposal.applied
         if (!outcome.ok) {
           return {
             ok: false,
@@ -5938,8 +5952,9 @@ export function App({
           proposal.plan.structuralChanges.length +
           proposal.plan.sheetRenames.length
         return {
-          ok: changed > 0,
+          ok: true,
           changed,
+          effect: changed > 0 ? 'applied' : 'not_applied',
           description:
             changed > 0
               ? `Updated ${changed} workbook cell/structure item(s).`
@@ -5966,7 +5981,9 @@ export function App({
       snapshot: () => {
         const workbook = univerRef.current?.univerAPI.getActiveWorkbook()
         if (!workbook) throw new Error('No workbook is currently open.')
-        return workbook.getSnapshot()
+        const grid = workbook.getSnapshot()
+        const drawings = workbookDrawingState(lazyWorkbookRef.current)
+        return drawings.length ? { ...grid, bigdogDrawings: drawings } : grid
       },
       undo: async () => {
         const api = univerRef.current?.univerAPI

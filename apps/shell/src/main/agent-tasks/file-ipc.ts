@@ -352,6 +352,11 @@ export function registerFileTaskIpc(options: {
           summary: typeof value.summary === 'string' ? value.summary.slice(0, 500) : '',
           isError: value.isError === true,
           mutated: value.mutated === true,
+          ...(typeof value.generatedAsset === 'string' &&
+          value.generatedAsset.length <= 8192 &&
+          /^(?:https?:\/\/|file:\/\/|data:image\/)/i.test(value.generatedAsset)
+            ? { generatedAsset: value.generatedAsset }
+            : {}),
           ...(value.exclusiveWordDraft === true ? { exclusiveWordDraft: true } : {}),
           denied: value.denied === true,
           ...(value.externalEffect === 'applied' ||
@@ -378,6 +383,14 @@ export function registerFileTaskIpc(options: {
           checkpoint(),
         )
       }
+      case 'recordGeneratedImage':
+        if (
+          typeof row.asset !== 'string' ||
+          row.asset.length > 8192 ||
+          !/^(?:https?:\/\/|file:\/\/|data:image\/)/i.test(row.asset)
+        )
+          throw new Error('invalid_image_receipt')
+        return execution.recordGeneratedImage?.({ stepId: taskId(row.stepId) }, row.asset)
       case 'pendingWordParts':
         return execution.pendingWordParts?.() ?? []
       case 'checkDelivery':

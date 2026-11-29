@@ -1,7 +1,6 @@
 import { useManagedChatOpen } from '@genoffice/ui'
 import { bytesToBase64 } from '@genoffice/ai-provider'
 import { assertFullContent } from './phased-content'
-import { documentCommandError } from '../../../shell/src/shared/document-tool-contracts'
 import { scriptFontHtml } from './editor/script-fonts'
 import { carryDocSeen } from './ai/tools'
 import { DOC_CSS_COMMITTED_EVENT, WRAP_WIDTHS_COMMITTED_EVENT } from './editor/cjk-punct-shrink'
@@ -118,12 +117,7 @@ import {
 } from './mail-merge/output'
 import { ZoteroDocumentController } from './zotero/controller'
 import { observedStyleProperties, patchProperties } from './ai/style-ops'
-import {
-  cancelWorkspaceWord,
-  workspaceWordCommand,
-  workspaceWordOperation,
-  wordSnapshot,
-} from './ai/workspace-docs'
+import { cancelWorkspaceWord, mutateWorkspaceWord, wordSnapshot } from './ai/workspace-docs'
 import { AiPanel, aiRevisionAuthor } from './ai/AiPanel'
 import type { WordRoundReview } from '../shared/agent-round-review'
 import { restoreAgentRound } from './editor/restore-agent-round'
@@ -2736,19 +2730,10 @@ export function App() {
         })
         return results.slice(0, 100)
       },
-      mutate: (command: Record<string, unknown>) => {
-        const invalid = documentCommandError('docx', command)
-        if (invalid) return { ok: false, changed: 0, effect: 'not_applied', description: invalid }
-        const native =
-          command.kind === 'word_tool' ? command : workspaceWordCommand(editor, command)
-        if (typeof native === 'string')
-          return { ok: false, changed: 0, description: native, effect: 'not_applied' }
-        return workspaceWordOperation(editor, native).then((result) => {
-          if (result.changed > 0) dirtyRef.current = true
-          if (command.kind === 'replace_text' && result.ok && !result.changed)
-            return { ...result, ok: false, description: 'No matching document text.' }
-          return result
-        })
+      mutate: async (command: Record<string, unknown>) => {
+        const result = await mutateWorkspaceWord(editor, command)
+        if (result.changed > 0) dirtyRef.current = true
+        return result
       },
       review: async (command: Record<string, unknown>) => {
         const kind = typeof command.kind === 'string' ? command.kind : ''

@@ -98,7 +98,6 @@ import {
   isAiNetworkError,
   isAiOverloadedError,
   chatForProvider,
-  generateImageForSettings,
   defaultAiSettings,
   activeProvider,
   resolveAiSettings,
@@ -114,7 +113,12 @@ import {
   type AiStreamRequest,
   type LegacyAiSettings,
 } from '@genoffice/ai-provider'
-import { webSearchTool, imageSearchTool, analyzeMediaTool } from '@genoffice/ai-search'
+import {
+  webSearchTool,
+  imageSearchTool,
+  analyzeMediaTool,
+  generateImageTool,
+} from '@genoffice/ai-search'
 
 import type {
   AiDocContent,
@@ -4709,20 +4713,16 @@ export function registerAiIpc(account?: AiAccountRoute): void {
       op: { prompt?: unknown; model?: unknown; size?: unknown; aspectRatio?: unknown },
     ) => {
       const prompt = String(op?.prompt ?? '').trim()
-      if (!prompt) return { error: 'prompt must not be empty' }
-      try {
-        const settings = resolveAiSettings(
-          readJson<Partial<AiSettings> & LegacyAiSettings>(SETTINGS_PATH(), {}),
-          defaultAiSettings(),
-        )
-        return await generateImageForSettings(settings, prompt, {
-          model: op?.model ? String(op.model) : undefined,
-          size: op?.size ? String(op.size) : undefined,
-          aspectRatio: op?.aspectRatio ? String(op.aspectRatio) : undefined,
-        })
-      } catch (err) {
-        return { error: err instanceof Error ? err.message : String(err) }
-      }
+      return generateImageTool(
+        SETTINGS_PATH(),
+        {
+          prompt,
+          ...(op?.model ? { model: String(op.model) } : {}),
+          ...(op?.size ? { size: String(op.size) } : {}),
+          ...(op?.aspectRatio ? { aspectRatio: String(op.aspectRatio) } : {}),
+        },
+        { allowGsk: false },
+      )
     },
   )
 

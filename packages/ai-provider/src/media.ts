@@ -5,7 +5,7 @@ import type {
   AiMediaSettings,
   AiSettings,
 } from './types'
-import { imageConfigurationError, resolveImageSettings } from './image-providers'
+import { imageEndpointError, resolveImageSettings } from './image-providers'
 
 export const OPENAI_IMAGES_BASE_URL = 'https://api.openai.com/v1'
 export const GEMINI_MEDIA_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
@@ -315,7 +315,7 @@ export function imageGenerationAvailable(
     provider: settings.provider,
     providers: settings.providers,
   })
-  return !imageConfigurationError(image.provider, image.providers[image.provider])
+  return !imageEndpointError(image.provider, image.providers[image.provider])
 }
 
 /** live predicate for the analyze_media tool: image analysis or video analysis reachable */

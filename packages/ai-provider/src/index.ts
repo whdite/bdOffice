@@ -4,6 +4,7 @@ export type {
   GenSparkAccountStatus,
   AiImageRequest,
   AiImageResponse,
+  AiImageResult,
   AiImageProviderConfig,
   AiImageProviderId,
   AiImageProviderMeta,
@@ -84,6 +85,7 @@ export {
   analyzeMediaWithProvider,
   bytesToBase64,
   generateImageWithProvider,
+  ImageProviderError,
   sniffImageMime,
   testMediaProvider,
 } from './media-protocols'
@@ -106,7 +108,7 @@ export type {
   ResolvedEndpoint,
 } from './registry'
 export { chatForProvider } from './chat'
-export { generateImageForProvider, generateImageForSettings } from './images'
+export { generateImageForProvider, generateImageForSettings, imageConfigForRequest } from './images'
 export {
   AI_IMAGE_PROVIDERS,
   defaultImageSettings,
@@ -116,6 +118,7 @@ export {
 } from './image-providers'
 export type { AiImageOptions } from './images'
 export { setAiUserAgent, setRescueFetch } from './fetch'
+export { invalidApiKey, INVALID_API_KEY } from './api-key'
 export { isAiNetworkError } from './network-error'
 export { isAiOverloadedError } from './overload-error'
 export { registerStandaloneAiIpc } from './ipc'

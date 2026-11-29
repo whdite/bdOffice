@@ -7,7 +7,7 @@ import {
   modelCatalogBaseUrl,
   normalizeModelIds,
   usableModelCatalog,
-} from '@genoffice/ai-provider'
+} from '@genoffice/ai-provider/browser'
 import type { AiModelListErrorCode, AiProviderConfig, AiProviderId } from '@genoffice/ai-provider'
 import type { AiCatalogEntry } from '../../shared/home-api'
 import { aiModelCopy } from './ai-model-copy'
@@ -20,10 +20,12 @@ export function ApiModelPicker({
   lang,
   settledRevision,
   onChange,
+  capability = 'chat',
 }: {
   provider: AiProviderId
   config: AiProviderConfig
-  meta: AiCatalogEntry
+  meta: Pick<AiCatalogEntry, 'models' | 'defaultBaseUrl'>
+  capability?: 'chat' | 'image'
   label: string
   lang: string
   settledRevision: number
@@ -40,6 +42,8 @@ export function ApiModelPicker({
   const apiKey = config.apiKey
   const baseUrl = config.baseUrl ?? ''
   const defaultBaseUrl = meta.defaultBaseUrl
+  const image = capability === 'image'
+  const prefix = image ? 'set-ai-image-' : 'set-ai-'
   useEffect(() => {
     latest.current = { config, onChange }
   }, [config, onChange])
@@ -74,13 +78,21 @@ export function ApiModelPicker({
     const timer = setTimeout(
       () => {
         // Never send a saved key to a half-entered hostname while the field is still being edited.
-        if (!manual && ['set-ai-key', 'set-ai-base-url'].includes(document.activeElement?.id ?? ''))
+        if (
+          !manual &&
+          [prefix + 'key', prefix + 'base-url'].includes(document.activeElement?.id ?? '')
+        )
           return
         lastManual.current = refresh
         requestId = crypto.randomUUID()
         setLoading(true)
         void window.aiOffice
-          .listAiModels({ requestId, provider, config: { apiKey, baseUrl } })
+          .listAiModels({
+            requestId,
+            provider,
+            ...(image ? { capability: 'image' } : {}),
+            config: { apiKey, baseUrl },
+          })
           .then((result) => {
             const activeConfig = latest.current.config
             if (
@@ -89,8 +101,16 @@ export function ApiModelPicker({
               (activeConfig.baseUrl ?? '') !== baseUrl
             )
               return
-            if (result.ok) latest.current.onChange({ modelCatalog: result.catalog }, manual)
-            else setError(result.errorCode)
+            if (result.ok) {
+              const suggested =
+                image && !activeConfig.model.trim() && !editedModel.current
+                  ? result.suggestedModel
+                  : undefined
+              latest.current.onChange(
+                { modelCatalog: result.catalog, ...(suggested ? { model: suggested } : {}) },
+                manual || !!suggested,
+              )
+            } else setError(result.errorCode)
           })
           .catch(() => {
             if (current) setError('network')
@@ -106,7 +126,7 @@ export function ApiModelPicker({
       cancel()
       cancelCurrent.current = null
     }
-  }, [provider, apiKey, baseUrl, defaultBaseUrl, refresh, settledRevision])
+  }, [provider, apiKey, baseUrl, defaultBaseUrl, refresh, settledRevision, image, prefix])
 
   const cache = usableModelCatalog(config, defaultBaseUrl)
   const models = chatModelOptions(config, meta)
@@ -120,14 +140,15 @@ export function ApiModelPicker({
     <div className="set-model-section">
       <div className="set-field">
         <div className="set-field-text set-field-stack">
-          <label className="set-field-label" htmlFor="set-ai-model">
+          <label className="set-field-label" htmlFor={prefix + 'model'}>
             {label}
           </label>
-          <div className="set-field-desc">{copy.modelHint}</div>
+          <div className="set-field-desc">{image ? copy.imageModelHint : copy.modelHint}</div>
         </div>
         <div className="set-model-input">
           <input
-            id="set-ai-model"
+            id={prefix + 'model'}
+            list={image ? 'set-ai-image-model-options' : undefined}
             className="set-input"
             type="text"
             value={config.model}
@@ -157,14 +178,22 @@ export function ApiModelPicker({
               editedModel.current = false
             }}
           />
-          <Dropdown
-            className="set-dd set-model-dropdown"
-            value={config.model}
-            options={models.map((model) => ({ value: model, label: model }))}
-            ariaLabel={copy.chooseModel}
-            disabled={!models.length}
-            onPick={(model) => onChange({ model })}
-          />
+          {image ? (
+            <datalist id="set-ai-image-model-options">
+              {models.map((model) => (
+                <option key={model} value={model} />
+              ))}
+            </datalist>
+          ) : (
+            <Dropdown
+              className="set-dd set-model-dropdown"
+              value={config.model}
+              options={models.map((model) => ({ value: model, label: model }))}
+              ariaLabel={copy.chooseModel}
+              disabled={!models.length}
+              onPick={(model) => onChange({ model })}
+            />
+          )}
         </div>
       </div>
       <div className="set-model-discovery">
@@ -172,7 +201,9 @@ export function ApiModelPicker({
           {loading ? (
             copy.fetchingModels
           ) : error ? (
-            <span className="set-runtime-error">{copy.modelErrors[error]}</span>
+            <span className="set-runtime-error">
+              {image && error === 'empty_list' ? copy.noImageModels : copy.modelErrors[error]}
+            </span>
           ) : cache ? (
             `${copy.upstreamModels} · ${cache.models.length}`
           ) : (
@@ -188,11 +219,15 @@ export function ApiModelPicker({
           {loading ? copy.cancelModels : cache ? copy.refreshModels : copy.fetchModels}
         </button>
       </div>
-      <p className="set-field-desc set-model-hint">{cache ? copy.modelsSaved : copy.autoModels}</p>
+      <p className="set-field-desc set-model-hint">
+        {cache ? (image ? copy.imageModelsSaved : copy.modelsSaved) : copy.autoModels}
+      </p>
       {cache && config.model && !cache.models.includes(config.model) && (
         <p className="set-field-desc set-model-hint">{copy.modelNotListed}</p>
       )}
-      {needsResponses && <p className="set-field-desc set-model-hint">{copy.responsesRequired}</p>}
+      {!image && needsResponses && (
+        <p className="set-field-desc set-model-hint">{copy.responsesRequired}</p>
+      )}
     </div>
   )
 }

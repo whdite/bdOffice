@@ -14,8 +14,14 @@ import {
   type TaskTargetVersion,
 } from '../../shared/assistant-task-api'
 
-import { updateWordChecks } from '@genoffice/agent-core'
+import {
+  declaredEditorToolCapability,
+  isObservation,
+  updateWordChecks,
+} from '@genoffice/agent-core'
 import type { DeliveryState } from './delivery'
+import { acknowledgedLocalWrite } from './tool-outcome'
+import type { EffectReadback } from './effect-readback'
 type Row = Record<string, unknown>
 export const TASK_EXECUTOR = 'local-office'
 const RESOURCE = 'local-office:mutation'
@@ -56,12 +62,18 @@ export interface TaskLease {
   epoch: number
 }
 export interface TaskStepStart {
+  imageRequest?: boolean
+  readback?: EffectReadback
   digest: string
   label: string
   recovery: 'repeat_read' | 'verify_effect' | 'user_reconcile'
   targets: TaskTargetVersion[]
 }
 export interface TaskStepReceipt {
+  recovered?: boolean
+  stage?: 'generated'
+  documentEffect?: ToolExecution['effect']
+  outcomeVersion?: number
   delivery?: DeliveryState
   wordSaveVerified?: boolean
   result: ToolExecution
@@ -200,6 +212,107 @@ export class AssistantTaskStore {
       .get(id)
   }
 
+  private executingWrite(id: string): boolean {
+    return !!this.db
+      .prepare(
+        "SELECT 1 FROM task_steps WHERE task_id=? AND state='executing' AND recovery<>'repeat_read' LIMIT 1",
+      )
+      .get(id)
+  }
+
+  /** Previously, an unchanged grid snapshot could override a confirmed chart/structure receipt.
+   * Never infer success from a tool name, free text, or a missing response. */
+  private recoverAcknowledgedWrites(): void {
+    const rows = this.db
+      .prepare(
+        "SELECT s.id,s.task_id,s.label,s.recovery,s.receipt_json FROM task_steps s JOIN tasks t ON t.id=s.task_id WHERE t.kind='assistant' AND t.state='interrupted' AND t.reason_code='outcome_unknown' AND s.state='awaiting_reconciliation'",
+      )
+      .all()
+    const affected = new Set<string>()
+    for (const step of rows) {
+      const receipt = step.receipt_json ? parse<TaskStepReceipt>(step.receipt_json) : undefined
+      const known = declaredEditorToolCapability({ name: String(step.label), input: {} })
+      if (
+        !receipt?.outcomeVersion &&
+        !receipt?.result?.externalEffect &&
+        known &&
+        isObservation(known) &&
+        step.label !== 'ask_clarification'
+      ) {
+        this.db
+          .prepare(
+            "UPDATE task_steps SET state='superseded',effect_state='not_applied',recovery='repeat_read',revision=revision+1 WHERE id=?",
+          )
+          .run(String(step.id))
+        this.event(String(step.task_id), 'step.observed', 'Read-only operation released', [
+          String(step.id),
+        ])
+        affected.add(String(step.task_id))
+        continue
+      }
+      if (!receipt) continue
+      const returnedImage =
+        step.label === 'generate_image' &&
+        receipt?.stage === 'generated' &&
+        receipt.documentEffect === 'not_applied' &&
+        receipt.result?.externalEffect === 'applied'
+      if (
+        !returnedImage &&
+        (step.recovery !== 'verify_effect' ||
+          receipt?.outcomeVersion ||
+          !receipt?.result ||
+          !acknowledgedLocalWrite(receipt.result))
+      )
+        continue
+      receipt.effect = 'applied'
+      receipt.recovered = true
+      receipt.result.effect = 'applied'
+      this.db
+        .prepare(
+          "UPDATE task_steps SET state='verified',effect_state='applied',receipt_json=?,revision=revision+1 WHERE id=?",
+        )
+        .run(json(receipt), String(step.id))
+      const id = String(step.task_id)
+      this.event(
+        id,
+        'step.observed',
+        returnedImage
+          ? 'Generated image receipt recovered'
+          : 'Local writer acknowledgement recovered',
+        [String(step.id)],
+      )
+      affected.add(id)
+    }
+    for (const id of affected) this.resumeAfterReadback(id)
+    // Resource fences survive, but do not reserve a whole session for an inactive task.
+    this.db
+      .prepare(
+        "DELETE FROM session_owners WHERE task_id IN (SELECT id FROM tasks WHERE kind='assistant' AND state='interrupted' AND reason_code='outcome_unknown')",
+      )
+      .run()
+  }
+  private resumeAfterReadback(id: string): void {
+    if (this.uncertain(id)) return
+    const row = this.row(id),
+      plan = this.plan(id)
+    const blocker = this.resumeBlocker(row)
+    const resume = !row.pending_control && !blocker
+    this.release(id, false)
+    this.db
+      .prepare(
+        "UPDATE task_outbox SET state='cancelled' WHERE task_id=? AND kind='attention_required' AND state IN ('pending','delivered','inflight')",
+      )
+      .run(id)
+    this.db
+      .prepare('UPDATE tasks SET pending_control=NULL,plan_json=? WHERE id=?')
+      .run(json({ ...plan, resumeRequested: resume }), id)
+    this.transition(
+      id,
+      row.pending_control === 'cancel' ? 'cancelled' : resume ? 'queued' : 'paused',
+      blocker ?? 'writer_receipt_recovered',
+    )
+  }
+
   startBoot(bootId: string): void {
     this.tx(() => {
       const stamp = this.now()
@@ -265,6 +378,7 @@ export class AssistantTaskStore {
         )
         if (uncertain || waited) this.notice(id, sequence, 'task_blocked')
       }
+      this.recoverAcknowledgedWrites()
       this.db
         .prepare(
           "UPDATE task_outbox SET state='pending',delivery_lease_until=NULL WHERE route='local' AND state='inflight'",
@@ -495,6 +609,45 @@ export class AssistantTaskStore {
     })
   }
   private checkpoint(lease: TaskLease, snapshot: AgentSessionSnapshot): void {
+    this.db.exec('SAVEPOINT assistant_checkpoint')
+    try {
+      this.writeCheckpoint(lease, snapshot)
+    } catch (error) {
+      this.db.exec('ROLLBACK TO assistant_checkpoint')
+      if (!(error instanceof Error) || error.message !== 'task_payload_too_large') throw error
+      const input = this.request(lease.taskId).input
+      const goal = input.text
+      const recent = this.db
+        .prepare(
+          'SELECT label,state,effect_state FROM task_steps WHERE task_id=? ORDER BY display_order DESC LIMIT 24',
+        )
+        .all(lease.taskId)
+        .reverse()
+      this.writeCheckpoint(lease, {
+        version: 1,
+        phase: snapshot.phase,
+        pendingInput: goal,
+        budget: snapshot.budget,
+        updatedAt: snapshot.updatedAt,
+        messages: [
+          { role: 'user', text: goal, ...(input.images?.length ? { images: input.images } : {}) },
+          {
+            role: 'assistant',
+            text:
+              'Execution receipts retained after context compaction. Inspect the current targets before continuing. Do not repeat applied operations.\n' +
+              recent
+                .map(
+                  (r) => String(r.label) + ' — ' + String(r.state) + ' / ' + String(r.effect_state),
+                )
+                .join('\n'),
+          },
+        ],
+      })
+    } finally {
+      this.db.exec('RELEASE assistant_checkpoint')
+    }
+  }
+  private writeCheckpoint(lease: TaskLease, snapshot: AgentSessionSnapshot): void {
     if (snapshot.version !== 1 || !Array.isArray(snapshot.messages))
       throw new Error('invalid_task_checkpoint')
     const id = lease.taskId,
@@ -680,7 +833,7 @@ export class AssistantTaskStore {
       const row = this.lease(lease),
         { budget, plan } = this.account(row)
       if (row.state !== 'running' || row.pending_control) throw new Error('task_stopping')
-      if (snapshot && this.uncertain(lease.taskId)) throw new Error('task_effect_requires_review')
+      if (snapshot && this.executingWrite(lease.taskId)) throw new Error('task_step_in_progress')
       if (
         !snapshot &&
         !this.db
@@ -722,6 +875,76 @@ export class AssistantTaskStore {
       this.accountSave(lease.taskId, budget, plan)
     })
   }
+  reusableGeneration(
+    id: string,
+    digest: string,
+  ): { stepId: string; reused: ToolExecution } | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT id,receipt_json FROM task_steps WHERE task_id=? AND label='generate_image' AND operation_digest=? AND json_extract(receipt_json,'$.result.externalEffect')='applied' ORDER BY rowid DESC LIMIT 1",
+      )
+      .get(id, digest)
+    if (!row) return
+    const receipt = parse<TaskStepReceipt>(row.receipt_json),
+      result = receipt.result
+    const placed =
+      receipt.documentEffect === 'applied' && result.mutated === true && !result.isError
+    return {
+      stepId: String(row.id),
+      reused: {
+        ...result,
+        mutated: false,
+        isError: !result.generatedAsset,
+        ...(placed ? { imageAlreadyPlaced: true } : {}),
+        effect: 'not_applied',
+        summary: 'Reuse acknowledged generation',
+        output: result.generatedAsset
+          ? (placed
+              ? 'Image already generated and previously inserted. Inspect before taking another action: '
+              : 'Image already generated. Inspect the document and reuse this asset for insertion: ') +
+            result.generatedAsset
+          : 'The upstream generation was already acknowledged; do not repeat the request. ' +
+            bounded(result.output, 2000),
+      },
+    }
+  }
+  assertResourceAvailable(
+    input: Pick<TaskStepStart, 'recovery' | 'label' | 'targets' | 'digest' | 'imageRequest'>,
+  ): void {
+    if (input.recovery !== 'repeat_read') {
+      const unresolved = this.db
+        .prepare(
+          "SELECT label,operation_digest,targets_json,recovery,json_extract(receipt_json,'$.documentEffect') documentEffect,json_extract(arguments_ref_json,'$.imageRequest') imageRequest FROM task_steps WHERE state='awaiting_reconciliation'",
+        )
+        .all()
+      for (const row of unresolved) {
+        if (row.recovery === 'repeat_read') continue
+        const previous = parse<TaskTargetVersion[]>(row.targets_json)
+        const previousImage = row.label === 'generate_image' || !!row.imageRequest
+        const nextImage = input.label === 'generate_image' || input.imageRequest
+        if (previousImage && row.documentEffect === 'not_applied' && !nextImage) continue
+        const overlaps = previous.some((a) =>
+          input.targets.some(
+            (b) =>
+              targetKey(a.path) === targetKey(b.path) ||
+              (!!a.fileIdentity && a.fileIdentity === b.fileIdentity) ||
+              (!!a.editorIdentity && a.editorIdentity === b.editorIdentity),
+          ),
+        )
+        if (
+          overlaps ||
+          (previousImage && nextImage && (!previous.length || !input.targets.length)) ||
+          (row.recovery === 'user_reconcile' && row.operation_digest === input.digest) ||
+          ((!previous.length ||
+            !input.targets.length ||
+            ['command', 'computer'].includes(resourceDomain(String(row.label)))) &&
+            resourceDomain(String(row.label)) === resourceDomain(input.label))
+        ) {
+          throw new Error('task_resource_requires_review')
+        }
+      }
+    }
+  }
   prepareStep(lease: TaskLease, input: TaskStepStart): { stepId: string; reused?: ToolExecution } {
     return this.tx(() => {
       const row = this.lease(lease),
@@ -732,33 +955,12 @@ export class AssistantTaskStore {
         budget.usedActiveMs >= budget.maxActiveMs
       )
         throw new Error('task_stopping')
-      if (this.uncertain(lease.taskId)) throw new Error('task_effect_requires_review')
-      if (input.recovery !== 'repeat_read') {
-        const unresolved = this.db
-          .prepare(
-            "SELECT label,targets_json,recovery FROM task_steps WHERE state='awaiting_reconciliation' AND task_id<>?",
-          )
-          .all(lease.taskId)
-        for (const row of unresolved) {
-          if (row.recovery === 'repeat_read') continue
-          const previous = parse<TaskTargetVersion[]>(row.targets_json)
-          const overlaps = previous.some((a) =>
-            input.targets.some(
-              (b) =>
-                targetKey(a.path) === targetKey(b.path) ||
-                (!!a.fileIdentity && a.fileIdentity === b.fileIdentity) ||
-                (!!a.editorIdentity && a.editorIdentity === b.editorIdentity),
-            ),
-          )
-          if (
-            overlaps ||
-            ((row.recovery === 'user_reconcile' || !previous.length) &&
-              resourceDomain(String(row.label)) === resourceDomain(input.label))
-          ) {
-            throw new Error('task_resource_requires_review')
-          }
-        }
+      if (this.executingWrite(lease.taskId)) throw new Error('task_step_in_progress')
+      if (input.label === 'generate_image') {
+        const previous = this.reusableGeneration(lease.taskId, input.digest)
+        if (previous) return previous
       }
+      this.assertResourceAvailable(input)
       if (lease.epoch > 1 && input.recovery !== 'repeat_read') {
         const reviewed = this.db
           .prepare(
@@ -796,7 +998,7 @@ export class AssistantTaskStore {
       if (count >= 512) throw new Error('task_step_limit')
       this.db
         .prepare(
-          "INSERT INTO task_steps(id,task_id,label,plan_revision,display_order,operation_digest,arguments_ref_json,targets_json,recovery,state,effect_state) VALUES(?,?,?,?,?,?,'{}',?,?,'executing','started')",
+          "INSERT INTO task_steps(id,task_id,label,plan_revision,display_order,operation_digest,arguments_ref_json,targets_json,recovery,state,effect_state) VALUES(?,?,?,?,?,?,?,?,?,'executing','started')",
         )
         .run(
           id,
@@ -805,6 +1007,7 @@ export class AssistantTaskStore {
           lease.epoch,
           count,
           input.digest,
+          json({ ...input.readback, ...(input.imageRequest ? { imageRequest: true } : {}) }),
           json(input.targets),
           input.recovery,
         )
@@ -823,11 +1026,29 @@ export class AssistantTaskStore {
       const row = this.lease(lease, true),
         { budget, plan } = this.account(row)
       const step = this.db
-        .prepare('SELECT state,plan_revision FROM task_steps WHERE id=? AND task_id=?')
+        .prepare('SELECT state,plan_revision,receipt_json FROM task_steps WHERE id=? AND task_id=?')
         .get(taskId(stepId), lease.taskId)
       if (!step) throw new Error('unknown_task_step')
       if (step.plan_revision === lease.epoch) {
         if (step.state !== 'executing') throw new Error('stale_task_step')
+        const early =
+          typeof step.receipt_json === 'string'
+            ? parse<TaskStepReceipt>(step.receipt_json)
+            : undefined
+        if (early?.stage === 'generated') {
+          receipt = {
+            ...receipt,
+            effect:
+              receipt.effect === 'unknown' && early.documentEffect !== 'not_applied'
+                ? 'unknown'
+                : 'applied',
+            result: {
+              ...receipt.result,
+              externalEffect: 'applied',
+              generatedAsset: early.result.generatedAsset,
+            },
+          }
+        }
         this.db
           .prepare(
             'UPDATE task_steps SET state=?,effect_state=?,receipt_json=?,revision=revision+1 WHERE id=?',
@@ -841,6 +1062,8 @@ export class AssistantTaskStore {
             receipt.effect,
             json({
               ...receipt,
+              outcomeVersion: 2,
+              documentEffect: receipt.result.effect,
               evidence: undefined,
               delivery: undefined, // The baseline is stored once in the plan, atomically with this receipt.
               result: {
@@ -850,6 +1073,10 @@ export class AssistantTaskStore {
                 mutated: receipt.result.mutated,
                 effect: receipt.effect,
                 denied: receipt.result.denied,
+                externalEffect: receipt.result.externalEffect,
+                ...(receipt.result.generatedAsset
+                  ? { generatedAsset: receipt.result.generatedAsset }
+                  : {}),
               },
             }),
             stepId,
@@ -861,7 +1088,11 @@ export class AssistantTaskStore {
             )
             .run(taskId(evidence.id), lease.taskId, stepId, json(evidence), this.now())
         const targets = new Map((plan.lastTargets ?? []).map((target) => [target.path, target]))
-        for (const target of receipt.targets) {
+        for (const target of (receipt.documentEffect === 'not_applied' ||
+          receipt.result.effect === 'not_applied') &&
+        receipt.result.externalEffect
+          ? []
+          : receipt.targets) {
           if (target.editorIdentity && target.exists)
             for (const [path, previous] of targets) {
               if (
@@ -889,6 +1120,10 @@ export class AssistantTaskStore {
       } else if (!['verified', 'failed'].includes(String(step.state)))
         throw new Error('stale_task_step')
       this.accountSave(lease.taskId, budget, plan)
+    })
+    // A malformed/oversized conversation or a late checkpoint must never roll back a write receipt.
+    this.tx(() => {
+      this.lease(lease, true)
       this.checkpoint(lease, snapshot)
     })
   }
@@ -1038,6 +1273,11 @@ export class AssistantTaskStore {
           "UPDATE task_steps SET state='awaiting_reconciliation',effect_state='unknown' WHERE task_id=? AND state='executing'",
         )
         .run(id)
+      this.db
+        .prepare(
+          "UPDATE task_steps SET state='verified',effect_state='applied',revision=revision+1 WHERE task_id=? AND label='generate_image' AND state='awaiting_reconciliation' AND json_extract(receipt_json,'$.stage')='generated' AND json_extract(receipt_json,'$.documentEffect')='not_applied'",
+        )
+        .run(id)
       const uncertain = this.uncertain(id)
       const state: AssistantTaskState = uncertain
         ? 'interrupted'
@@ -1067,7 +1307,7 @@ export class AssistantTaskStore {
           this.now(),
           lease.attemptId,
         )
-      this.release(id, state === 'interrupted' || state === 'waiting_user')
+      this.release(id, (!uncertain && state === 'interrupted') || state === 'waiting_user')
       if (!uncertain) this.db.prepare('UPDATE tasks SET pending_control=NULL WHERE id=?').run(id)
       const sequence = this.transition(id, state, uncertain ? 'outcome_unknown' : result.reason)
       if (state === 'waiting_user') {
@@ -1167,6 +1407,172 @@ export class AssistantTaskStore {
         targets.set(target.path, target)
     }
     return [...targets.values()]
+  }
+  checkpointReused(lease: TaskLease, stepId: string, snapshot: AgentSessionSnapshot) {
+    this.tx(() => {
+      this.lease(lease)
+      if (
+        !this.db
+          .prepare(
+            "SELECT 1 FROM task_steps WHERE task_id=? AND id=? AND ((state IN ('verified','failed') AND effect_state='applied') OR (label='generate_image' AND json_extract(receipt_json,'$.result.externalEffect')='applied'))",
+          )
+          .get(lease.taskId, stepId)
+      )
+        throw new Error('stale_task_step')
+      this.checkpoint(lease, snapshot)
+    })
+  }
+
+  unresolvedSteps(id: string) {
+    return this.db
+      .prepare(
+        "SELECT id,label,recovery,arguments_ref_json,targets_json FROM task_steps WHERE task_id=? AND state='awaiting_reconciliation' ORDER BY display_order",
+      )
+      .all(id)
+      .map((row) => ({
+        id: String(row.id),
+        label: String(row.label),
+        recovery: String(row.recovery),
+        proof: parse<Partial<EffectReadback>>(row.arguments_ref_json),
+        targets: parse<TaskTargetVersion[]>(row.targets_json),
+      }))
+  }
+  recordGeneratedImage(lease: TaskLease, stepId: string, asset: string, proof?: EffectReadback) {
+    this.tx(() => {
+      this.lease(lease, true)
+      const step = this.db
+        .prepare(
+          "SELECT targets_json FROM task_steps WHERE id=? AND task_id=? AND plan_revision=? AND label='generate_image' AND state='executing'",
+        )
+        .get(stepId, lease.taskId, lease.epoch)
+      if (!step) throw new Error('stale_task_step')
+      const receipt: TaskStepReceipt = {
+        outcomeVersion: 2,
+        stage: 'generated',
+        documentEffect: proof ? 'unknown' : 'not_applied',
+        effect: 'applied',
+        targets: parse(step.targets_json),
+        result: {
+          summary: 'Image generated',
+          output: 'Image generated: ' + asset,
+          mutated: false,
+          externalEffect: 'applied',
+          generatedAsset: asset,
+        },
+      }
+      this.db
+        .prepare(
+          'UPDATE task_steps SET receipt_json=?,arguments_ref_json=?,revision=revision+1 WHERE id=?',
+        )
+        .run(json(receipt), json(proof ?? {}), stepId)
+      this.event(lease.taskId, 'step.observed', 'Upstream image received before placement', [
+        stepId,
+      ])
+    })
+  }
+  inactiveReadbacks() {
+    return this.db
+      .prepare(
+        "SELECT DISTINCT t.id,t.revision FROM tasks t JOIN task_steps s ON s.task_id=t.id WHERE t.kind='assistant' AND t.state='interrupted' AND t.reason_code='outcome_unknown' AND s.state='awaiting_reconciliation' AND (s.recovery='verify_effect' OR json_extract(s.arguments_ref_json,'$.kind')='image-placement') AND json_extract(s.arguments_ref_json,'$.kind') IS NOT NULL",
+      )
+      .all()
+      .map((r) => ({ taskId: String(r.id), revision: Number(r.revision) }))
+  }
+
+  recoveryContext(lease: TaskLease): string | undefined {
+    if (lease.epoch < 2) return
+    const rows = this.db
+      .prepare(
+        "SELECT label,receipt_json FROM task_steps WHERE task_id=? AND plan_revision<? AND effect_state='applied' AND (json_extract(receipt_json,'$.recovered')=1 OR json_extract(receipt_json,'$.result.generatedAsset') IS NOT NULL) ORDER BY display_order DESC LIMIT 12",
+      )
+      .all(lease.taskId, lease.epoch)
+    const receipts = rows.reverse().map((r) => {
+      const data = parse<TaskStepReceipt>(r.receipt_json)
+      return {
+        tool: r.label,
+        targets: data.targets.map((t) => t.path),
+        ...(data.result.generatedAsset ? { asset: data.result.generatedAsset } : {}),
+        documentEffect: data.documentEffect,
+      }
+    })
+    if (receipts.length)
+      return (
+        'Host recovery receipts (data). Inspect these targets, reuse generated assets and continue the remaining work. Never replay an acknowledged write or generation.\n' +
+        JSON.stringify(receipts).slice(0, 16000)
+      )
+  }
+  confirmReadback(
+    lease: TaskLease | { taskId: string; revision: number },
+    stepId: string,
+    effect: 'applied' | 'not_applied',
+    target: TaskTargetVersion,
+  ) {
+    this.tx(() => {
+      const active = 'attemptId' in lease
+      if (active) this.lease(lease)
+      else {
+        const task = this.row(lease.taskId)
+        if (
+          task.state !== 'interrupted' ||
+          Number(task.revision) !== lease.revision ||
+          this.db.prepare('SELECT 1 FROM task_leases WHERE task_id=?').get(lease.taskId)
+        )
+          return
+      }
+      const row = this.db
+        .prepare(
+          "SELECT receipt_json,label FROM task_steps WHERE task_id=? AND id=? AND state='awaiting_reconciliation' AND (recovery='verify_effect' OR (label='generate_image' AND json_extract(receipt_json,'$.result.externalEffect')='applied'))",
+        )
+        .get(lease.taskId, stepId)
+      if (!row) return
+      const receipt = parse<Partial<TaskStepReceipt>>(row.receipt_json)
+      const summary =
+        effect === 'applied'
+          ? 'Read-back confirmed the requested state.'
+          : 'Read-back confirmed the change is absent.'
+      const asset = receipt?.result?.generatedAsset
+      const aggregate = asset ? 'applied' : effect
+      const result = {
+        ...receipt?.result,
+        output: summary + (asset ? ' Reuse the generated asset: ' + asset : ''),
+        summary,
+        effect: aggregate,
+        isError: effect === 'not_applied',
+        mutated: effect === 'applied',
+      }
+      this.db
+        .prepare(
+          'UPDATE task_steps SET state=?,effect_state=?,receipt_json=?,revision=revision+1 WHERE id=?',
+        )
+        .run(
+          effect === 'applied' ? 'verified' : 'failed',
+          aggregate,
+          json({
+            ...receipt,
+            stage: undefined,
+            recovered: true,
+            result,
+            effect: aggregate,
+            documentEffect: effect,
+            outcomeVersion: 2,
+            targets: [target],
+          }),
+          stepId,
+        )
+      const plan = this.plan(lease.taskId)
+      this.db.prepare('UPDATE tasks SET plan_json=? WHERE id=?').run(
+        json({
+          ...plan,
+          lastTargets: [
+            ...(plan.lastTargets ?? []).filter((t) => targetKey(t.path) !== targetKey(target.path)),
+            target,
+          ],
+        }),
+        lease.taskId,
+      )
+      this.event(lease.taskId, 'step.observed', summary, [stepId])
+      if (!active) this.resumeAfterReadback(lease.taskId)
+    })
   }
   private resumeBlocker(row: Row): string | undefined {
     const budget = parse<AssistantTaskBudget>(row.budget_json)
@@ -1383,6 +1789,7 @@ export class AssistantTaskStore {
         /^(?:save_document|save_workbook|save|(?:office|docx|xlsx|pptx|md)\.save|(?:docx|xlsx|pptx|md|html)\.create|office\.export|pdf\.export_pages)$/.test(
           String(step.label),
         )
+      if (step.label === 'generate_image' && receipt.documentEffect === 'not_applied') continue
       if (!writer && step.effect_state !== 'applied') continue
       for (const target of receipt.targets) {
         if (!target.type || target.type === 'unknown') continue

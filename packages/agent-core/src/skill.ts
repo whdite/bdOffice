@@ -7,6 +7,8 @@ export interface ExecutedToolCall {
   ok: boolean
   /** Actual artifact changes (including a partially failed operation). */
   mutated?: boolean
+  externalEffect?: import('./tool-capability').ToolEffect
+  placedImage?: boolean
   wordPart?: import('./types').WordPartEvidence
   effect?: import('./tool-capability').ToolEffect
   /** Explicit host denial, never model-supplied authorization. */

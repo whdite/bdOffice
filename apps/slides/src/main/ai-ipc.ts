@@ -23,7 +23,6 @@ import {
   isAiOverloadedError,
   defaultAiSettings,
   activeProvider,
-  generateImageForSettings,
   maxOutputTokensOf,
   resolveAiSettings,
   setAiUserAgent,
@@ -307,23 +306,9 @@ export function registerSlidesOnlyAiIpc(): void {
       },
     ) => {
       const prompt = String(op?.prompt ?? '').trim()
-      if (!prompt) return { error: 'prompt must not be empty' }
+      if (!prompt) return { error: 'prompt must not be empty', requestEffect: 'not_applied' }
       if (op.referenceImageUrls !== undefined && !Array.isArray(op.referenceImageUrls))
-        return { error: 'referenceImageUrls must be an array' }
-      if (
-        !(op.referenceImageUrls as unknown[] | undefined)?.length &&
-        op.transparentBackground !== true
-      ) {
-        const settings = resolveAiSettings(
-          readJson<Partial<AiSettings> & LegacyAiSettings>(AI_SETTINGS_PATH(), {}),
-          defaultAiSettings(),
-        )
-        return generateImageForSettings(settings, prompt, {
-          ...(op.model ? { model: String(op.model) } : {}),
-          ...(op.size || op.imageSize ? { size: String(op.size || op.imageSize) } : {}),
-          ...(op.aspectRatio ? { aspectRatio: String(op.aspectRatio) } : {}),
-        })
-      }
+        return { error: 'referenceImageUrls must be an array', requestEffect: 'not_applied' }
       return generateImageTool(
         AI_SETTINGS_PATH(),
         {

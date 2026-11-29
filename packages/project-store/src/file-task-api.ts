@@ -58,6 +58,7 @@ export interface FileTaskRequests {
   beforeApproval: RunBound & { call: AgentToolCall }
   afterApproval: RunBound & { call: AgentToolCall; allowed: boolean; round?: boolean }
   prepareTool: RunBound & { call: AgentToolCall }
+  recordGeneratedImage: RunBound & { stepId: string; asset: string }
   finishTool: RunBound & {
     permit: TaskToolPermit
     result: ToolExecution
@@ -88,6 +89,7 @@ export interface FileTaskReplies {
   beforeApproval: void | import('@genoffice/agent-core').TaskApprovalScope
   afterApproval: void
   prepareTool: TaskToolPermit
+  recordGeneratedImage: void
   finishTool: void
   pendingWordParts: string[]
   checkDelivery: string[]

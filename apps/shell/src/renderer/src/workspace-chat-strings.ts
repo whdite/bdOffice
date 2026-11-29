@@ -572,10 +572,10 @@ export function workspaceErrorText(value: string, lang: Lang | string | undefine
     return isChineseWorkspaceLanguage(lang)
       ? '本轮用量已达上限。已完成的步骤仍可查看；请先核对未保存修改，再继续剩余事项。'
       : 'This run reached its execution limit. Completed steps remain available; review unsaved changes before continuing the remaining work.'
-  if (value === 'task_effect_requires_review')
+  if (value === 'task_effect_requires_review' || value === 'task_resource_requires_review')
     return isChineseWorkspaceLanguage(lang)
-      ? '请核对本对话中上一步操作的结果，然后继续。'
-      : 'Review the previous action in this conversation to continue.'
+      ? '这项写入仍缺少确定回执。可以在原对话核对，也可以先处理其他文件。'
+      : 'This resource has an unconfirmed write. Review it in this conversation or continue with another file.'
   if (/changed on disk after this Agent run|has newer document edits/u.test(value))
     return isChineseWorkspaceLanguage(lang)
       ? '文件已有后续修改，已阻止旧版本覆盖。请先检查新修改。'

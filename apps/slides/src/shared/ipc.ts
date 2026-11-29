@@ -1842,7 +1842,7 @@ export interface SlidesApi {
     size?: string
     imageSize?: string
     transparentBackground?: boolean
-  }) => Promise<{ url?: string; error?: string }>
+  }) => Promise<import('@genoffice/ai-provider').AiImageResult>
   analyzeMedia: (op: {
     mediaUrls: string[]
     requirements: string
