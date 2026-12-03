@@ -19,6 +19,7 @@ export const ko = {
   aiQcCapped: '나머지 {count}페이지는 검사하지 않음(회당 상한)',
   aiGskLoginBtn: 'Genspark 로그인',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Genspark에 로그인했습니다',
   aiOpenAssistant: 'AI 도우미 열기',
   aiFactCheckBtn: 'AI 팩트체크',
   aiFactCheckPrompt:

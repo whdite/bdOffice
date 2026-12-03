@@ -40,7 +40,9 @@
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7"
+    "vite": "^7.3.7",
+    "@fluentui/svg-icons": "1.1.346",
+    "hyphen": "1.14.1"
   },
   "author": "大狗Office",
   "build": {

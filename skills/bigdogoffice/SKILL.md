@@ -2,7 +2,7 @@
 name: bigdogoffice
 description: Create, read, edit, convert and render local Office files with the BigDogOffice CLI. Use for Word, spreadsheet, presentation and PDF tasks, or to inspect a selection in an open BigDogOffice document. This does not authorize installing other assistants or changing account credentials.
 metadata:
-  version: 2.68.0
+  version: 2.68.1
   cli: '>=0.10.0'
 ---
 
@@ -85,6 +85,8 @@ Always add `--json` when a program reads the output: one JSON object on stdout, 
 2. `bigdogoffice guide <domain>` for the op fields (`guide <domain> <op> --json` for one op's schema), then write the ops JSON yourself.
 3. `bigdogoffice <domain> apply --dry-run` when the batch is large; a rejected op comes back as `op_rejected` with the executor's usage line — fix that op and resend the whole batch. Atomic by default: on rejection the file is untouched and `detail.batch` is `{total, applied: 0, failed, skipped}`. `--best-effort` applies every op that can apply, `--stop-on-error` applies in order up to the first rejection; both write the file and answer `status: "partial"` (exit 0) with the lost ops in `detail.failures` and the counts in `detail.batch` — a program must check `status`, not only the exit code.
 4. The QA gate below, then report the output path.
+
+When exporting a workbook to CSV, pass `--neutralize-formulas` to prefix formula-like fields with a text marker. For a new Word document, `--no-generator-fields` omits the Application and AppVersion extended properties.
 
 ## Pitfalls
 

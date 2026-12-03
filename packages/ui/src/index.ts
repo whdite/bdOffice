@@ -1,3 +1,4 @@
+export { shortFileError } from './file-error'
 export { AiPanelSideButton } from './AiPanelSideButton'
 export { AiComposer } from './AiComposer'
 export { AiQueueStrip } from './AiQueueStrip'
@@ -181,3 +182,4 @@ export {
   TaskQuestionReply,
   officeTaskCopy,
 } from './office-task-results'
+export { createImeEnterGuard, useImeEnterGuard, type ImeEnterGuard } from './ime-enter'

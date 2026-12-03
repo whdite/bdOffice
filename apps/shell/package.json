@@ -1,7 +1,7 @@
 {
   "name": "@genoffice/shell",
   "productName": "大狗Office",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "license": "Apache-2.0",
   "homepage": "https://github.com/whdite/bdOffice",
   "private": true,
@@ -12,11 +12,13 @@
     "dev": "electron-vite dev --watch",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
-    "start": "electron-vite build && electron .",
-    "dist:mac": "npm run notices && electron-vite build && electron-builder --mac",
-    "dist:win": "npm run notices && electron-vite build && electron-builder --win",
-    "dist:linux": "npm run notices && electron-vite build && electron-builder --linux",
-    "notices": "node ../../tools/gen-third-party-notices.mjs"
+    "start": "npm run build && electron .",
+    "dist:mac": "npm run notices && npm run build && electron-builder --mac",
+    "dist:win": "npm run notices && npm run build && electron-builder --win",
+    "dist:linux": "npm run notices && npm run build && electron-builder --linux",
+    "notices": "node ../../tools/gen-third-party-notices.mjs",
+    "prebuild": "npm --prefix ../.. run build:coordinator",
+    "predev": "npm --prefix ../.. run build:coordinator"
   },
   "devDependencies": {
     "@genoffice/agent-core": "*",
@@ -53,7 +55,9 @@
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
     "typescript": "^5.9.3",
-    "vite": "^7.3.7"
+    "vite": "^7.3.7",
+    "@bigdogoffice/office-coordinator": "*",
+    "@fluentui/react-icons": "^2.0.333"
   },
   "author": "大狗Office",
   "dependencies": {

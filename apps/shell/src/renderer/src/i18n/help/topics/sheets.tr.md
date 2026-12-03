@@ -48,6 +48,7 @@ Veri sekmesi, düğme düğme (resimde soldan sağa):
 Formüller sekmesi, düğme düğme:
 
 - **İşlev ekle** (fx): bağımsız değişken sihirbazıyla işlev arayın.
+- **Excel 365 işlevleri**: REGEXTEST, REGEXEXTRACT, REGEXREPLACE ve PERCENTOF formül çubuğunda kullanılabilir (Excel imzaları; güvenli olmayan regex desenleri reddedilir); GROUPBY ve PIVOTBY de argümanlarını Excel’deki gibi doğrudan işlev olarak alır.
 - **Otomatik Toplam** (açılır liste): tek tıkla SUM, ayrıca ortalama/sayı/en büyük/en küçük.
 - **Son kullanılan / Finansal / Mantıksal / Metin / Tarih ve saat / Arama ve başvuru / Matematik ve trigonometri / Diğer**: işlevlere kategoriye göre göz atın ve ekleyin.
 - **Ad yöneticisi**: adlandırılmış aralıkları görüntüleyin, oluşturun ve silin.

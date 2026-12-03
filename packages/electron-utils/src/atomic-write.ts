@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import {
-  chmodSync,
   closeSync,
+  chmodSync,
   existsSync,
   fsyncSync,
   mkdirSync,
@@ -10,7 +10,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
-import { copyFile, open, rename, unlink, writeFile } from 'node:fs/promises'
+import { open, rename, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import {
   publishSaveWitness,
@@ -18,6 +18,7 @@ import {
   witnessBytes,
   witnessStagedFile,
 } from './save-witness'
+import { copyFileExclusive, copyFileFresh, copyFileInPlace } from './copy-file'
 
 /** Transient Windows codes: antivirus/indexer briefly locks the rename target. */
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
@@ -40,6 +41,20 @@ const sleepSync = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuf
 const tempPathBeside = (filePath: string) =>
   join(dirname(filePath), `${basename(filePath)}.${randomBytes(6).toString('hex')}.tmp`)
 
+async function keepRescueCopy(filePath: string, tmp: string): Promise<void> {
+  const rescue = rescuePathFor(filePath)
+  try {
+    await copyFileFresh(tmp, rescue)
+    // The staging temp is already on disk; the copy must be too before it
+    // becomes the only holder of the new bytes.
+    await syncFileBestEffort(rescue)
+  } catch {
+    /* the staging temp still holds the bytes */
+    return
+  }
+  await unlink(tmp).catch(() => {})
+}
+
 const rescuePathFor = (filePath: string) =>
   join(dirname(filePath), `${basename(filePath)}.unsaved.tmp`)
 
@@ -57,8 +72,8 @@ async function commitStagedFile(
     try {
       await writeInPlace()
     } catch (error) {
-      // A failed rescue rename leaves the completed staging bytes on disk.
-      await renameWithRetry(tmp, rescuePathFor(filePath)).catch(() => {})
+      // Keep the staged bytes when the rescue copy cannot be written.
+      await keepRescueCopy(filePath, tmp)
       throw error
     }
     usedFallback = true
@@ -133,17 +148,17 @@ async function renameWithRetry(tmp: string, filePath: string): Promise<void> {
   }
 }
 
-/** copyFile stays in the kernel, so a multi-hundred-MB file is never read into RAM */
+/** a kernel copy or one small buffer carries it, so a multi-hundred-MB file is never read into RAM */
 export async function atomicCopyFile(source: string, filePath: string): Promise<void> {
   const tmp = tempPathBeside(filePath)
   try {
-    await copyFile(source, tmp)
+    await copyFileExclusive(source, tmp)
     await syncFileBestEffort(tmp)
   } catch (error) {
     await unlink(tmp).catch(() => {})
     throw error
   }
-  await commitStagedFile(tmp, filePath, () => copyFile(tmp, filePath))
+  await commitStagedFile(tmp, filePath, () => copyFileInPlace(tmp, filePath))
 }
 
 /**
@@ -168,7 +183,7 @@ export async function atomicWriteVia(
     throw error
   }
   const witness = supportsSaveWitness(filePath) ? await witnessStagedFile(tmp) : undefined
-  await commitStagedFile(tmp, filePath, () => copyFile(tmp, filePath), witness)
+  await commitStagedFile(tmp, filePath, () => copyFileInPlace(tmp, filePath), witness)
 }
 
 /**
@@ -176,6 +191,11 @@ export async function atomicWriteVia(
  * settings). Same retry + in-place fallback as atomicWriteFile; the retry
  * sleeps block the caller, which is acceptable for a few KB under a transient
  * Windows lock.
+ *
+ * `mode` restricts the file's permissions (e.g. 0o600 for the AI settings
+ * file, whose BYOK keys must not be readable by other local accounts): it
+ * applies at creation so the rename lands the restricted file, and the
+ * in-place fallback passes it too. Ignored on platforms without POSIX modes.
  */
 export function writeJsonAtomic(filePath: string, value: unknown, mode?: number): void {
   mkdirSync(dirname(filePath), { recursive: true })

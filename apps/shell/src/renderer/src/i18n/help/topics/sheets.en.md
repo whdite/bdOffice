@@ -48,6 +48,7 @@ The Data tab, button by button (left to right in the picture):
 The Formulas tab, button by button:
 
 - **Insert function** (fx): search functions with an argument wizard.
+- **Excel 365 functions**: REGEXTEST, REGEXEXTRACT, REGEXREPLACE and PERCENTOF are available in the formula bar (Excel signatures; unsafe regex patterns are refused), and GROUPBY and PIVOTBY take their arguments in the same bare-function form as Excel.
 - **AutoSum** (dropdown): one-click SUM, plus average/count/max/min.
 - **Recently used / Financial / Logical / Text / Date & time / Lookup & reference / Math & trig / More**: browse and insert functions by category.
 - **Name manager**: view, create and delete named ranges.

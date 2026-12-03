@@ -19,6 +19,7 @@ export const vi = {
   aiQcCapped: 'Còn {count} trang chưa được kiểm tra (đạt giới hạn mỗi lần chạy)',
   aiGskLoginBtn: 'Đăng nhập Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Đã đăng nhập Genspark',
   aiOpenAssistant: 'Mở trợ lý AI',
   aiFactCheckBtn: 'Kiểm chứng thông tin AI',
   aiFactCheckPrompt:

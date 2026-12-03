@@ -1,6 +1,7 @@
 import type { AgentSessionBudget, AgentSessionSnapshot, AgentSessionPersistence } from './session'
 import {
   taskMessagePrefix,
+  timedTaskTransport,
   type AgentTaskExecution,
   type TaskExecutionEnd,
   type TaskToolPermit,
@@ -95,6 +96,7 @@ export interface AgentLoopOptions<TSnapshot = unknown> {
   /** localized error shown when the whole-run wall-clock cap is reached */
   runTimeoutError?(): string
   /** History cap in messages (default 40). Fold removed turns mechanically when compaction is enabled and the cap has room for a summary pair. */
+  now?(): number
   maxHistory?: number
   /** Context compaction; false disables it (enabled by default with default thresholds) */
   compaction?: CompactionOptions | false
@@ -130,9 +132,9 @@ function turnBudgetError(kind: 'text' | 'reasoning'): string {
 const COMPACT_KEEP_RECENT_BYTES = 96 * 1024
 const CONTEXT_CACHE_WARM_MS = 5 * 60 * 1000
 const STALE_DOCUMENT_CONTEXT_BYTES = 48 * 1024
-const OMITTED_DOCUMENT_CONTEXT =
+export const CONTEXT_OMITTED_NOTE =
   '[Earlier document snapshot omitted. Read the current state before editing.]'
-const CURRENT_DOCUMENT_CONTEXT = '[The attached document state supersedes earlier snapshots.]'
+export const CONTEXT_SUPERSEDES_NOTE = '[The attached document state supersedes earlier snapshots.]'
 interface DocumentContextSnapshot {
   omittedText: string
   bytes: number
@@ -659,6 +661,7 @@ export class AgentLoop<TSnapshot = unknown> {
   private executedCalls: ExecutedToolCall[] = []
   /** verifyResponse may force one extra corrective turn per run — never more */
   private verifyRetryUsed = false
+  private recheckVerifiedFallback = false
   private saveRetryUsed = false
   private partRetryUsed = false
   private deliveryRetries = 0
@@ -957,6 +960,7 @@ export class AgentLoop<TSnapshot = unknown> {
     this.redundantReadTurns = 0
     this.executedCalls = []
     this.verifyRetryUsed = false
+    this.recheckVerifiedFallback = false
     this.saveRetryUsed = false
     this.partRetryUsed = false
     this.deliveryRetries = 0
@@ -995,7 +999,7 @@ export class AgentLoop<TSnapshot = unknown> {
       }
       if (context) {
         snapshot = {
-          omittedText: sanitizeAgentPayload(format(instruction, OMITTED_DOCUMENT_CONTEXT)),
+          omittedText: sanitizeAgentPayload(format(instruction, CONTEXT_OMITTED_NOTE)),
           bytes: utf8Size(context),
           folded: false,
         }
@@ -1014,7 +1018,7 @@ export class AgentLoop<TSnapshot = unknown> {
         snapshot !== undefined && !snapshot.folded,
       )
     if (earlier.length === 0) return
-    const cacheCold = Date.now() - this.lastProviderRequestAt >= CONTEXT_CACHE_WARM_MS
+    const cacheCold = (this.options.now?.() ?? Date.now()) - this.lastProviderRequestAt >= CONTEXT_CACHE_WARM_MS
     const tooLarge =
       earlier.reduce((size, snapshot) => size + snapshot.bytes, 0) >
       STALE_DOCUMENT_CONTEXT_BYTES
@@ -1043,7 +1047,7 @@ export class AgentLoop<TSnapshot = unknown> {
       })
     return this.history.map((message) =>
       supersedesEarlier && message === latest && message.role === 'user'
-        ? { ...message, text: `${message.text}\n\n${CURRENT_DOCUMENT_CONTEXT}` }
+        ? { ...message, text: `${message.text}\n\n${CONTEXT_SUPERSEDES_NOTE}` }
         : this.projectedMessage(message),
     )
   }
@@ -1660,8 +1664,15 @@ export class AgentLoop<TSnapshot = unknown> {
       if (!this.finalizing && this.activeTask?.supportsClarification)
         this.offeredToolDefinitions = [...this.offeredToolDefinitions, ASK_TASK_USER]
       const offeredTools = new Set(this.offeredToolDefinitions.map((tool) => tool.name))
-      this.lastProviderRequestAt = Date.now()
-      this.handle = this.options.transport.stream(
+      this.lastProviderRequestAt = this.options.now?.() ?? Date.now()
+      const timingTask = this.activeTask
+      const transport =
+        modelCallId && timingTask?.modelElapsed
+          ? timedTaskTransport(this.options.transport, (ms) => {
+              void timingTask.modelElapsed!(modelCallId, ms).catch(() => {})
+            })
+          : this.options.transport
+      this.handle = transport.stream(
         {
           system:
             runtimePreamble() +
@@ -2038,17 +2049,27 @@ export class AgentLoop<TSnapshot = unknown> {
       // snapshot copy: the live array keeps growing if the corrective turn
       // runs more tools, and the hook must see the state at check time
       const correction =
-        !this.verifyRetryUsed && this.turnText && skill.verifyResponse
+        (!this.verifyRetryUsed || this.recheckVerifiedFallback) && this.turnText && skill.verifyResponse
           ? skill.verifyResponse(this.turnText, [...this.executedCalls])
           : null
-      if (correction) {
+      // turns counts completed tool rounds; the text under review is the
+      // current provider turn. A verified fallback can finish at the budget.
+      if (
+        correction && !this.verifyRetryUsed &&
+        (typeof correction === 'string' || this.turns + 1 < (this.options.maxTurns ?? DEFAULT_MAX_TURNS))
+      ) {
         this.verifyRetryUsed = true
-        this.appendResponseCheck(correction)
+        this.recheckVerifiedFallback = typeof correction !== 'string'
+        this.appendResponseCheck(typeof correction === 'string' ? correction : correction.correction)
         // No onTurnEnd here: UIs use it to seal the current assistant bubble,
         // which would keep the rejected claim visible. Without it, the
         // corrective turn's cumulative onText overwrites the bubble in place.
         this.startTurn()
         return
+      }
+      if (correction && typeof correction !== 'string') {
+        this.turnText = correction.fallback
+        events?.onText?.(this.turnText)
       }
     }
 

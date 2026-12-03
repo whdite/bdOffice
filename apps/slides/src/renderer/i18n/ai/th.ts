@@ -19,6 +19,7 @@ export const th = {
   aiQcCapped: 'อีก {count} หน้าไม่ได้ตรวจสอบ (ขีดจำกัดต่อครั้ง)',
   aiGskLoginBtn: 'ลงชื่อเข้าใช้ Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'ลงชื่อเข้าใช้ Genspark แล้ว',
   aiOpenAssistant: 'เปิดผู้ช่วย AI',
   aiFactCheckBtn: 'ตรวจสอบข้อเท็จจริง AI',
   aiFactCheckPrompt:

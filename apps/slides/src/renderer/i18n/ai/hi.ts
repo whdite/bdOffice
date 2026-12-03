@@ -19,6 +19,7 @@ export const hi = {
   aiQcCapped: 'शेष {count} पेज नहीं जाँचे गए (प्रति रन सीमा)',
   aiGskLoginBtn: 'Genspark में साइन इन करें',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Genspark में साइन इन हो गए',
   aiOpenAssistant: 'AI सहायक खोलें',
   aiFactCheckBtn: 'AI तथ्य जाँच',
   aiFactCheckPrompt:

@@ -110,6 +110,8 @@ export const HOME_CLI_BOOLEAN_FLAGS = new Set([
   'json',
   'layouts',
   'list',
+  'neutralize-formulas',
+  'no-generator-fields',
   'notes',
   'properties',
   'revisions',

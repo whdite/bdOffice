@@ -37,7 +37,7 @@ export class DurableState {
   save() {
     // Read caches are disposable. Drafts, pending commands and receipts are not.
     let encoded = JSON.stringify(this.value)
-    for (const section of ['history', 'catalogs']) {
+    for (const section of ['botViews', 'history', 'catalogs']) {
       for (const key of Object.keys(this.value[section] || {})) {
         if (encoded.length < 3 * 1024 * 1024) break
         delete this.value[section][key]

@@ -1,3 +1,4 @@
+import { webContents } from 'electron'
 /**
  * AI IPC for the slides main process, extracted from slides-main.ts:
  * settings persistence, the streaming proxy (main process does the networking
@@ -33,7 +34,13 @@ import {
   type AiStreamRequest,
   type LegacyAiSettings,
 } from '@genoffice/ai-provider'
-import { fetchRemoteImage, restrictFileToOwner, writeJsonAtomic } from '@genoffice/electron-utils'
+import {
+  abortOnDestroyed,
+  fetchRemoteImage,
+  readBodyCapped,
+  writeJsonAtomic,
+  restrictFileToOwner,
+} from '@genoffice/electron-utils'
 import {
   webSearchTool,
   imageSearchTool,
@@ -158,6 +165,9 @@ export function registerAiIpc(): void {
   ipcMain.handle('ai:get-settings', (): AiSettings => {
     restrictFileToOwner(AI_SETTINGS_PATH())
     const stored = readJson<Partial<AiSettings> & LegacyAiSettings>(AI_SETTINGS_PATH(), {})
+    // heal the file mode of a settings file saved by an older build: BYOK keys
+    // are credentials and must not stay readable by other local accounts
+    restrictFileToOwner(AI_SETTINGS_PATH())
     const settings = resolveAiSettings(stored, defaultAiSettings())
     // Normalize persisted settings and retire any historical Genspark selection.
     settings.provider = activeProvider(settings)
@@ -166,6 +176,8 @@ export function registerAiIpc(): void {
 
   ipcMain.handle('ai:set-settings', (_event, settings: AiSettings) => {
     writeJsonAtomic(AI_SETTINGS_PATH(), settings, 0o600)
+    for (const wc of webContents.getAllWebContents())
+      if (!wc.isDestroyed()) wc.send('ai:settings-changed')
   })
 
   ipcMain.handle('ai:log-run-failure', (_event, entry: AiRunFailure) => {

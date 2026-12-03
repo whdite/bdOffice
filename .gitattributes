@@ -19,6 +19,7 @@
 
 # Preserve upstream notice formatting, including intentional trailing blanks.
 apps/mobile/licenses/WEBRTC.md whitespace=-blank-at-eol,-blank-at-eof
+integrations/mingle/managed.patch whitespace=-blank-at-eol
 
 # Keep pinned, hashed transport snapshots byte-identical across platforms.
 packages/remote-protocol/src/** -text whitespace=cr-at-eol

@@ -48,6 +48,7 @@ Het tabblad Gegevens, knop voor knop (van links naar rechts op de afbeelding):
 Het tabblad Formules, knop voor knop:
 
 - **Functie invoegen** (fx): zoek functies met een argumentwizard.
+- **Excel 365-functies**: REGEXTEST, REGEXEXTRACT, REGEXREPLACE en PERCENTOF zijn beschikbaar in de formulebalk (Excel-signaturen; onveilige regex-patronen worden geweigerd); GROUPBY en PIVOTBY nemen hun argumenten in dezelfde vorm als Excel, met de functie rechtstreeks als argument.
 - **Autosom** (keuzelijst): SOM met één klik, plus gemiddelde/aantal/max/min.
 - **Onlangs gebruikt / Financieel / Logisch / Tekst / Datum en tijd / Zoeken en verwijzen / Wiskundig en trigonometrisch / Meer**: blader door functies per categorie en voeg ze in.
 - **Naambeheer**: bekijk, maak en verwijder benoemde bereiken.

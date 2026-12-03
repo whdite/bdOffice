@@ -19,6 +19,7 @@ export const id = {
   aiQcCapped: '{count} halaman lagi tidak diperiksa (batas per proses)',
   aiGskLoginBtn: 'Masuk ke Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Berhasil masuk ke Genspark',
   aiOpenAssistant: 'Buka asisten AI',
   aiFactCheckBtn: 'Cek Fakta AI',
   aiFactCheckPrompt:

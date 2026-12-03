@@ -16,6 +16,7 @@ apps/docs/src/renderer/fonts/fonts.generated.css
 apps/docs/src/renderer/line-factors.generated.ts
 
 # Vendored third-party sources stay byte-identical to upstream.
+integrations/mingle/office-gateway.ts
 packages/*/src/vendor/
 apps/mobile/licenses/WEBRTC.md
 # Pinned upstream runtime and conformance sources retain their recorded hashes.

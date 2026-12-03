@@ -4,6 +4,9 @@ import android.app.Activity;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.Notification;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
@@ -34,6 +37,7 @@ public class MainActivity extends Activity {
     private static final String VAULT = "bigdog.mobile.vault.v1";
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
+        rememberNotice(getIntent());
         web = new WebView(this); setContentView(web);
         web.setOnApplyWindowInsetsListener((view,insets)->{
             if(Build.VERSION.SDK_INT>=30){android.graphics.Insets bars=insets.getInsets(android.view.WindowInsets.Type.systemBars());view.setPadding(bars.left,bars.top,bars.right,bars.bottom);}
@@ -77,7 +81,18 @@ public class MainActivity extends Activity {
         if (qr != null && qr.result(request, result, data)) return;
         super.onActivityResult(request, result, data);
     }
-    @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);setIntent(intent);if(web!=null)web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-foreground'))",null);}
+    static PendingIntent noticeIntent(Context context, boolean bot) {
+        Intent intent=new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        if(bot)intent.setAction("office.bigdog.mobile.OPEN_BOT_NOTICES");
+        return PendingIntent.getActivity(context,bot?7002:7001,intent,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+    private void rememberNotice(Intent intent) {
+        if(intent!=null && "office.bigdog.mobile.OPEN_BOT_NOTICES".equals(intent.getAction())){
+            getSharedPreferences("bot-ui",MODE_PRIVATE).edit().putBoolean("openNotices",true).apply();
+            intent.setAction(null);
+        }
+    }
+    @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);setIntent(intent);rememberNotice(intent);if(web!=null)web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-foreground'))",null);}
     @Override protected void onResume(){super.onResume();if(web!=null){web.onResume();web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-foreground'))",null);}}
     @Override protected void onPause(){if(web!=null){web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-background'))",null);web.onPause();}super.onPause();}
     @Override protected void onDestroy() { rtc.closeAll(); network.close(); web.destroy(); super.onDestroy(); }
@@ -100,6 +115,12 @@ public class MainActivity extends Activity {
     private String encode(byte[] bytes) { return Base64.encodeToString(bytes, Base64.NO_WRAP); }
     private String failure(String code) { return "{\"error\":\"" + code + "\"}"; }
     public class Bridge {
+        @JavascriptInterface public synchronized boolean takeBotNotice() {
+            android.content.SharedPreferences prefs=getSharedPreferences("bot-ui",MODE_PRIVATE);
+            boolean pending=prefs.getBoolean("openNotices",false);
+            if(pending)prefs.edit().remove("openNotices").commit();
+            return pending;
+        }
         @JavascriptInterface public void appearance(String mode) {
             if (!"dark".equals(mode) && !"light".equals(mode)) return;
             final boolean dark = "dark".equals(mode);
@@ -194,8 +215,13 @@ public class MainActivity extends Activity {
         }
         @JavascriptInterface public boolean notifyTask(String id, String title, String body) {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) return false;
-            ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).notify(id.hashCode(), new Notification.Builder(MainActivity.this, "tasks")
-                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(body).setAutoCancel(true).build());
+            NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
+            NotificationChannel channel=manager.getNotificationChannel("tasks");
+            if (!manager.areNotificationsEnabled() || channel==null || channel.getImportance()==NotificationManager.IMPORTANCE_NONE) return false;
+            boolean bot=id.startsWith("bot-");
+            manager.notify(bot?7002:id.hashCode(), new Notification.Builder(MainActivity.this, "tasks")
+                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(title).setContentText(body)
+                .setContentIntent(noticeIntent(MainActivity.this,bot)).setOnlyAlertOnce(bot).setAutoCancel(true).build());
             return true;
         }
     }

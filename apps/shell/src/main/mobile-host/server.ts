@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname } from 'node:path'
 import type { AddressInfo } from 'node:net'
+import { MOBILE_BOT_METHODS, mobileBotRpc, type MobileBotPort } from './bot-rpc'
 import { RemoteIdentityError, type DeviceProof, type RemoteIdentityStore } from './identity-store'
 import type { AssistantTaskAnswer, AssistantTaskControl } from '../../shared/assistant-task-api'
 import {
@@ -29,6 +30,7 @@ const MAX_CACHE_BYTES = 64 * 1024 * 1024
 const identity = /^[a-f0-9-]{20,64}$/i
 const digest = (value: string | Uint8Array) => createHash('sha256').update(value).digest('hex')
 export interface MobileHostDependencies {
+  bot?: () => MobileBotPort
   sessions: SessionService
   session(id: string): ManagedSessionMeta
   history(id: string): Promise<{ messages: Array<{ role: string; text?: string }>; cursor: number }>
@@ -220,6 +222,23 @@ export class MobileDevHost {
       })
     })
     return (server.address() as AddressInfo).port
+  }
+  botWakeFor(device: string, owns: (session: string) => boolean) {
+    if (!this.dependencies.bot) return null
+    const candidates = this.dependencies
+      .bot()
+      .mobileHomes(device)
+      .filter((h) => {
+        if (!h.latest || !owns(h.sessionId)) return false
+        try {
+          const meta = this.requireSession(h.sessionId)
+          return meta.state === 'active' && meta.purpose === 'bot'
+        } catch {
+          return false
+        }
+      })
+      .flatMap((h) => (h.latest ? [h.latest] : []))
+    return candidates.sort((a, b) => b.at - a.at || b.sequence - a.sequence)[0] ?? null
   }
   createInvitation() {
     const code = randomBytes(6).toString('hex')
@@ -452,6 +471,43 @@ export class MobileDevHost {
       )
         throw new MobileError('INVALID_REQUEST', 'Invalid RPC envelope.')
       id = request.id
+      if ((MOBILE_BOT_METHODS as readonly string[]).includes(request.method)) {
+        if (!this.dependencies.bot)
+          throw new MobileError('METHOD_NOT_SUPPORTED', 'This Host does not provide a Bot board.')
+        try {
+          const value = await mobileBotRpc(
+            request.method,
+            object(request.params ?? {}),
+            actor,
+            this.dependencies.bot(),
+            (sid) => this.requireSession(sid),
+            this.dependencies.authorizeWrite,
+          )
+          return { version: 1, id, ok: true, value }
+        } catch (error) {
+          if (error instanceof MobileError) throw error
+          const code = error instanceof Error ? error.message : ''
+          if (
+            [
+              'bot_home_required',
+              'bot_session_missing',
+              'bot_disabled',
+              'bot_item_not_found',
+              'bot_notice_not_found',
+              'bot_revision_changed',
+              'bot_event_conflict',
+              'bot_item_closed',
+              'bot_item_running',
+              'bot_invalid_time',
+              'bot_access_denied',
+            ].includes(code)
+          )
+            throw new MobileError(code, 'The Bot operation could not be completed.')
+          if (code === 'bot_invalid_request')
+            throw new MobileError('INVALID_REQUEST', 'Invalid Bot request.')
+          throw error
+        }
+      }
       if (
         [
           'handoff.prepare',
@@ -542,6 +598,7 @@ export class MobileDevHost {
           taskSubmission: true,
           fileConversationSending: false,
           methods: [
+            ...(this.dependencies.bot ? MOBILE_BOT_METHODS : []),
             'capabilities',
             'projects.list',
             'sessions.list',

@@ -1,4 +1,5 @@
 <script setup>
+import { version as mobileVersion } from '../../../package.json'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { onHide, onShow } from '@dcloudio/uni-app'
 import { HostClient, uniRequest } from '../../lib/host-client.mjs'
@@ -16,8 +17,11 @@ import { recentReceipts, matchesQueuedReceipt } from '../../lib/receipt-scope.mj
 import AppIcon from '../../components/AppIcon.vue'
 import SessionDrawer from '../../components/SessionDrawer.vue'
 import AppSheet from '../../components/AppSheet.vue'
+import BotBoard from '../../components/BotBoard.vue'
+import OfficeWebPreview from '../../components/OfficeWebPreview.vue'
+import { MobileBotClient, supportsBotBoard, botError } from '../../lib/bot-board.mjs'
 import MessageContent from '../../components/MessageContent.vue'
-import { noticeForAcceptedTask } from '../../lib/task-notice.mjs'
+import { createPushRegistration, noticeForAcceptedTask } from '../../lib/task-notice.mjs'
 import { documentFileType, ensureDocumentExtension } from '../../lib/document-file.mjs'
 import {
   selectTask,
@@ -57,6 +61,18 @@ const taskReason = (code) =>
   })[code] || '请核对任务状态后继续。'
 const durable = new DurableState(mobileStorage())
 const client = new HostClient(uniRequest, deviceIdentity, durable)
+const botClient = new MobileBotClient(client, durable)
+const botAvailable = ref(false),
+  botPanel = ref(false),
+  botHomes = ref([]),
+  botHome = ref(null),
+  botView = ref(null),
+  botInitial = ref('board')
+let probedOwner = '',
+  supportsBoard = false,
+  probing = false,
+  botPollTick = 0
+const botUnread = computed(() => botHomes.value.reduce((sum, h) => sum + h.unread, 0))
 const ledger = new DraftLedger(newRequestId, durable)
 for (const item of durable.list()) {
   const split = item.key.indexOf('|')
@@ -177,7 +193,18 @@ const transferTarget = ref(''),
   transferBusy = ref(false),
   transferProgress = ref(''),
   pushStatus = ref('')
-let registeredEndpoint = ''
+const syncPush = createPushRegistration(
+  () =>
+    connected.value && remoteMode.value && globalThis.BigDogNative?.pushState ? remoteServer : null,
+  () => JSON.parse(globalThis.BigDogNative.pushState()).endpoint,
+  (status) => {
+    pushStatus.value = {
+      registered: '推送服务已连接。',
+      unregistered: '设备当前没有可用的推送地址。',
+      failed: '推送登记未完成，将自动重试。可在自部署服务中查看允许的推送地址。',
+    }[status]
+  },
+)
 function openLicenses() {
   if (globalThis.BigDogNative?.showNotices) globalThis.BigDogNative.showNotices()
   else aboutOpen.value = true
@@ -195,19 +222,6 @@ async function enablePush() {
   }
   globalThis.BigDogNative.registerPush()
   pushStatus.value = '请完成系统中的推送服务选择。'
-}
-async function syncPush() {
-  if (!remoteServer || !globalThis.BigDogNative?.pushState) return
-  try {
-    const state = JSON.parse(globalThis.BigDogNative.pushState())
-    if (state.endpoint && state.endpoint !== registeredEndpoint) {
-      await remoteServer.api.courier('push', { endpoint: state.endpoint })
-      registeredEndpoint = state.endpoint
-      pushStatus.value = '推送服务已连接。'
-    }
-  } catch {
-    pushStatus.value = '推送地址尚未获服务器允许，请检查自部署推送配置。'
-  }
 }
 async function transferSession() {
   if (!selected.value || !remoteServer || !transferTarget.value || transferBusy.value) return
@@ -398,6 +412,107 @@ function openTasks() {
   showTaskPanel.value = true
   void refreshChat()
 }
+async function syncBot(force = false) {
+  if (probing || !connected.value || !hostOnline.value) return
+  const owner = botClient.owner()
+  probing = true
+  try {
+    if (force || probedOwner !== owner) {
+      const cap = await client.rpc('capabilities')
+      if (owner !== botClient.owner() || !connected.value) return
+      probedOwner = owner
+      supportsBoard = supportsBotBoard(cap)
+      if (!supportsBoard) {
+        botAvailable.value = false
+        botPanel.value = false
+        botHomes.value = []
+        return
+      }
+    }
+    if (!supportsBoard) return
+    const homes = await botClient.homes()
+    if (owner !== botClient.owner() || !connected.value) return
+    botAvailable.value = homes !== null
+    if (!homes) {
+      botHomes.value = []
+      botPanel.value = false
+      botHome.value = null
+      return
+    }
+    await botClient.recover().catch(() => {})
+    if (owner !== botClient.owner() || !connected.value) return
+    botHomes.value = homes.map((h) => ({
+      ...h,
+      label: h.workspaceName || h.title + ' · ' + h.projectId,
+    }))
+    const native = globalThis.BigDogNative
+    if (native?.notifyTask)
+      for (const h of homes)
+        botClient.signal(h, (n) =>
+          native.notifyTask('bot-' + n.id, '大狗 Bot', '有新的待办或通知，打开手机协作查看。'),
+        )
+    if (homes.length && native?.takeBotNotice?.()) {
+      const latest = [...homes]
+        .filter((h) => h.latest)
+        .sort((a, b) => b.latest.at - a.latest.at || b.latest.sequence - a.latest.sequence)[0]
+      await openBot('notices', latest || homes[0])
+    }
+    if (botPanel.value) void botView.value?.refresh(true)
+  } catch (e) {
+    if (owner === botClient.owner() && connected.value && e?.code === 'METHOD_NOT_SUPPORTED') {
+      supportsBoard = false
+      botAvailable.value = false
+      botPanel.value = false
+      botHomes.value = []
+      probedOwner = owner
+    }
+  } finally {
+    probing = false
+  }
+}
+async function openBot(initial = 'board', explicitHome) {
+  const owner = botClient.owner()
+  try {
+    const known =
+      explicitHome ||
+      botHomes.value.find((h) => h.sessionId === selected.value?.id) ||
+      botHomes.value.find((h) => h.sessionId === botClient.lastHome()?.sessionId) ||
+      botHomes.value[0]
+    const next = hostOnline.value ? await botClient.open(known) : botClient.lastHome()
+    if (!connected.value || owner !== botClient.owner()) return
+    if (!next) {
+      error.value = '电脑上线后即可打开 Bot 看板。'
+      return
+    }
+    if (
+      botPanel.value &&
+      botHome.value?.sessionId === next.sessionId &&
+      botInitial.value === initial
+    )
+      botView.value?.openTab(initial)
+    botHome.value = next
+    botInitial.value = initial
+    botPanel.value = true
+    drawerOpen.value = false
+    error.value = ''
+  } catch (e) {
+    if (owner === botClient.owner()) error.value = botError(e)
+  }
+}
+async function openBotSession(target) {
+  const owner = botClient.owner()
+  try {
+    const s =
+      sessions.value.find((v) => v.id === target.sessionId) ||
+      (await client.rpc('sessions.get', { sessionId: target.sessionId })).session
+    if (!connected.value || owner !== botClient.owner() || s?.id !== target.sessionId) return
+    botPanel.value = false
+    openSession({ ...s, canSend: s.kind !== 'file' })
+    if (target.files) tab.value = 'files'
+  } catch (e) {
+    if (owner === botClient.owner()) error.value = botError(e)
+  }
+}
 function chooseTask(id) {
   selectedTaskId.value = id
   showTaskList.value = false
@@ -436,6 +551,7 @@ function onChatScroll(event) {
     .exec()
 }
 const previewImage = ref(''),
+  webDocument = ref(null),
   pdfContent = ref(''),
   pdfPage = ref(0),
   pdfPages = ref(0)
@@ -600,6 +716,9 @@ async function connect() {
         client.base = target
         client.hostId = remembered.hostId
         client.deviceId = remembered.deviceId
+        botHomes.value = []
+        botAvailable.value = !!botClient.lastHome()
+        probedOwner = ''
         client.request = async () => {
           throw new Error('HOST_OFFLINE')
         }
@@ -633,9 +752,17 @@ async function connect() {
     }
     durable.save()
     pairingCode.value = ''
+    if (probedOwner !== botClient.owner()) {
+      botPanel.value = false
+      botHome.value = null
+      botHomes.value = []
+      botAvailable.value = false
+    }
     screen.value = 'sessions'
     pendingCreate = undefined
     await refreshSessions()
+    void syncBot(true)
+    void syncPush()
     void flushOutbox()
   } catch (reason) {
     setError(reason)
@@ -644,6 +771,12 @@ async function connect() {
   }
 }
 function disconnect() {
+  pushStatus.value = ''
+  botPanel.value = false
+  botHomes.value = []
+  botAvailable.value = false
+  botHome.value = null
+  probedOwner = ''
   settingsOpen.value = false
   drawerOpen.value = false
   showTaskPanel.value = false
@@ -763,6 +896,10 @@ function openAttentionSession(session) {
   showTaskPanel.value = true
 }
 function back() {
+  if (botPanel.value) {
+    botPanel.value = false
+    return
+  }
   if (aboutOpen.value) {
     aboutOpen.value = false
     return
@@ -1080,6 +1217,7 @@ async function openArtifact(artifact) {
   const id = selected.value.id,
     epoch = selectionEpoch
   downloadingId.value = artifact.id
+  webDocument.value = null
   error.value = ''
   previewImage.value = ''
   pdfContent.value = ''
@@ -1091,7 +1229,17 @@ async function openArtifact(artifact) {
       ? '这份成果只完成了部分操作；若页面为空，请返回成果记录核对尚未写入的内容。'
       : ''
   try {
-    if (globalThis.BigDogNative) {
+    let portableReader = !!globalThis.BigDogNative
+    // #ifdef H5
+    if (!globalThis.BigDogNative && documentFileType(artifact)) {
+      webDocument.value = { session: id, artifact }
+      previewName.value = artifact.name
+      screen.value = 'preview'
+      return
+    }
+    portableReader = true
+    // #endif
+    if (portableReader) {
       let file = artifact
       const type = documentFileType(artifact)
       if (type && type !== 'pdf')
@@ -1153,9 +1301,6 @@ async function openArtifact(artifact) {
     } else {
       const fileType = documentFileType(artifact)
       if (!fileType) throw new Error('UNSUPPORTED_DOCUMENT')
-      // #ifdef H5
-      throw new Error('DOCUMENT_H5_UNSUPPORTED')
-      // #endif
       let filePath = result.tempFilePath
       // #ifdef APP-PLUS
       filePath = await ensureDocumentExtension(filePath, fileType, plus, newRequestId)
@@ -1176,8 +1321,6 @@ async function openArtifact(artifact) {
       const fileErrors = {
         FILE_TOO_LARGE: '文件较大，请先在电脑查看。',
         UNSUPPORTED_DOCUMENT: '这种文件暂不支持手机阅读，请在电脑查看。',
-        DOCUMENT_H5_UNSUPPORTED:
-          '浏览器联调版暂不支持 PDF 和 Office 原件阅读，请在 Android 客户端或电脑查看。',
         DOCUMENT_PATH_FAILED: '文件已下载，但未能准备阅读副本，请重试或在电脑查看。',
         PDF_PREVIEW_FAILED: 'PDF 预览失败，请在电脑核对文件是否加密或损坏。',
         PREVIEW_FAILED: '电脑未能生成文件预览，请稍后重试或在电脑查看。',
@@ -1201,6 +1344,7 @@ function startPolling() {
     void flushOutbox()
     void syncRemoteReceipts()
     void syncPush()
+    if (++botPollTick % 3 === 0) void syncBot()
     routeLabel.value = remoteLink?.stats()?.mode || ''
     if (screen.value === 'sessions' || drawerOpen.value || ++catalogPollTick % 5 === 0)
       void refreshSessions()
@@ -1217,11 +1361,13 @@ async function restoreConnection() {
 }
 onShow(() => {
   startPolling()
+  void syncBot()
   void restoreConnection()
 })
 onHide(() => clearInterval(timer))
 const onNativeBack = () => {
   if (
+    botPanel.value ||
     aboutOpen.value ||
     settingsOpen.value ||
     showTaskPanel.value ||
@@ -1235,6 +1381,7 @@ const onNativeBack = () => {
 }
 const onNativeForeground = () => {
   startPolling()
+  void syncBot()
   void restoreConnection()
 }
 const onNativeBackground = () => clearInterval(timer)
@@ -1318,6 +1465,14 @@ onUnmounted(() => {
           >
         </view>
         <view class="topbar-spacer" />
+        <button
+          v-if="botAvailable && connected && !settingsOpen && screen === 'conversation'"
+          class="icon-button glass"
+          aria-label="Bot 待办与通知"
+          @click="openBot(botUnread ? 'notices' : 'board')"
+        >
+          <AppIcon :name="botUnread ? 'bell' : 'tasks'" />
+        </button>
         <button
           v-if="
             connected &&
@@ -1418,7 +1573,7 @@ onUnmounted(() => {
           ><view class="settings-group">
             <button class="settings-row" @click="aboutOpen = true">
               <AppIcon name="info" /><text class="row-label">关于 AI 大狗</text
-              ><text class="settings-value">0.1.4</text><AppIcon name="chevron" />
+              ><text class="settings-value">{{ mobileVersion }}</text><AppIcon name="chevron" />
             </button>
             <button class="settings-row" @click="openLicenses">
               <text class="row-label">开源致谢</text><AppIcon name="chevron" />
@@ -1553,6 +1708,12 @@ onUnmounted(() => {
 
       <scroll-view v-else-if="screen === 'sessions'" scroll-y class="main-scroll"
         ><view class="reading-column">
+          <view v-if="botAvailable" class="phone-bot-entry">
+            <button @click="openBot('board')"><AppIcon name="tasks" />Bot 待办看板</button>
+            <button @click="openBot('notices')">
+              <AppIcon name="bell" />通知{{ botUnread ? ' · ' + botUnread : '' }}
+            </button>
+          </view>
           <text v-if="notice" class="notice">{{ notice }}</text>
           <view v-if="!attentionSessions.length" class="empty welcome"
             ><image src="/static/dog-welcome.png" mode="aspectFit" /><text class="empty-title"
@@ -1594,7 +1755,11 @@ onUnmounted(() => {
       <template v-else-if="screen === 'preview'">
         <view class="preview-toolbar"
           ><text>{{
-            pdfPages ? 'PDF / Office 只读预览' : previewImage ? '图片预览' : '文本预览'
+            pdfPages || webDocument
+              ? 'PDF / Office 只读预览'
+              : previewImage
+                ? '图片预览'
+                : '文本预览'
           }}</text
           ><template v-if="pdfPages"
             ><button :disabled="pdfPage === 0" @click="turnPdf(-1)">上一页</button
@@ -1612,7 +1777,14 @@ onUnmounted(() => {
               :src="previewImage"
               mode="widthFix"
               class="preview-image"
-            /><text v-else class="file-text" selectable>{{ previewText }}</text></view
+            /><OfficeWebPreview
+              v-else-if="webDocument && selected?.id === webDocument.session"
+              :key="webDocument.artifact.id"
+              :client="client"
+              :artifact="webDocument.artifact"
+              :session="webDocument.session"
+            />
+            <text v-else class="file-text" selectable>{{ previewText }}</text></view
           ></scroll-view
         >
       </template>
@@ -1698,7 +1870,7 @@ onUnmounted(() => {
             <text class="reader-help">{{
               nativeReader
                 ? '文本、图片与 PDF 可直接查看；Office 文件由电脑生成只读预览。'
-                : '文本与图片可直接查看；PDF、Office 原件通过设备上的阅读应用打开。'
+                : '点开文件可查看内容。浏览器还可以下载 Office 原件。'
             }}</text>
             <view v-if="remoteMode && !readOnly" class="task-actions">
               <button @click="showTransfer = !showTransfer">
@@ -1793,6 +1965,20 @@ onUnmounted(() => {
         </view>
       </template>
     </view>
+    <AppSheet v-if="botPanel && botHome" title="大狗 Bot" @close="botPanel = false">
+      <BotBoard
+        :key="botHome.sessionId"
+        ref="botView"
+        :connection="botClient"
+        :home="botHome"
+        :homes="botHomes"
+        :online="hostOnline"
+        :initial-tab="botInitial"
+        @session="openBotSession"
+        @home="(h) => openBot('board', h)"
+        @changed="syncBot()"
+      />
+    </AppSheet>
     <AppSheet v-if="showTaskPanel && selected" title="任务" @close="showTaskPanel = false">
       <text v-if="error || syncError" class="error banner" role="alert">{{
         error || syncError
@@ -1957,7 +2143,7 @@ onUnmounted(() => {
     </AppSheet>
     <AppSheet v-if="aboutOpen" title="关于 AI 大狗" @close="aboutOpen = false"
       ><view class="task-actions"
-        ><text class="session-title">AI 大狗 · 手机端 0.1.4</text
+        ><text class="session-title">AI 大狗 · 手机端 {{ mobileVersion }}</text
         ><text>连接电脑，继续对话、处理任务确认、查看 Office 和 PDF 成果。</text
         ><text class="muted"
           >界面结构与视觉参照 dsh-Go；使用 uni-app 实现并接入大狗 Session 与任务协议。dsh-Go 的

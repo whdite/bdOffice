@@ -85,6 +85,9 @@ register({
   name: 'setTransform',
   validate(op, ctx) {
     emuRect(op, op.group && op.absBox !== undefined ? 'absBox' : 'box')
+    // rotDeg is coerced with Math.round(rotDeg * 60000) in apply — NaN/Infinity
+    // would reach the xfrm rot attribute (angleAttr clamps Infinity to -2147483648)
+    if (op.rotDeg !== undefined) requireFinite(op.rotDeg, 'setTransform', 'rotDeg')
     if (op.group) {
       const { index, slide } = resolveSlide(ctx, op)
       resolveGroup(op, index, slide.elements)
@@ -183,8 +186,7 @@ register({
     const { slide, el } = resolveElement(ctx, op)
     const p1 = op.p1 as { x: number; y: number }
     const p2 = op.p2 as { x: number; y: number }
-    // Resolve anchors before any mutation: per_op isolation does not roll back
-    // a failed apply, so a late throw would leave the connector moved
+    // Resolve anchors before any mutation, so a late throw has nothing to undo
     const start = toRef(
       slide,
       'start',

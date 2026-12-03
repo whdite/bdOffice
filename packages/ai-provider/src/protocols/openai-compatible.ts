@@ -10,7 +10,7 @@ import {
   jsonBodyInsteadOfSse,
   parseToolInput,
   sseErrorText,
-  sseLines,
+  sseDataEvents,
   throwIfCreditsNotice,
   throwIfToolCountOverBudget,
   throwIfToolJsonOverBudget,
@@ -263,19 +263,13 @@ async function openAiCompatibleTurn(
     pendingTools.clear()
   }
   const usage = createUsageReporter('openai', cb.onUsage)
-  for await (const line of sseLines(response.body, onBytes)) {
-    if (!line.startsWith('data:')) continue
-    const payload = line.slice(5).trim()
-    if (!payload) continue
+  for await (const { raw: payload, json } of sseDataEvents(response.body, onBytes)) {
     if (payload === '[DONE]') {
       sawDone = true
       break
     }
-    // A truncated frame or a non-JSON keep-alive from a proxy should skip
-    // that event, not kill the entire AI turn with a parser error.
-    let event
-    try {
-      event = JSON.parse(payload) as {
+    if (!json || typeof json !== 'object') continue
+    const event = json as {
         choices?: Array<{
           delta?: {
             content?: string
@@ -293,9 +287,6 @@ async function openAiCompatibleTurn(
         }>
         error?: { message?: string } | string
       }
-    } catch {
-      continue
-    }
     usage.observe(event)
     if (event.error) throw new Error(sseErrorText(event.error, 'Model stream error'))
     const choice = event.choices?.[0]

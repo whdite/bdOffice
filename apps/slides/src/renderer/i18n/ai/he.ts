@@ -19,6 +19,7 @@ export const he = {
   aiQcCapped: 'עוד {count} עמודים לא נבדקו (מגבלה לכל הרצה)',
   aiGskLoginBtn: 'התחבר ל-Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'מחובר ל-Genspark',
   aiOpenAssistant: 'פתיחת עוזר ה-AI',
   aiFactCheckBtn: 'בדיקת עובדות AI',
   aiFactCheckPrompt:

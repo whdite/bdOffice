@@ -2,8 +2,8 @@
   "name": "AI大狗",
   "appid": "__UNI__B1D06A0",
   "description": "大狗Office移动轻客户端：会话、消息和文件阅读",
-  "versionName": "0.1.4",
-  "versionCode": "104",
+  "versionName": "0.1.5",
+  "versionCode": "105",
   "transformPx": false,
   "vueVersion": "3",
   "app-plus": {

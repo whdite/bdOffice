@@ -48,6 +48,7 @@ L’onglet Données, bouton par bouton (de gauche à droite sur l’image) :
 L’onglet Formules, bouton par bouton :
 
 - **Insérer une fonction** (fx) : recherche des fonctions avec un assistant d’arguments.
+- **Fonctions Excel 365** : REGEXTEST, REGEXEXTRACT, REGEXREPLACE et PERCENTOF sont disponibles dans la barre de formule (signatures Excel ; les expressions régulières dangereuses sont refusées) ; GROUPBY et PIVOTBY prennent leurs arguments sous la même forme qu’Excel, avec la fonction passée directement.
 - **Somme automatique** (menu déroulant) : SOMME en un clic, plus moyenne/compte/max/min.
 - **Fonctions récentes / Financières / Logiques / Texte / Date et heure / Recherche et référence / Maths et trigonométrie / Plus** : parcourez et insérez les fonctions par catégorie.
 - **Gestionnaire de noms** : afficher, créer et supprimer des plages nommées.

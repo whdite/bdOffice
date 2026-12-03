@@ -14,6 +14,7 @@ export type {
   WordPartEvidence,
   ToolExecution,
 } from './types'
+export { addTokenUsage } from './types'
 export { composeSkills } from './skill'
 export { embeddingRaster } from './embedded-raster'
 export { finishImageTool, isGeneratedAssetUrl, IMAGE_VARIATION } from './generated-image-receipt'
@@ -89,6 +90,8 @@ export {
   AGENT_RUN_TIMEOUT_MS,
   AgentLoop,
   COMPLETED_VIA_TOOLS_TEXT,
+  CONTEXT_OMITTED_NOTE,
+  CONTEXT_SUPERSEDES_NOTE,
   DEFAULT_MAX_TURNS,
   TOOL_ABORTED_OUTPUT,
   coerceArgumentFields,

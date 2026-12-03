@@ -19,6 +19,7 @@ export const ja = {
   aiQcCapped: '残り {count} ページは未チェック(1回の上限)',
   aiGskLoginBtn: 'Genspark にサインイン',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Genspark にサインインしました',
   aiOpenAssistant: 'AI アシスタントを開く',
   aiFactCheckBtn: 'AI ファクトチェック',
   aiFactCheckPrompt:

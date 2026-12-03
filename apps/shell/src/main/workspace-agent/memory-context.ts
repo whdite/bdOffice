@@ -153,6 +153,7 @@ export function sessionMemoryContext(
     if (excluded.has(m.id) || m.memoryDisabled) return 0
     const parts = read(m.id)
     if (!parts.length) return 0
+    if (m.purpose === 'bot' && m.id !== sessionId) return 0
     if (selection.sessionIds.includes(m.id)) return 1000
     if (m.purpose === 'maintenance') return 0
     let score = selection.projectIds.includes(m.projectId) ? 700 : 0

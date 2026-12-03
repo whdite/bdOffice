@@ -48,6 +48,8 @@ import {
 } from '@genoffice/ui'
 import type { PmNode } from '../editor/convert'
 import { restoreAgentRound } from '../editor/restore-agent-round'
+import { PERM_REGIONS_LOAD } from '../editor/perm-regions'
+import { SECTION_GUARD_PASS } from '../editor/section-edit-guard'
 import { countWords, findNumId, type NumIds } from './protocol'
 import { DOC_NAV_SCHEME, navigateToBlock, parseDocNavHref } from './doc-nav'
 import {
@@ -430,6 +432,7 @@ export function AiPanel({
   useEffect(() => {
     void refreshKbFiles()
   }, [])
+
 
   useEffect(() => {
     // previews cover the composer plus every image echoed on a sent/history message
@@ -1481,6 +1484,7 @@ export function AiPanel({
         onClick={onExpand}
       >
         <GensparkMark size={22} />
+        <span className="ai-rail-text">{t('appExpandAiPanel')}</span>
       </button>
     )
   }

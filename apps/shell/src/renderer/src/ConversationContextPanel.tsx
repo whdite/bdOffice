@@ -244,7 +244,7 @@ function ContextMemorySources({
       .then(([sessions, projects]) => {
         if (alive)
           setCatalog({
-            sessions: sessions.filter((item) => item.purpose !== 'maintenance'),
+            sessions: sessions.filter((item) => !item.purpose),
             projects,
           })
       })

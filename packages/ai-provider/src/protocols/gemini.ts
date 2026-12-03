@@ -9,7 +9,7 @@ import { toGeminiSchema } from './gemini-schema'
 import {
   jsonBodyInsteadOfSse,
   sseErrorText,
-  sseLines,
+  sseDataEvents,
   throwIfCreditsNotice,
   type StreamCallbacks,
 } from './shared'
@@ -212,15 +212,9 @@ async function geminiTurn(
   let sawFinish = false
   let emitted = false
   const usage = createUsageReporter('gemini', cb.onUsage)
-  for await (const line of sseLines(response.body, onBytes)) {
-    if (!line.startsWith('data:')) continue
-    const payload = line.slice(5).trim()
-    if (!payload) continue
-    // A truncated frame or a non-JSON keep-alive from a proxy should skip
-    // that event, not kill the entire AI turn with a parser error.
-    let event
-    try {
-      event = JSON.parse(payload) as {
+  for await (const { json } of sseDataEvents(response.body, onBytes)) {
+    if (!json || typeof json !== 'object') continue
+    const event = json as {
         candidates?: Array<{
           content?: {
             parts?: Array<{
@@ -233,9 +227,6 @@ async function geminiTurn(
         promptFeedback?: { blockReason?: string }
         error?: { message?: string } | string
       }
-    } catch {
-      continue
-    }
     usage.observe(event)
     if (event.error) throw new Error(sseErrorText(event.error, 'Gemini stream error'))
     if (event.promptFeedback?.blockReason) {

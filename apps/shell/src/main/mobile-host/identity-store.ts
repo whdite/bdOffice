@@ -212,6 +212,19 @@ export class RemoteIdentityStore {
       throw new RemoteIdentityError('DEVICE_REVOKED')
     return String(value.device_id)
   }
+  activeCarriers() {
+    return this.db
+      .prepare(
+        `SELECT c.peer_id,c.peer_key,c.device_id FROM remote_carriers c
+      JOIN remote_devices d ON d.id=c.device_id WHERE d.revoked=0`,
+      )
+      .all()
+      .map((row) => ({
+        peer: String(row.peer_id),
+        key: String(row.peer_key),
+        device: String(row.device_id),
+      }))
+  }
   courierTask(message: number, taskId: string) {
     this.db
       .prepare('INSERT OR IGNORE INTO courier_tasks(message_id,task_id) VALUES(?,?)')

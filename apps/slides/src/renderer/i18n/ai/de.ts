@@ -20,6 +20,7 @@ export const de = {
   aiQcCapped: '{count} weitere Seite(n) nicht geprüft (Limit pro Lauf)',
   aiGskLoginBtn: 'Bei Genspark anmelden',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Bei Genspark angemeldet',
   aiOpenAssistant: 'KI-Assistenten öffnen',
   aiFactCheckBtn: 'KI-Faktencheck',
   aiFactCheckPrompt:

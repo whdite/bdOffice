@@ -19,6 +19,7 @@ export const it = {
   aiQcCapped: 'Altre {count} pagina/e non controllate (limite per esecuzione)',
   aiGskLoginBtn: 'Accedi a Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Accesso a Genspark effettuato',
   aiOpenAssistant: "Apri l'assistente IA",
   aiFactCheckBtn: 'Fact-check IA',
   aiFactCheckPrompt:

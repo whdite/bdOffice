@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n, type TFunc } from './locale'
 import { settingsCopy } from './settings-copy'
 import { McpServerSection } from './McpServerSection'
+import { CoordinatorSettings } from './OfficeCoordinator'
 import type {
   AgentId,
   AgentTarget,
@@ -60,7 +61,8 @@ export function IntegrationsPane({
   t: TFunc
   onStatus?: (s: IntegrationsStatus) => void
 }) {
-  const copyText = settingsCopy(useI18n().lang)
+  const { lang } = useI18n()
+  const copyText = settingsCopy(lang)
   const [status, setStatus] = useState<IntegrationsStatus | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
   const [busy, setBusy] = useState(false)
@@ -571,6 +573,7 @@ export function IntegrationsPane({
         <div className="set-field-desc set-intg-lead">{t('intgMcpPartDesc')}</div>
         {mcpOpen && <McpServerSection t={t} />}
       </details>
+      <CoordinatorSettings lang={lang} />
     </>
   )
 }

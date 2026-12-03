@@ -25,7 +25,10 @@
     "./renderer-protocol": "./src/renderer-protocol.ts",
     "./renderer-scheme": "./src/renderer-scheme.ts",
     "./safe-external-url": "./src/safe-external-url.ts",
-    "./safe-remote-url": "./src/safe-remote-url.ts"
+    "./safe-remote-url": "./src/safe-remote-url.ts",
+    "./copy-file": "./src/copy-file.ts",
+    "./generated-image-url": "./src/generated-image-url.ts",
+    "./program-files": "./src/program-files.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

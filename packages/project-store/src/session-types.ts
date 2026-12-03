@@ -24,7 +24,7 @@ export interface SessionSource {
   filePath?: string
 }
 export interface ManagedSessionMeta {
-  purpose?: 'maintenance'
+  purpose?: 'maintenance' | 'bot'
   id: string
   projectId: string
   parentId?: string

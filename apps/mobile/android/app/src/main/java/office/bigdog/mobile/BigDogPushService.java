@@ -23,9 +23,10 @@ public class BigDogPushService extends PushService {
             if(Build.VERSION.SDK_INT>=33&&checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=PackageManager.PERMISSION_GRANTED)return;
             NotificationManager manager=(NotificationManager)getSystemService(NOTIFICATION_SERVICE);
             manager.createNotificationChannel(new NotificationChannel("tasks","大狗任务",NotificationManager.IMPORTANCE_DEFAULT));
-            PendingIntent open=PendingIntent.getActivity(this,0,new Intent(this,MainActivity.class),PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-            manager.notify(7001,new Notification.Builder(this,"tasks").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("大狗任务有更新")
-                .setContentText("打开应用查看结果或待确认事项").setContentIntent(open).setAutoCancel(true).build());
+            boolean bot="bot".equals(data.optString("section"));
+            PendingIntent open=MainActivity.noticeIntent(this,bot);
+            manager.notify(bot?7002:7001,new Notification.Builder(this,"tasks").setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(bot?"大狗 Bot 有新通知":"大狗任务有更新")
+                .setContentText("打开应用查看结果或待确认事项").setContentIntent(open).setOnlyAlertOnce(bot).setAutoCancel(true).build());
         }catch(Exception ignored){}
     }
 }

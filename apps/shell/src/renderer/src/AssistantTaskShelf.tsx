@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { CoordinatorTasks } from './OfficeCoordinator'
 import { officeTaskCopy, PortableOfficeResults, TaskQuestionReply } from '@genoffice/ui'
 import type { PortableResultRecord } from '@genoffice/project-store'
 import type {
@@ -206,6 +207,7 @@ export function AssistantTaskShelf({
     needsAttention(task) ? 0 : !['completed', 'failed', 'cancelled'].includes(task.state) ? 1 : 2
   const content = expanded ? (
     <div>
+      <CoordinatorTasks lang={lang} historyOnly />
       {feed.notices.length > 0 && (
         <div className="office-task-actions">
           <button

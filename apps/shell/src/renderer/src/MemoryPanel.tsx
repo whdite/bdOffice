@@ -71,7 +71,7 @@ export function MemoryPanel({
     const sequence = ++request.current
     const all = await api.list()
     if (sequence !== request.current) return
-    const visible = all.filter((m) => m.purpose !== 'maintenance')
+    const visible = all.filter((m) => !m.purpose)
     setSessions(visible)
     setLoaded(true)
     setSelected((current) =>

@@ -636,7 +636,7 @@ export class ManagedSessionStore {
     return found ? { ...this.meta(index, found) } : null
   }
   ensure(options: {
-    purpose?: 'maintenance'
+    purpose?: 'maintenance' | 'bot'
     id?: string
     kind: ManagedSessionKind
     title: string
@@ -666,7 +666,7 @@ export class ManagedSessionStore {
       id: key,
       projectId: project,
       kind: options.kind,
-      ...(options.purpose === 'maintenance' ? { purpose: options.purpose } : {}),
+      ...(options.purpose ? { purpose: options.purpose } : {}),
       title: title(options.title),
       state: 'active',
       phase: 'idle',
@@ -948,7 +948,7 @@ export class ManagedSessionStore {
   replaceOutcomeMemory(session: string, entries: OutcomeMemoryEntry[]): void {
     const index = this.index()
     const meta = this.meta(index, session)
-    if (meta.state === 'trashed' || meta.purpose === 'maintenance') return
+    if (meta.state === 'trashed' || meta.purpose) return
     const doc = this.document(index, session)
     const memory = normalizeMemory(doc.memory, session)
     const bounded = entries
@@ -1331,7 +1331,7 @@ export class ManagedSessionStore {
         oldId: sessionId(String(meta.id)),
         parent: meta.parentId === undefined ? undefined : sessionId(String(meta.parentId)),
         kind: meta.kind as ManagedSessionKind,
-        purpose: meta.purpose === 'maintenance' ? ('maintenance' as const) : undefined,
+        purpose: meta.purpose === 'maintenance' ? 'maintenance' as const : meta.purpose === 'bot' ? 'bot' as const : undefined,
         title: title(String(meta.title)),
         memoryDisabled: meta.memoryDisabled === true,
         context: normalizeSessionContext(doc.context, meta.kind as ManagedSessionKind),

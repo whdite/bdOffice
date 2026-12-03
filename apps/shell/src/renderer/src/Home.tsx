@@ -15,6 +15,7 @@ import type {
 import appIcon from './assets/app-icon.svg'
 import { DogIllustration } from './DogIllustration'
 import { WorkspaceChat } from './WorkspaceChat'
+import { BotHome } from './BotHome'
 import './ai-bigdog.css'
 import { FileBadge } from './file-badge'
 import { placeFolderMenu } from './folder-menu-position'
@@ -916,6 +917,44 @@ export function Home() {
   const [cloudMode, setCloudMode] = useState(false)
   // the knowledge-base ask panel takes over the content area the same way
   const [askMode, setAskMode] = useState(false)
+  const [botMode, setBotMode] = useState(false)
+  const [botNoticeOpen,setBotNoticeOpen]=useState(0)
+  const [botEnabled, setBotEnabled] = useState(false)
+  const [botAttention, setBotAttention] = useState(0)
+  useEffect(() => {
+    const api = window.bigDogBot
+    if (!api) return
+    let alive = true
+    let sequence = 0
+    const refresh = () => {
+      const version = ++sequence
+      void api.settings().then(settings => {
+        if (!alive || version !== sequence) return
+        setBotEnabled(settings.enabled)
+        setBotAttention(settings.attention)
+        if (!settings.enabled) setBotMode(false)
+      }).catch(() => {})
+    }
+    const open = (event?:Event) => {
+      if (!alive) return
+      if(event)setBotNoticeOpen(0)
+      setBotMode(true)
+      setSelectedFolder(null)
+      setAskMode(false)
+      setCloudMode(false)
+      refresh()
+    }
+    const takeOpen = () => {
+      const target=api.takeDestination?api.takeDestination():api.takeOpen().then(p=>p?'home':null)
+      void target.then(view=>{if(alive&&view){setBotNoticeOpen(view==='notices'?Date.now():0);open()}}).catch(()=>{})
+    }
+    const off = api.onChanged(refresh)
+    const offOpen = api.onOpen(takeOpen)
+    window.addEventListener('bigdog-bot-open', open)
+    refresh()
+    takeOpen()
+    return () => { alive = false; off(); offOpen(); window.removeEventListener('bigdog-bot-open', open) }
+  }, [])
   const [aiVisited, setAiVisited] = useState(false)
   const [requestedSession, setRequestedSession] = useState<{ id: string; nonce: number }>()
   useEffect(() => {
@@ -926,6 +965,7 @@ export function Home() {
       if (alive) {
         setRequestedSession({ id, nonce: Date.now() })
         setAiVisited(true)
+        setBotMode(false)
         setAskMode(true)
         setSelectedFolder(null)
         setCloudMode(false)
@@ -1394,6 +1434,7 @@ export function Home() {
     folderFiles.length > 0 && folderSelectedPaths.length === folderFiles.length
 
   const changeView = (next: 'recent' | 'starred') => {
+    setBotMode(false)
     setView(next)
     setSelectedFolder(null)
     setCloudMode(false)
@@ -1417,6 +1458,7 @@ export function Home() {
 
   const selectFolder = (dir: string) => {
     setSelectedFolder(dir)
+    setBotMode(false)
     setCloudMode(false)
     setAskMode(false)
     setSelected(new Set())
@@ -2948,7 +2990,7 @@ export function Home() {
       return parent?.folders.some((f) => f.path === p) ?? false
     })
 
-  const activeNav = !selectedFolder && !cloudMode ? (askMode ? 'ask' : view) : null
+  const activeNav = !selectedFolder && !cloudMode ? (botMode ? 'bot' : askMode ? 'ask' : view) : null
 
   const onSidebarResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     const startX = e.clientX
@@ -3026,6 +3068,7 @@ export function Home() {
             className={`nav-item${activeNav === 'ask' ? ' active' : ''}`}
             aria-current={activeNav === 'ask' ? 'page' : undefined}
             onClick={() => {
+              setBotMode(false)
               setAiVisited(true)
               setAskMode(true)
               setSelectedFolder(null)
@@ -3050,11 +3093,18 @@ export function Home() {
             </svg>
             <span className="nav-label">{t('navAsk')}</span>
           </button>
+          {botEnabled && <button type="button" className={`nav-item${activeNav === 'bot' ? ' active' : ''}`}
+            aria-current={activeNav === 'bot' ? 'page' : undefined}
+            onClick={() => window.dispatchEvent(new Event('bigdog-bot-open'))}>
+            <span aria-hidden="true">✦</span><span className="nav-label">{lang.startsWith('zh') ? '大狗 Bot' : 'BigDog Bot'}</span>
+            {botAttention > 0 && <span className="bot-nav-count" aria-label={lang.startsWith('zh')?'需要你':'Needs you'}>{botAttention}</span>}
+          </button>}
           {loggedIn && (
             <button
               className={`nav-item${cloudMode && !selectedFolder ? ' active' : ''}`}
               onClick={() => {
                 setCloudMode(true)
+                setBotMode(false)
                 setAskMode(false)
                 setSelectedFolder(null)
                 setSelected(new Set())
@@ -3098,7 +3148,7 @@ export function Home() {
         />
       </aside>
       <div className="sidebar-resizer" onPointerDown={onSidebarResizeStart} />
-      {(aiVisited || askMode) && (
+      {!botMode && (aiVisited || askMode) && (
         <div className="ai-bigdog-main" hidden={!askMode || !!selectedFolder || cloudMode}>
           <WorkspaceChat
             presentation="home"
@@ -3108,7 +3158,9 @@ export function Home() {
           />
         </div>
       )}
-      {selectedFolder && rootOf(selectedFolder, roots)?.readable ? (
+      {botMode && botEnabled ? (
+        <BotHome onClose={() => {setBotNoticeOpen(0);changeView('recent')}} noticeOpen={botNoticeOpen} onModels={() => setSettingsRequest({section:'aiModel'})}/>
+      ) : selectedFolder && rootOf(selectedFolder, roots)?.readable ? (
         renderFolderContent()
       ) : askMode ? null : cloudMode ? (
         <CloudProjectsView />

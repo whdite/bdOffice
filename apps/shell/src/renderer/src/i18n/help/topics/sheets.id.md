@@ -48,6 +48,7 @@ Tab Data, tombol demi tombol (dari kiri ke kanan pada gambar):
 Tab Rumus, tombol demi tombol:
 
 - **Sisipkan Fungsi** (fx): cari fungsi dengan pemandu argumen.
+- **Fungsi Excel 365**: REGEXTEST, REGEXEXTRACT, REGEXREPLACE, dan PERCENTOF tersedia di bilah rumus (tanda tangan Excel; pola regex tidak aman ditolak), dan GROUPBY serta PIVOTBY mengambil argumen dalam bentuk fungsi langsung yang sama seperti Excel.
 - **Jumlah Otomatis** (drop-down): SUM sekali klik, ditambah rata-rata/jumlah data/maks/min.
 - **Baru Digunakan / Keuangan / Logika / Teks / Tanggal & Waktu / Pencarian & Referensi / Matematika & Trigonometri / Lainnya**: telusuri dan sisipkan fungsi menurut kategori.
 - **Manajer Nama**: melihat, membuat, dan menghapus rentasan bernama.

@@ -10,6 +10,7 @@ import {
   type AiModelPickerBridge,
   AiSkillChips,
   AiSkillsMenu,
+  useImeEnterGuard,
 } from '@genoffice/ui'
 import React, { useEffect, useRef, useState, useCallback } from 'react'
 import {
@@ -22,6 +23,7 @@ import {
 } from '@genoffice/agent-core'
 import type { RenderSlide } from '@genoffice/pptx-render'
 import { imageGenerationAvailable } from '@genoffice/ai-provider/browser'
+import { generatedImageDisplayUrl } from '@genoffice/electron-utils/generated-image-url'
 import type { AiSettings, AttachmentAddResult, AttachmentMeta } from '../../shared/ipc'
 import { ATTACHMENT_IMAGE_EXTS } from '../../shared/ipc'
 import {
@@ -76,6 +78,7 @@ import {
   type AiTokenUsageView,
 } from '@genoffice/ui'
 
+import { showToast } from '../components/toast-bus'
 import sendEnterOn from '../assets/send-enter-on.png'
 import sendEnterOff from '../assets/send-enter-off.png'
 import sendStop from '../assets/send-stop.png'
@@ -401,6 +404,7 @@ export function AiPanel({
   >([])
   const logRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const ime = useImeEnterGuard()
   /** Stop following once the user scrolls up; re-attach when near the bottom */
   const stickToBottomRef = useRef(true)
   /** Current chat's projectId/chatId, set after resolve succeeds */
@@ -425,6 +429,7 @@ export function AiPanel({
   onDeckProgressRef.current = onDeckProgress
   const settingsRef = useRef(settings)
   settingsRef.current = settings
+
 
   const imagesRef = useRef(images)
   imagesRef.current = images
@@ -2531,9 +2536,12 @@ export function AiPanel({
                 inputEditedSinceRunRef.current = true
                 setInput(e.target.value)
               }}
+              onCompositionStart={ime.handleCompositionStart}
+              onCompositionEnd={ime.handleCompositionEnd}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                if (e.key === 'Enter' && !e.shiftKey) {
                   e.preventDefault()
+                  if (ime.isImeConfirm(e.nativeEvent)) return
                   if (busy) enqueueDraft()
                   else run()
                 } else if (e.key === 'Escape' && busy) {
@@ -2723,7 +2731,12 @@ function ImageThumb({ url, title }: { url: string; title?: string }) {
       onClick={() => openExternal(url)}
       data-tip={title ?? url}
     >
-      <img src={url} alt={title ?? ''} loading="lazy" onError={() => setHidden(true)} />
+      <img
+        src={generatedImageDisplayUrl(url)}
+        alt={title ?? ''}
+        loading="lazy"
+        onError={() => setHidden(true)}
+      />
     </button>
   )
 }

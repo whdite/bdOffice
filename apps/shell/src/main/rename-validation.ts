@@ -1,4 +1,4 @@
-import { statSync, type Stats } from 'node:fs'
+import { statSync, type BigIntStats, type Stats } from 'node:fs'
 import { basename, dirname } from 'node:path'
 
 /** Name characters Windows forbids (plus controls). Mirrors the PDF
@@ -30,6 +30,10 @@ export function isValidRenameName(name: string): boolean {
   return true
 }
 
+// NTFS file IDs can exceed the exact integer range of a JavaScript number.
+const readFileIdentity = (path: string): Pick<BigIntStats, 'dev' | 'ino'> =>
+  statSync(path, { bigint: true })
+
 /** True when both paths resolve to the same on-disk file (same device +
     inode). Case-insensitive filesystems report the source itself for a
     case-only rename target, so callers use this instead of a bare exists
@@ -37,8 +41,8 @@ export function isValidRenameName(name: string): boolean {
     and must still trip the already-exists gate. */
 export function isSameFile(a: string, b: string): boolean {
   try {
-    const sa = statSync(a)
-    const sb = statSync(b)
+    const sa = readFileIdentity(a)
+    const sb = readFileIdentity(b)
     return sa.dev === sb.dev && sa.ino === sb.ino
   } catch {
     return false
@@ -60,13 +64,13 @@ export function pdfSaveAsTarget(
 export function isSameFileCaseRename(
   path: string,
   target: string,
-  readStat: (path: string) => Pick<Stats, 'dev' | 'ino'> = statSync,
+  readStat: (path: string) => Pick<Stats | BigIntStats, 'dev' | 'ino'> = readFileIdentity,
 ): boolean {
   if (!isCaseOnlyRename(path, target)) return false
   try {
     const source = readStat(path)
     const destination = readStat(target)
-    return source.ino !== 0 && source.dev === destination.dev && source.ino === destination.ino
+    return Boolean(source.ino) && source.dev === destination.dev && source.ino === destination.ino
   } catch {
     return false
   }

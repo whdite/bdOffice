@@ -62,6 +62,7 @@ export interface TaskLease {
   epoch: number
 }
 export interface TaskStepStart {
+  callId?: string
   imageRequest?: boolean
   readback?: EffectReadback
   digest: string
@@ -69,7 +70,27 @@ export interface TaskStepStart {
   recovery: 'repeat_read' | 'verify_effect' | 'user_reconcile'
   targets: TaskTargetVersion[]
 }
+/** A repeated model call can only prove a duplicate write against the same observed head. */
+function writeIntent(input: TaskStepStart): string | undefined {
+  if (!input.callId || input.recovery === 'repeat_read' || !input.targets.length) return
+  if (input.targets.some((t) => !t.complete || (t.exists && !t.diskDigest && !t.modelDigest)))
+    return
+  const versions = input.targets
+    .map((t) =>
+      JSON.stringify([
+        targetKey(t.path),
+        t.exists,
+        t.fileIdentity,
+        t.editorIdentity,
+        t.modelDigest,
+        t.diskDigest,
+      ]),
+    )
+    .sort()
+  return taskHash([input.callId, input.digest, versions])
+}
 export interface TaskStepReceipt {
+  toolMs?: number
   recovered?: boolean
   stage?: 'generated'
   documentEffect?: ToolExecution['effect']
@@ -89,6 +110,7 @@ interface Plan {
   lastTargets?: TaskTargetVersion[]
   pendingWordParts?: Record<string, string>
   modelCalls?: Record<string, number | null>
+  modelWaitMs?: Record<string, number>
   reply?: { confirmationId: string; text: string }
 }
 
@@ -875,6 +897,18 @@ export class AssistantTaskStore {
       this.accountSave(lease.taskId, budget, plan)
     })
   }
+  recordModelElapsed(lease: TaskLease, id: string, elapsedMs: number): void {
+    if (!Number.isSafeInteger(elapsedMs) || elapsedMs < 0) return
+    this.tx(() => {
+      const row = this.lease(lease, true),
+        plan = parse<Plan>(row.plan_json)
+      if (!plan.modelCalls || !(id in plan.modelCalls) || plan.modelWaitMs?.[id] !== undefined)
+        return
+      plan.modelWaitMs ??= {}
+      plan.modelWaitMs[id] = elapsedMs
+      this.db.prepare('UPDATE tasks SET plan_json=? WHERE id=?').run(json(plan), lease.taskId)
+    })
+  }
   reusableGeneration(
     id: string,
     digest: string,
@@ -1007,7 +1041,11 @@ export class AssistantTaskStore {
           lease.epoch,
           count,
           input.digest,
-          json({ ...input.readback, ...(input.imageRequest ? { imageRequest: true } : {}) }),
+          json({
+            ...input.readback,
+            ...(input.imageRequest ? { imageRequest: true } : {}),
+            writeIntent: writeIntent(input),
+          }),
           json(input.targets),
           input.recovery,
         )
@@ -1832,6 +1870,67 @@ export class AssistantTaskStore {
       ? 'approval_expired'
       : 'operation_not_completed'
   }
+  /** Scoped event replay for a delegated worker. Reading never acknowledges a desktop notice. */
+  taskUpdates(id: string, afterCursor = 0) {
+    const tail = Number(
+      this.db.prepare('SELECT max(feed_cursor) AS n FROM task_events WHERE task_id=?').get(id)?.n ??
+        0,
+    )
+    const invalid = !Number.isSafeInteger(afterCursor) || afterCursor < 0 || afterCursor > tail
+    if (invalid) return { cursor: tail, resyncRequired: true, events: [] }
+    const events = this.db
+      .prepare(
+        'SELECT feed_cursor,type,summary FROM task_events WHERE task_id=? AND feed_cursor>? ORDER BY feed_cursor LIMIT 200',
+      )
+      .all(id, afterCursor)
+      .map((row) => ({
+        cursor: Number(row.feed_cursor),
+        type: String(row.type),
+        summary: String(row.summary),
+      }))
+    return { cursor: events.at(-1)?.cursor ?? tail, events }
+  }
+  /** Count distinct applied steps. Polling the same step or reusing an earlier receipt adds no write. */
+  effectCounts(id: string) {
+    const rows = this.db
+      .prepare(
+        `
+      SELECT json_extract(arguments_ref_json,'$.writeIntent') AS intent,
+        sum(CASE WHEN recovery<>'repeat_read' AND effect_state='applied' AND
+          (json_extract(receipt_json,'$.documentEffect')='applied' OR
+            (json_extract(receipt_json,'$.documentEffect') IS NULL AND
+             (json_extract(receipt_json,'$.result.mutated')=1 OR json_extract(receipt_json,'$.wordSaveVerified')=1 OR
+              (json_extract(receipt_json,'$.recovered')=1 AND recovery='verify_effect')))) THEN 1 ELSE 0 END) AS applied,
+        sum(CASE WHEN recovery<>'repeat_read' AND state IN ('verified','failed') AND json_extract(receipt_json,'$.recovered')=1 THEN 1 ELSE 0 END) AS recovered,
+        sum(CASE WHEN recovery<>'repeat_read' AND state='awaiting_reconciliation' THEN 1 ELSE 0 END) AS pending,
+        sum(coalesce(json_extract(receipt_json,'$.toolMs'),0)) AS tool_ms
+      FROM task_steps WHERE task_id=? GROUP BY intent`,
+      )
+      .all(id)
+    const plan = this.plan(id),
+      samples = Object.values(plan.modelWaitMs ?? {})
+    const totals = {
+      confirmed: 0,
+      duplicates: 0,
+      recovered: 0,
+      pending: 0,
+      unattributed: 0,
+      toolMs: 0,
+      modelMs: samples.reduce((a, b) => a + b, 0),
+      unmeasuredModelCalls: Math.max(0, Object.keys(plan.modelCalls ?? {}).length - samples.length),
+    }
+    for (const row of rows) {
+      const writes = Number(row.applied)
+      totals.confirmed += writes
+      totals.recovered += Number(row.recovered)
+      totals.pending += Number(row.pending)
+      totals.toolMs += Number(row.tool_ms)
+      if (row.intent) totals.duplicates += Math.max(0, writes - 1)
+      else totals.unattributed += writes
+    }
+    return totals
+  }
+
   feed(sessionId?: string, afterCursor?: number): AssistantTaskFeed {
     return this.tx(() => {
       const filter = sessionId ? ' AND t.session_id=?' : '',

@@ -1,0 +1,730 @@
+diff --git a/docs/spec.md b/docs/spec.md
+index 456c74c..d74cbac 100644
+--- a/docs/spec.md
++++ b/docs/spec.md
+@@ -1006,6 +1006,10 @@ stateDiagram-v2
+ 
+ ## 7. 整体架构
+ 
++大狗 Office 托管接入可按连接和聊天启用。通过现有准入后，同一次数据库事务记录消息归属和可重放事件。托管消息交给本机调度宿主，原生主会话和工作线只处理原生路由。附件由渠道连接尽早暂存，回传按来源线程与分件回执恢复。停用后新委托恢复原生路由，旧委托的引用保留既有归属。
++
++同一投递分件的确认标识逐个保留。重复收到同一个标识只记一次，迟到的失败回执保留此前已确认的发送事实。
++
+ ```mermaid
+ flowchart TD
+   subgraph IM[IM 平台]
+diff --git a/src/channels/channel.ts b/src/channels/channel.ts
+index ce20aa1..02b42a5 100644
+--- a/src/channels/channel.ts
++++ b/src/channels/channel.ts
+@@ -227,6 +227,8 @@ export interface InboundAttachment {
+ }
+ 
+ export interface InboundMessage {
++  /** Platform edit event identity, where supplied by the adapter. */
++  readonly editRevision?: string;
+   readonly platformId: string;
+   readonly chat: ChatRef;
+   readonly sender: Sender;
+@@ -258,6 +260,8 @@ export interface InboundMessage {
+ }
+ 
+ export interface OutboundMessage {
++  /** Stable ID of one managed delivery part, for platforms with native idempotency. */
++  readonly officeDelivery?: string;
+   readonly chat: ChatRef;
+   /** Markdown. The adapter renders it the platform's way. */
+   readonly text: string;
+diff --git a/src/channels/feishu/feishu.ts b/src/channels/feishu/feishu.ts
+index 7858e06..a490b5d 100644
+--- a/src/channels/feishu/feishu.ts
++++ b/src/channels/feishu/feishu.ts
+@@ -1,3 +1,5 @@
++import { AsyncLocalStorage } from "node:async_hooks";
++import { createHash } from "node:crypto";
+ import { readFile } from "node:fs/promises";
+ import { basename, extname } from "node:path";
+ import * as lark from "@larksuiteoapi/node-sdk";
+@@ -21,6 +23,9 @@ import type {
+   SendResult,
+ } from "../channel.ts";
+ import { withTextSent } from "../channel.ts";
++
++const officePart = new AsyncLocalStorage<string>();
++
+ import { type Mention, renderMentions } from "../mention.ts";
+ import {
+   type CommentThread,
+@@ -561,6 +566,7 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
+ 
+         async send(message: OutboundMessage): Promise<SendResult> {
+           if (!channel) return { kind: "failed", code: "forbidden", retryable: false };
++          const sender = channel;
+           const thread = parseThread(message.chat.platformId);
+           if (thread) {
+             const result = await sendReply(channel.rawClient, thread, message);
+@@ -596,7 +602,9 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
+             let last = "";
+             if (message.text)
+               last = textId = (
+-                await channel.send(chatId, { markdown: postMentions(message.text, message.mentions) }, opts)
++                await officePart.run(message.officeDelivery ?? "", () =>
++                  sender.send(chatId, { markdown: postMentions(message.text, message.mentions) }, opts),
++                )
+               ).messageId;
+             for (const file of message.files ?? []) {
+               const source = await readFile(file.path);
+@@ -604,7 +612,8 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
+               const input = IMAGE_EXTENSIONS.has(extname(name).toLowerCase())
+                 ? { image: { source } }
+                 : { file: { source, fileName: name } };
+-              last = (await channel.send(chatId, input, opts)).messageId;
++              last = (await officePart.run(message.officeDelivery ?? "", () => sender.send(chatId, input, opts)))
++                .messageId;
+             }
+             // Sent to a person by their open_id (openDirect): learn the direct chat's own ID.
+             if (message.chat.platformId.startsWith("ou_")) {
+@@ -616,6 +625,14 @@ export function feishuChannel(options: FeishuOptions = {}): Channel {
+             }
+             return { kind: "sent", platformId: last, ...(opened ? { thread: opened } : {}) };
+           } catch (error) {
++            if (
++              message.officeDelivery &&
++              !(error as { response?: unknown }).response &&
++              /timeout|ECONNRESET|ETIMEDOUT|socket|fetch failed/i.test(
++                `${String((error as { code?: unknown }).code)} ${String(error)}`,
++              )
++            )
++              return { kind: "uncertain" };
+             return withTextSent(sendFailure(error), textId);
+           }
+         },
+@@ -983,10 +1000,27 @@ function boundedHttp(base: LarkHttp): LarkHttp {
+     url.includes("/open-apis/cardkit/v1/cards") || /\/open-apis\/im\/v1\/messages\/[^/]+\/reply$/.test(url);
+   return {
+     ...base,
+-    request: <T = unknown, R = T, D = unknown>(options: lark.HttpRequestOptions<D>): Promise<R> =>
+-      base.request<T, R, D>(
+-        bound(String(options?.url ?? "")) ? { ...options, timeout: options?.timeout ?? REQUEST_TIMEOUT_MS } : options,
+-      ),
++    request: <T = unknown, R = T, D = unknown>(options: lark.HttpRequestOptions<D>): Promise<R> => {
++      const part = officePart.getStore(),
++        url = String(options.url ?? "").split("?")[0] ?? "";
++      if (
++        part &&
++        /^post$/i.test(String(options.method)) &&
++        /\/open-apis\/im\/v1\/messages(?:\/[^/]+\/reply)?$/.test(url) &&
++        options.data &&
++        typeof options.data === "object" &&
++        "msg_type" in options.data
++      ) {
++        const data = options.data as Record<string, unknown>;
++        const discriminator =
++          data.msg_type === "file" || data.msg_type === "image" ? data.msg_type : String(data.content);
++        const uuid = createHash("sha256").update(part).update("\0").update(discriminator).digest("hex").slice(0, 32);
++        options = { ...options, data: { ...data, uuid } as D };
++      }
++      return base.request<T, R, D>(
++        bound(url) || part ? { ...options, timeout: options.timeout ?? REQUEST_TIMEOUT_MS } : options,
++      );
++    },
+     post: <T = unknown, R = T, D = unknown>(url: string, data?: D, options?: lark.HttpRequestOptions<D>): Promise<R> =>
+       base.post<T, R, D>(
+         url,
+diff --git a/src/channels/wechat/wechat.ts b/src/channels/wechat/wechat.ts
+index e2b1a53..4825050 100644
+--- a/src/channels/wechat/wechat.ts
++++ b/src/channels/wechat/wechat.ts
+@@ -622,9 +622,12 @@ export function wechatChannel(options: WechatOptions = {}): Channel {
+           const report = () =>
+             DEGRADATION_ORDER.filter((d) => degraded.has(d) || (d === "quote_dropped" && message.replyTo));
+           let sentAny = false;
++          let sendingManagedMessage = false;
+           try {
+             if (message.text.trim()) {
++              sendingManagedMessage = !!message.officeDelivery;
+               const response = await api.sendText(base, token, to, message.text, contexts.get(to));
++              sendingManagedMessage = false;
+               const code = api.rejected(response);
+               if (code === "-14") return { kind: "failed", code: "forbidden", retryable: false };
+               if (code) return { kind: "failed", code: "unknown", retryable: false };
+@@ -646,7 +649,9 @@ export function wechatChannel(options: WechatOptions = {}): Channel {
+                 { bytes: await readFile(file.path), name },
+                 IMAGE_EXTENSIONS.has(extname(name).toLowerCase()),
+               );
++              sendingManagedMessage = !!message.officeDelivery;
+               const response = await api.sendItem(base, token, to, item, contexts.get(to));
++              sendingManagedMessage = false;
+               const code = api.rejected(response);
+               if (code === "-14") return { kind: "failed", code: "forbidden", retryable: false };
+               if (code) {
+@@ -660,7 +665,7 @@ export function wechatChannel(options: WechatOptions = {}): Channel {
+             return { kind: "sent", platformId: `out-${randomUUID()}`, degraded: report() };
+           } catch (error) {
+             // iLink does not deduplicate: after a timeout the message may have arrived.
+-            if ((error as Error).name === "TimeoutError") return { kind: "uncertain" };
++            if (sendingManagedMessage || (error as Error).name === "TimeoutError") return { kind: "uncertain" };
+             // Part of the message may be out already; do not let a retry send it twice.
+             if (sentAny) {
+               degraded.add("files_dropped");
+diff --git a/src/cli/main.ts b/src/cli/main.ts
+index 95fa708..175efab 100644
+--- a/src/cli/main.ts
++++ b/src/cli/main.ts
+@@ -1030,6 +1030,7 @@ async function start(flags: Flags): Promise<void> {
+   const { oarHarness } = harnessModule;
+   const mingle = new Mingle({
+     paths,
++    officeGateway: true,
+     // Harness SDKs Mingle does not ship (Cursor's) are installed here on request.
+     harness: oarHarness(undefined, { vendorDir: resolve(paths.home, "vendor") }),
+     channels: await loadChannels(),
+diff --git a/src/core/mingle.ts b/src/core/mingle.ts
+index 7c26b0b..2c1a678 100644
+--- a/src/core/mingle.ts
++++ b/src/core/mingle.ts
+@@ -88,6 +88,7 @@ import { Lines } from "./lines.ts";
+ import { BACKOFF_MS, type LinkEffect, type LinkEvent, type LinkState, step, stored } from "./link.ts";
+ import { accessText, botBrakeNote, LiveReplies, pausedNote, stopNote } from "./live.ts";
+ import { renderManual } from "./manual.ts";
++import { loadOfficeGateway, type OfficeGateway, officeIncoming, officeOwnsChat } from "./office-gateway.ts";
+ import { Outbox, type SendReport } from "./outbox.ts";
+ import type { Paths } from "./paths.ts";
+ import { Remotes, type RemoteTransport } from "./remotes.ts";
+@@ -166,6 +167,7 @@ export function mimeOf(name: string): string | undefined {
+ }
+ 
+ export interface MingleOptions {
++  readonly officeGateway?: boolean;
+   readonly remoteTransport?: RemoteTransport;
+   readonly paths: Paths;
+   readonly harness: Harness;
+@@ -296,6 +298,7 @@ const OWN_SIGN_IN = /(API_KEY|AUTH_TOKEN|ACCESS_TOKEN|BASE_URL|CONFIG_DIR|_HOME)
+ 
+ /** The whole local process: store, agent runtimes, live IM connections, reminders. The HTTP API sits on top. */
+ export class Mingle {
++  office: OfficeGateway | undefined;
+   readonly remotes: Remotes;
+   readonly store: Store;
+   readonly outbox: Outbox;
+@@ -396,6 +399,7 @@ export class Mingle {
+       options.retryDelaysMs,
+       this.replies,
+       (agentId, messageId) => this.runtimes.get(agentId)?.isQueued(messageId) ?? false,
++      (chat, reply) => officeOwnsChat(this, chat, reply),
+     );
+     this.lines = new Lines({
+       store: this.store,
+@@ -448,6 +452,10 @@ export class Mingle {
+   /** Start everything. `apiUrl` is where the HTTP API listens; agents' CLI calls go there. */
+   async start(apiUrl: string): Promise<void> {
+     this.apiUrl = apiUrl;
++    if (this.options.officeGateway) {
++      this.office = await loadOfficeGateway(this);
++      await this.office?.start();
++    }
+     this.writeCliWrapper();
+     // Apply configured or OS network proxy before restoring chat app connections.
+     await this.migrateLegacyProxy();
+@@ -567,6 +575,7 @@ export class Mingle {
+ 
+   async stop(): Promise<void> {
+     this.beginShutdown();
++    await this.office?.close();
+     // Disconnect management only. Remote daemons keep serving their chat apps.
+     this.remotes.close();
+     clearInterval(this.reminderTimer);
+@@ -2002,24 +2011,36 @@ export class Mingle {
+           group: group?.access ?? null,
+         })
+       : "deliver";
+-    const message = this.store.insertInbound({
+-      chatId: chat.id,
+-      platformId: inbound.platformId,
+-      senderId: inbound.sender.id,
+-      senderName: inbound.sender.name,
+-      body: inbound.text,
+-      attachments: inbound.attachments.map((a) => ({
+-        ref: a.id,
+-        name: a.name,
+-        ...(a.size !== undefined ? { size: a.size } : {}),
+-        ...(a.mime ? { mime: a.mime } : {}),
+-      })),
+-      replyTo,
+-      // A refused person or group is kept on record, like background: it never wakes the agent.
+-      triggers: triggers && verdict !== "drop",
+-      held: verdict === "ask",
+-      createdAt: inbound.sentAt,
+-    });
++    const officeGateway = this.office;
++    const managed = officeGateway?.route(officeIncoming(connection, chat, parent, inbound));
++    const insert = () =>
++      this.store.insertInbound({
++        chatId: chat.id,
++        platformId: inbound.platformId,
++        senderId: inbound.sender.id,
++        senderName: inbound.sender.name,
++        body: inbound.text,
++        attachments: inbound.attachments.map((a) => ({
++          ref: a.id,
++          name: a.name,
++          ...(a.size !== undefined ? { size: a.size } : {}),
++          ...(a.mime ? { mime: a.mime } : {}),
++        })),
++        replyTo,
++        // A refused person or group is kept on record, like background: it never wakes the agent.
++        triggers: triggers && verdict !== "drop",
++        held: verdict === "ask",
++        createdAt: inbound.sentAt,
++      });
++    const message =
++      managed && officeGateway
++        ? officeGateway.capture(
++            managed,
++            verdict === "ask",
++            insert,
++            !triggers || !!inbound.earlier || bot || verdict === "drop" || this.paused.has(connection.agentId),
++          )
++        : insert();
+     if (!message || inbound.earlier) return; // Delivered before, or the group's past.
+     if (chat.kind !== "dm") this.roster(connectionId, chat.id, inbound.chat);
+     if (!bot) this.learnProfile(connectionId, contact);
+@@ -2032,7 +2053,7 @@ export class Mingle {
+         .send(connection.agentId, { chatId: chat.id, text: botBrakeNote(connection.platform, name), notice: true })
+         .catch((error) => this.log(`bot brake note failed: ${(error as Error).message}`));
+     }
+-    if (decision === "background" && !bot && (parent ?? chat).listen) {
++    if (!managed && decision === "background" && !bot && (parent ?? chat).listen) {
+       this.overhear(connection, chat, parent ?? chat, contact, owner, message);
+     }
+     if (!triggers || verdict === "drop") return; // Background, or someone the owner refused.
+@@ -2064,6 +2085,7 @@ export class Mingle {
+       return;
+     }
+ 
++    if (managed) return;
+     if (inbound.text.trim() === "/stop" && inbound.sender.id === ownerId) {
+       this.store.moveInbound([message.id], "reply");
+       for (const id of this.replies.openFor(connection.agentId)) this.replies.settle(id, "stopped");
+@@ -2606,6 +2628,7 @@ export class Mingle {
+     }
+     for (const message of messages) {
+       if (!moved.has(message.id)) continue;
++      if (this.office?.admit(message.id) || this.store.isOfficeRouted(message.id)) continue;
+       const chat = this.store.chat(message.chatId);
+       const live = chat && this.live.get(chat.connectionId);
+       if (live) this.reopenReply(agentId, message, live);
+diff --git a/src/core/outbox.ts b/src/core/outbox.ts
+index b05fd8e..fde263c 100644
+--- a/src/core/outbox.ts
++++ b/src/core/outbox.ts
+@@ -7,6 +7,8 @@ import { MingleError, notFound } from "./errors.ts";
+ import type { LiveReplies } from "./live.ts";
+ 
+ export interface SendRequest {
++  readonly officeDelivery?: string;
++  readonly fileNames?: readonly string[];
+   readonly chatId: string;
+   readonly text: string;
+   /** Mingle message ID to quote. */
+@@ -46,6 +48,7 @@ export class Outbox {
+   private readonly replies: LiveReplies | undefined;
+   /** Whether the harness only queued a message behind the agent's running turn (unseen so far). */
+   private readonly queued: (agentId: string, messageId: string) => boolean;
++  private readonly officeOwns: (chat: string, reply?: string) => boolean;
+ 
+   constructor(
+     store: Store,
+@@ -53,16 +56,20 @@ export class Outbox {
+     retryDelaysMs: readonly number[] = [1000, 3000, 9000],
+     replies?: LiveReplies,
+     queued: (agentId: string, messageId: string) => boolean = () => false,
++    officeOwns: (chat: string, reply?: string) => boolean = () => false,
+   ) {
+     this.store = store;
+     this.live = live;
+     this.retryDelaysMs = retryDelaysMs;
+     this.replies = replies;
+     this.queued = queued;
++    this.officeOwns = officeOwns;
+   }
+ 
+   async send(agentId: string, request: SendRequest): Promise<SendReport> {
+     const { store } = this;
++    if (!request.officeDelivery && !request.notice && this.officeOwns(request.chatId, request.replyTo))
++      throw new MingleError("office_managed", "The office coordinator owns delivery to this conversation.", 409);
+     const chat = store.agentChat(agentId, request.chatId);
+     if (!chat) throw notFound("chat", request.chatId);
+     const connection = store.connection(chat.connectionId);
+@@ -106,7 +113,13 @@ export class Outbox {
+     });
+     for (const [i, chunk] of chunks.entries()) {
+       const last = i === chunks.length - 1;
+-      const files = last && request.files?.length ? request.files.map((path) => ({ path })) : undefined;
++      const files =
++        last && request.files?.length
++          ? request.files.map((path, i) => ({
++              path,
++              ...(request.fileNames?.[i] ? { name: request.fileNames[i] } : {}),
++            }))
++          : undefined;
+       const record = store.insertOutbound({
+         chatId: chat.id,
+         body: chunk,
+@@ -114,7 +127,9 @@ export class Outbox {
+         ...(request.notice ? { notice: true } : {}),
+         ...(request.lineTaskId ? { lineTaskId: request.lineTaskId } : {}),
+         // Kept with the message, so the console can show what went with it.
+-        ...(files ? { attachments: files.map((f) => sentFile(f.path)) } : {}),
++        ...(files
++          ? { attachments: files.map((f) => ({ ...sentFile(f.path), ...(f.name ? { name: f.name } : {}) })) }
++          : {}),
+       });
+       // Opening a thread or broadcasting a line's result back to the chat must go through send(),
+       // not into an existing live reply card/placeholder (which cannot open a thread or broadcast).
+@@ -130,6 +145,7 @@ export class Outbox {
+       if (intoLive) {
+         result = files
+           ? await this.attempt(live, {
++              ...(request.officeDelivery ? { officeDelivery: request.officeDelivery } : {}),
+               chat: ref,
+               text: "",
+               files,
+@@ -141,6 +157,7 @@ export class Outbox {
+       } else {
+         // The first piece opens the thread; the rest follow it there.
+         result = await this.attempt(live, {
++          ...(request.officeDelivery ? { officeDelivery: request.officeDelivery } : {}),
+           chat: ref,
+           text: chunk,
+           ...mentions,
+@@ -167,13 +184,19 @@ export class Outbox {
+           ref = result.thread;
+         }
+         if (thread) store.setMessageChat(record.id, thread);
+-        store.setOutboundResult(record.id, "sent", result.platformId);
++        store.setOfficeOutboundResult(
++          request.officeDelivery,
++          record.id,
++          "sent",
++          result.platformId,
++          result.degraded?.includes("files_dropped"),
++        );
+         for (const d of result.degraded ?? []) degraded.add(d);
+         sent.push(store.message(record.id) as Message);
+         continue;
+       }
+       if (result.kind === "uncertain") {
+-        store.setOutboundResult(record.id, "uncertain", null);
++        store.setOfficeOutboundResult(request.officeDelivery, record.id, "uncertain", null);
+         sent.push(store.message(record.id) as Message);
+         if (!request.notice) this.markAnswered(agentId, chat.id, quoted);
+         return report("uncertain");
+@@ -181,7 +204,14 @@ export class Outbox {
+       const why = result.detail ? ` (${connection.platform}: ${result.detail})` : "";
+       if (result.textSent) {
+         // The person has the text; only the files are missing. Say so, so nobody sends it twice.
+-        store.setOutboundResult(record.id, "sent", result.textSent.platformId);
++        store.setOfficeOutboundResult(
++          request.officeDelivery,
++          record.id,
++          "sent",
++          result.textSent.platformId,
++          true,
++          result.retryable,
++        );
+         if (!request.notice) this.markAnswered(agentId, chat.id, quoted);
+         throw new MingleError(
+           `send_${result.code}`,
+@@ -190,7 +220,7 @@ export class Outbox {
+           502,
+         );
+       }
+-      store.setOutboundResult(record.id, "failed", null);
++      store.setOfficeOutboundResult(request.officeDelivery, record.id, "failed", null, false, result.retryable);
+       throw new MingleError(`send_${result.code}`, `${failureNext(result.code, "message")}${why}`, 502);
+     }
+     if (!request.notice) this.markAnswered(agentId, chat.id, quoted);
+@@ -202,6 +232,8 @@ export class Outbox {
+     message: Parameters<ChannelConnection["send"]>[0],
+   ): Promise<SendResult> {
+     let result = await live.send(message);
++    // The coordinator rechecks the latest revision and destination before each retry.
++    if (message.officeDelivery) return result;
+     // Once the text is out, retries carry only the files.
+     const textSent = result.kind === "failed" ? result.textSent : undefined;
+     for (const delay of this.retryDelaysMs) {
+diff --git a/src/core/runtime.ts b/src/core/runtime.ts
+index 2c59734..8d8bd52 100644
+--- a/src/core/runtime.ts
++++ b/src/core/runtime.ts
+@@ -319,6 +319,7 @@ export class AgentRuntime {
+   }
+ 
+   enqueueMessage(messageId: string): void {
++    if (this.deps.store.isOfficeRouted(messageId)) return;
+     this.pending.push({ kind: "message", id: messageId });
+     this.schedule();
+   }
+diff --git a/src/store/migrations/037_office_routing.sql b/src/store/migrations/037_office_routing.sql
+new file mode 100644
+index 0000000..a6b2768
+--- /dev/null
++++ b/src/store/migrations/037_office_routing.sql
+@@ -0,0 +1,6 @@
++CREATE TABLE office_routed_messages (
++  message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
++  binding TEXT NOT NULL,
++  data TEXT NOT NULL,
++  admitted INTEGER NOT NULL DEFAULT 0
++);
+diff --git a/src/store/migrations/038_office_send_evidence.sql b/src/store/migrations/038_office_send_evidence.sql
+new file mode 100644
+index 0000000..f489911
+--- /dev/null
++++ b/src/store/migrations/038_office_send_evidence.sql
+@@ -0,0 +1,8 @@
++CREATE TABLE office_send_evidence (
++  part_id TEXT PRIMARY KEY,
++  native_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
++  state TEXT NOT NULL,
++  platform_id TEXT,
++  dropped INTEGER NOT NULL,
++  retryable INTEGER NOT NULL
++);
+diff --git a/src/store/migrations/039_office_send_acknowledgements.sql b/src/store/migrations/039_office_send_acknowledgements.sql
+new file mode 100644
+index 0000000..c6d4de4
+--- /dev/null
++++ b/src/store/migrations/039_office_send_acknowledgements.sql
+@@ -0,0 +1,25 @@
++-- A logical chunk may receive the same acknowledgement more than once. Preserve
++-- each distinct confirmed ID, even if a later attempt reports an error.
++CREATE TABLE office_send_acknowledgements (
++  part_id TEXT NOT NULL,
++  platform_id TEXT NOT NULL,
++  native_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
++  PRIMARY KEY (part_id, platform_id)
++);
++INSERT OR IGNORE INTO office_send_acknowledgements(part_id, platform_id, native_id)
++  SELECT part_id, platform_id, native_id FROM office_send_evidence
++  WHERE state = 'sent' AND dropped = 0 AND platform_id IS NOT NULL;
++CREATE TRIGGER office_ack_insert AFTER INSERT ON office_send_evidence
++  WHEN NEW.state = 'sent' AND NEW.dropped = 0 AND NEW.platform_id IS NOT NULL
++  BEGIN
++    INSERT INTO office_send_acknowledgements(part_id, platform_id, native_id)
++      VALUES (NEW.part_id, NEW.platform_id, NEW.native_id)
++      ON CONFLICT(part_id,platform_id) DO NOTHING;
++  END;
++CREATE TRIGGER office_ack_update AFTER UPDATE ON office_send_evidence
++  WHEN NEW.state = 'sent' AND NEW.dropped = 0 AND NEW.platform_id IS NOT NULL
++  BEGIN
++    INSERT INTO office_send_acknowledgements(part_id, platform_id, native_id)
++      VALUES (NEW.part_id, NEW.platform_id, NEW.native_id)
++      ON CONFLICT(part_id,platform_id) DO NOTHING;
++  END;
+diff --git a/src/store/store.ts b/src/store/store.ts
+index aa2f982..baba3b3 100644
+--- a/src/store/store.ts
++++ b/src/store/store.ts
+@@ -1156,6 +1156,33 @@ export class Store {
+     }
+   }
+ 
++  setOfficeOutboundResult(
++    partId: string | undefined,
++    id: string,
++    state: OutboundState,
++    platformId: string | null,
++    dropped = false,
++    retryable = false,
++  ): void {
++    if (!partId) {
++      this.setOutboundResult(id, state, platformId);
++      return;
++    }
++    this.db.exec("SAVEPOINT office_outbound_result");
++    try {
++      this.setOutboundResult(id, state, platformId);
++      this.db
++        .prepare(
++          "INSERT INTO office_send_evidence VALUES(?,?,?,?,?,?) ON CONFLICT(part_id) DO UPDATE SET native_id=excluded.native_id,state=excluded.state,platform_id=excluded.platform_id,dropped=excluded.dropped,retryable=excluded.retryable",
++        )
++        .run(partId, id, state, platformId, Number(dropped), Number(retryable));
++      this.db.exec("RELEASE office_outbound_result");
++    } catch (error) {
++      this.db.exec("ROLLBACK TO office_outbound_result; RELEASE office_outbound_result");
++      throw error;
++    }
++  }
++
+   /**
+    * The only way an inbound message changes state (src/core/inbound.ts). Each message moves
+    * only if it is in one of the event's source states; the rest are left as they are, so a
+@@ -1528,6 +1555,7 @@ export class Store {
+       .prepare(
+         `SELECT m.* FROM messages m JOIN chats c ON c.id = m.chat_id JOIN connections n ON n.id = c.connection_id
+          WHERE n.agent_id = ? AND m.direction = 'in' AND m.state = 'delivered' AND m.line_task_id IS NULL
++         AND NOT EXISTS (SELECT 1 FROM office_routed_messages o WHERE o.message_id=m.id)
+          ORDER BY m.created_at`,
+       )
+       .all(agentId) as Row[];
+@@ -1631,11 +1659,16 @@ export class Store {
+   }
+ 
+   /** Inbound messages received but never handed to the agent (for example, the process stopped first). */
++  isOfficeRouted(messageId: string): boolean {
++    return !!this.db.prepare("SELECT 1 FROM office_routed_messages WHERE message_id=?").get(messageId);
++  }
++
+   undelivered(agentId: string): Message[] {
+     const rows = this.db
+       .prepare(
+         `SELECT m.* FROM messages m JOIN chats c ON c.id = m.chat_id JOIN connections n ON n.id = c.connection_id
+-         WHERE n.agent_id = ? AND m.direction = 'in' AND m.state = 'received' ORDER BY m.created_at`,
++         WHERE n.agent_id = ? AND m.direction = 'in' AND m.state = 'received'
++         AND NOT EXISTS (SELECT 1 FROM office_routed_messages o WHERE o.message_id=m.id) ORDER BY m.created_at`,
+       )
+       .all(agentId) as Row[];
+     return rows.map(toMessage);
+diff --git a/test/feishu.test.ts b/test/feishu.test.ts
+index d02fe16..4981536 100644
+--- a/test/feishu.test.ts
++++ b/test/feishu.test.ts
+@@ -1234,3 +1234,41 @@ describe("feishu mentions (MING-107)", () => {
+     expect(inbound?.mentions).toEqual([{ id: "ou_other", name: "Bryce小跟班", isBot: false }]);
+   });
+ });
++
++it("carries the same managed UUID to Feishu for one delivery and keeps native sends independent", async () => {
++  let http: LarkChannelOptions["httpInstance"];
++  const lark = fakeLark();
++  const original = lark.channel.send.bind(lark.channel);
++  lark.channel.send = async (...args) => {
++    await http?.request({
++      url: "https://open.feishu.cn/open-apis/im/v1/messages/om_1/reply",
++      method: "POST",
++      data: { msg_type: "text", content: "same" },
++    });
++    return original(...args);
++  };
++  const conn = await feishuChannel({
++    api: fakeApi({ activated: () => true }),
++    createChannel: (opts) => {
++      http = opts.httpInstance;
++      return lark.channel;
++    },
++  }).connect(
++    { appId: "app", appSecret: "test", domain: "feishu" },
++    { onMessage: () => {}, onState: () => {}, onMembership: () => {} },
++  );
++  const request = vi.spyOn(sdk.defaultHttpInstance, "request").mockResolvedValue({ code: 0, data: {} });
++  try {
++    const message = { chat: { platformId: "oc_1", kind: "group" as const }, text: "same", replyTo: "om_1" };
++    for (const key of ["a", "a", "b", undefined])
++      await conn.send({ ...message, ...(key ? { officeDelivery: key } : {}) });
++    const ids = request.mock.calls.map(([opts]) => (opts.data as { uuid?: string }).uuid);
++    expect(ids[0]).toMatch(/^[a-f0-9]{32}$/);
++    expect(ids[1]).toBe(ids[0]);
++    expect(ids[2]).not.toBe(ids[0]);
++    expect(ids[3]).toBeUndefined();
++  } finally {
++    request.mockRestore();
++    await conn.close();
++  }
++});
+diff --git a/test/helpers.ts b/test/helpers.ts
+index 889e2aa..f8e151b 100644
+--- a/test/helpers.ts
++++ b/test/helpers.ts
+@@ -1,5 +1,6 @@
+ import { execFile } from "node:child_process";
+-import { mkdtempSync, rmSync } from "node:fs";
++import { mkdtempSync } from "node:fs";
++import { rm } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -414,7 +415,7 @@ export async function rig(
+     async close() {
+       await mingle.stop();
+       await server.close();
+-      rmSync(home, { recursive: true, force: true });
++      await rm(home, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+     },
+   };
+ }
+diff --git a/test/outbox.test.ts b/test/outbox.test.ts
+index bfda9f5..e3eb401 100644
+--- a/test/outbox.test.ts
++++ b/test/outbox.test.ts
+@@ -71,6 +71,36 @@ describe("outbox with files", () => {
+ });
+ 
+ describe("outbound platform ids", () => {
++  it("preserves each distinct positive receipt for one managed chunk across retries", () => {
++    const store = new Store(":memory:");
++    try {
++      const agent = store.createAgent({ name: "Pilot", slug: "pilot", harness: "scripted" });
++      const connection = store.createConnection({ agentId: agent.id, platform: "slack", secretRef: "fixture" });
++      const chat = store.upsertChat({ connectionId: connection.id, platformId: "D1", kind: "dm" });
++      const record = (part: string, id: string | null, dropped = false) =>
++        store.setOfficeOutboundResult(
++          part,
++          store.insertOutbound({ chatId: chat.id, body: "doc", replyTo: null }).id,
++          id ? "sent" : "uncertain",
++          id,
++          dropped,
++        );
++      record("one", "ack-a");
++      record("one", "ack-a");
++      record("one", "ack-b");
++      record("one", "text-only", true);
++      record("one", null);
++      record("two", "ack-c");
++      expect(
++        store.db
++          .prepare("SELECT platform_id FROM office_send_acknowledgements WHERE part_id=? ORDER BY platform_id")
++          .all("one")
++          .map((row) => row.platform_id),
++      ).toEqual(["ack-a", "ack-b"]);
++    } finally {
++      store.close();
++    }
++  });
+   it("keeps the outcome without the id when the platform reports a duplicate", () => {
+     const store = new Store(":memory:");
+     const agent = store.createAgent({ name: "Alex", slug: "alex", harness: "scripted" });
+diff --git a/test/wechat.test.ts b/test/wechat.test.ts
+index ce6de00..82a319d 100644
+--- a/test/wechat.test.ts
++++ b/test/wechat.test.ts
+@@ -289,3 +289,28 @@ describe("wechat messages", () => {
+     await connection.close();
+   });
+ });
++
++it("retains an unknown managed send when the iLink response is lost after submission", async () => {
++  let posts = 0;
++  const ilink = fakeIlink({
++    "ilink/bot/sendmessage": () => {
++      posts++;
++      throw new TypeError("connection closed");
++    },
++  });
++  const c = await wechatChannel({ api: wechatApi(ilink.fetchImpl) }).connect(
++    { token: "fixture", botId: "fixture" },
++    { onMessage: () => {}, onState: () => {}, onMembership: () => {} },
++  );
++  try {
++    const result = await c.send({
++      chat: { platformId: "receiver", kind: "dm" },
++      text: "one",
++      officeDelivery: "stable",
++    });
++    expect(result.kind).toBe("uncertain");
++    expect(posts).toBe(1);
++  } finally {
++    await c.close();
++  }
++});

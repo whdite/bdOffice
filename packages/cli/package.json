@@ -42,7 +42,9 @@
     "@genoffice/doc2docx": "*",
     "@genoffice/hwp2docx": "*",
     "@genoffice/odf2ooxml": "*",
-    "@rhwp/core": "0.8.7"
+    "@rhwp/core": "0.8.7",
+    "@genoffice/zip-gate": "*",
+    "@genoffice/ppt2pptx": "*"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

@@ -1,6 +1,6 @@
 {
   "name": "@bigdogoffice/mobile",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "private": true,
   "license": "Apache-2.0",
   "scripts": {
@@ -18,7 +18,8 @@
     "@dsh-remote/protocol": "*",
     "@dsh-remote/crypto": "*",
     "@dsh-remote/webrtc": "*",
-    "@bigdogoffice/remote-core": "*"
+    "@bigdogoffice/remote-core": "*",
+    "@genoffice/project-store": "*"
   },
   "devDependencies": {
     "@dcloudio/vite-plugin-uni": "3.0.0-5030420261029002",

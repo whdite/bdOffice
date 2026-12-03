@@ -1,6 +1,39 @@
 import type { CodexModelCatalog } from '@genoffice/ai-provider'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { COMPUTER_USE_CHANNELS, type ComputerUseApi } from '../shared/computer-use-api'
+import { BOT_CHANNELS, type BotApi } from '../shared/bot-api'
+import { sharedSubscriptions } from './workspace-subscriptions'
+
+contextBridge.exposeInMainWorld('bigDogBot', {
+  notices: (botId,before) => ipcRenderer.invoke(BOT_CHANNELS.notices,botId,before),
+  readNotice: (botId,id) => ipcRenderer.invoke(BOT_CHANNELS.readNotice,botId,id),
+  wechat: (botId,query) => ipcRenderer.invoke(BOT_CHANNELS.wechat,botId,query),
+  settings: () => ipcRenderer.invoke(BOT_CHANNELS.settings),
+  configure: (input) => ipcRenderer.invoke(BOT_CHANNELS.configure, input),
+  copyConnection: () => ipcRenderer.invoke(BOT_CHANNELS.copyConnection),
+  attachFile: (bot,item,source) => ipcRenderer.invoke(BOT_CHANNELS.attachFile,bot,item,source),
+  home: () => ipcRenderer.invoke(BOT_CHANNELS.home),
+  add: (input) => ipcRenderer.invoke(BOT_CHANNELS.add, input),
+  decide: (input) => ipcRenderer.invoke(BOT_CHANNELS.decide, input),
+  profile: (input) => ipcRenderer.invoke(BOT_CHANNELS.profile, input),
+  undoProfile: (botId, revision) => ipcRenderer.invoke(BOT_CHANNELS.undoProfile, botId, revision),
+  addRule: (botId,requestId,rule) => ipcRenderer.invoke(BOT_CHANNELS.addRule,botId,requestId,rule),
+  controlRule: (botId,id,revision,action) => ipcRenderer.invoke(BOT_CHANNELS.controlRule,botId,id,revision,action),
+  session: (botId, itemId) => ipcRenderer.invoke(BOT_CHANNELS.session, botId, itemId),
+  send: (botId, sessionId, input) => ipcRenderer.invoke(BOT_CHANNELS.send, botId, sessionId, input),
+  takeOpen: () => ipcRenderer.invoke(BOT_CHANNELS.takeOpen),
+  takeDestination: () => ipcRenderer.invoke(BOT_CHANNELS.takeOpen,'destination'),
+  onOpen: (callback) => {
+    const listener = () => callback()
+    ipcRenderer.on(BOT_CHANNELS.open, listener)
+    return () => ipcRenderer.removeListener(BOT_CHANNELS.open, listener)
+  },
+  onChanged: (callback) => {
+    const listener = () => callback()
+    ipcRenderer.on(BOT_CHANNELS.changed, listener)
+    return () => ipcRenderer.removeListener(BOT_CHANNELS.changed, listener)
+  },
+} satisfies BotApi)
 
 contextBridge.exposeInMainWorld('aiOfficeComputer', {
   status: () => ipcRenderer.invoke(COMPUTER_USE_CHANNELS.status),
@@ -8,6 +41,11 @@ contextBridge.exposeInMainWorld('aiOfficeComputer', {
   stop: () => ipcRenderer.invoke(COMPUTER_USE_CHANNELS.stop),
 } satisfies ComputerUseApi)
 import type { IpcRendererEvent } from 'electron'
+import {
+  MEASUREMENT_UNIT_CHANNELS,
+  isMeasurementUnit,
+  isMeasurementUnitState,
+} from '@genoffice/ui/measurement'
 import {
   AI_PROVIDERS,
   AI_MEDIA_PROVIDERS,
@@ -87,6 +125,7 @@ const UI_LANGUAGES: readonly UiLanguage[] = [
   'zh-TW',
   'vi',
   'tr',
+  'hu',
 ]
 
 function isUiLanguage(value: unknown): value is UiLanguage {
@@ -213,6 +252,9 @@ const homeApi: HomeApi = {
   },
   async kbRead(path, offset) {
     return ipcRenderer.invoke('kb:read', { path, offset })
+  },
+  async kbGrantMention(path) {
+    return ipcRenderer.invoke('kb:grant-mention', path)
   },
   async kbCreateDocument(request) {
     return ipcRenderer.invoke('kb:create-document', request)
@@ -470,6 +512,17 @@ const homeApi: HomeApi = {
       throw new Error('Invalid document theme.')
     await ipcRenderer.invoke(HOME_CHANNELS.setDocumentTheme, theme)
   },
+  async getMeasurementUnit() {
+    const result: unknown = await ipcRenderer.invoke(MEASUREMENT_UNIT_CHANNELS.get)
+    if (!isMeasurementUnitState(result)) throw new Error('Invalid measurement unit state.')
+    return result
+  },
+  async setMeasurementUnit(unit) {
+    if (unit !== null && !isMeasurementUnit(unit)) throw new Error('Invalid measurement unit.')
+    const result: unknown = await ipcRenderer.invoke(MEASUREMENT_UNIT_CHANNELS.set, unit)
+    if (!isMeasurementUnitState(result)) throw new Error('Invalid measurement unit state.')
+    return result
+  },
   async getAutoSaveDefault() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getAutoSaveDefault)
     const r = result as { on?: unknown; updatedAt?: unknown } | null
@@ -477,6 +530,15 @@ const homeApi: HomeApi = {
       on: r?.on === true,
       updatedAt: typeof r?.updatedAt === 'number' ? r.updatedAt : 0,
     }
+  },
+  async getCsvImportLimit() {
+    const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getCsvImportLimit)
+    return typeof result === 'number' ? result : 0
+  },
+  async setCsvImportLimit(mb) {
+    if (typeof mb !== 'number' || !Number.isInteger(mb))
+      throw new Error('Invalid CSV import limit.')
+    await ipcRenderer.invoke(HOME_CHANNELS.setCsvImportLimit, mb)
   },
   async getTabSleepEnabled() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getTabSleepEnabled)
@@ -493,6 +555,19 @@ const homeApi: HomeApi = {
   async setRestoreLastSession(on) {
     if (typeof on !== 'boolean') throw new Error('Invalid restore session setting.')
     await ipcRenderer.invoke(HOME_CHANNELS.setRestoreLastSession, on)
+  },
+  async getExcludedFolders() {
+    const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getExcludedFolders)
+    return Array.isArray(result) ? (result as string[]) : []
+  },
+  async setExcludedFolders(paths) {
+    if (!Array.isArray(paths)) throw new Error('Invalid excluded folders list.')
+    const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.setExcludedFolders, paths)
+    return Array.isArray(result) ? (result as string[]) : []
+  },
+  async pickExcludedFolder() {
+    const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.pickExcludedFolder)
+    return typeof result === 'string' ? result : null
   },
   async setAutoSaveDefault(on) {
     if (typeof on !== 'boolean') throw new Error('Invalid AutoSave default.')
@@ -578,6 +653,8 @@ const homeApi: HomeApi = {
   async setLegacyImportPrompt(prompt) {
     return (await ipcRenderer.invoke(HOME_CHANNELS.setLegacyImportPrompt, prompt)) !== false
   },
+  getPdfDefaultZoom: () => ipcRenderer.invoke(HOME_CHANNELS.getPdfDefaultZoom),
+  setPdfDefaultZoom: (zoom) => ipcRenderer.invoke(HOME_CHANNELS.setPdfDefaultZoom, zoom),
   async getAuthorName() {
     return normalizeAuthorNameSetting(await ipcRenderer.invoke(HOME_CHANNELS.getAuthorName))
   },
@@ -825,7 +902,28 @@ const assistantTasksApi: AssistantTasksApi = {
     ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.openArtifact, sessionId, artifactId),
 }
 contextBridge.exposeInMainWorld('aiOfficeTasks', assistantTasksApi)
+const coordinatorApi: CoordinatorApi = {
+  activity: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'activity'),
+  state: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'state'),
+  enable: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'enable'),
+  gateway: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'gateway'),
+  catalog: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'catalog'),
+  bind: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'bind', input),
+  tasks: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'tasks'),
+  pilot: (bindingId, jobId) =>
+    ipcRenderer.invoke(COORDINATOR_CHANNEL, 'pilot', { bindingId, jobId }),
+  history: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'history', input),
+  control: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'control', input),
+  memory: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'memory', input),
+  memories: (bindingId) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'memories', { bindingId }),
+  metrics: (bindingId) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'metrics', { bindingId }),
+}
+contextBridge.exposeInMainWorld('aiOfficeCoordinator', coordinatorApi)
 
+const retainWorkspaceSession = sharedSubscriptions(
+  id => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.subscribe, id),
+  id => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.unsubscribe, id),
+)
 const workspaceAgentApi: WorkspaceAgentApi = {
   prepareContext: () => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.prepareContext),
   openHome: (id) => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.openHome, id),
@@ -1008,26 +1106,16 @@ const workspaceAgentApi: WorkspaceAgentApi = {
     await ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.openWordReview, sessionId, runId, path)
   },
   subscribe(sessionId, handler) {
-    let disposed = false
     const listener = (_event: IpcRendererEvent, value: unknown) => {
       if (!value || typeof value !== 'object') return
       const event = value as WorkspaceAgentEvent
       if (event.sessionId === sessionId) handler(event)
     }
     ipcRenderer.on(WORKSPACE_AGENT_CHANNELS.event, listener)
-    void ipcRenderer
-      .invoke(WORKSPACE_AGENT_CHANNELS.subscribe, sessionId)
-      .then(() => {
-        if (disposed)
-          void ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.unsubscribe, sessionId).catch(() => {})
-      })
-      .catch(() => {
-        ipcRenderer.removeListener(WORKSPACE_AGENT_CHANNELS.event, listener)
-      })
+    const release = retainWorkspaceSession(sessionId)
     return () => {
-      disposed = true
       ipcRenderer.removeListener(WORKSPACE_AGENT_CHANNELS.event, listener)
-      void ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.unsubscribe, sessionId).catch(() => {})
+      release()
     }
   },
   subscribeFiles(workspaceId, handler) {
@@ -1354,3 +1442,4 @@ contextBridge.exposeInMainWorld('managedHomeChat', {
   pending: () => ipcRenderer.invoke('home:pending-conversation'),
 })
 import { ASSISTANT_TASK_CHANNELS, type AssistantTasksApi } from '../shared/assistant-task-api'
+import { COORDINATOR_CHANNEL, type CoordinatorApi } from '../shared/coordinator-api'

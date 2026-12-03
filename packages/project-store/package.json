@@ -7,7 +7,8 @@
   "description": "Local project-based document storage and chat history persistence (no Electron dependency)",
   "exports": {
     ".": "./src/index.ts",
-    "./browser": "./src/chat-context.ts"
+    "./browser": "./src/chat-context.ts",
+    "./bot-board": "./src/bot-board.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

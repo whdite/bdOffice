@@ -19,6 +19,7 @@ export const tr = {
   aiQcCapped: '{count} sayfa daha denetlenmedi (çalıştırma başına sınır)',
   aiGskLoginBtn: 'Genspark’a giriş yap',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Genspark’a giriş yapıldı',
   aiOpenAssistant: 'AI asistanı aç',
   aiFactCheckBtn: 'AI Doğruluk Denetimi',
   aiFactCheckPrompt:

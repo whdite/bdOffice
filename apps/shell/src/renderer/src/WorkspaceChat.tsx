@@ -3,6 +3,7 @@ import type { SessionContextSelection } from '@genoffice/project-store'
 import { ConversationContextPanel } from './ConversationContextPanel'
 import { RunReviewCard } from './RunReviewCard'
 import { AssistantTaskShelf } from './AssistantTaskShelf'
+import { CoordinatorInbox } from './OfficeCoordinator'
 import { ConversationRecords } from './ConversationRecords'
 import { WorkspaceToolSteps } from './WorkspaceToolSteps'
 import {
@@ -86,6 +87,7 @@ declare global {
 }
 
 interface WorkspaceChatProps {
+  botChat?: { botId: string; session: AgentSessionSummary; workspace: WorkspaceDescriptor }
   onClose: () => void
   presentation?: 'docked' | 'window' | 'home'
   requestedSession?: { id: string; nonce: number }
@@ -497,6 +499,7 @@ function dogVisualForTimeline(timeline: WorkspaceChatTimelineState): DogVisual {
 }
 
 export function WorkspaceChat({
+  botChat,
   onClose,
   presentation = 'home',
   requestedSession,
@@ -512,7 +515,7 @@ export function WorkspaceChat({
       workspaceErrorText(cause instanceof Error ? cause.message : String(cause), lang) || fallback,
     [copy.agentFailed, lang],
   )
-  const [workspace, setWorkspace] = useState<WorkspaceDescriptor | null>(null)
+  const [workspace, setWorkspace] = useState<WorkspaceDescriptor | null>(botChat?.workspace ?? null)
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([])
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([])
   const [sessionManagerOpen, setSessionManagerOpen] = useState(false)
@@ -526,6 +529,8 @@ export function WorkspaceChat({
   const contextLayerRef = useRef<HTMLDivElement>(null)
   const memoryOpenerRef = useRef<HTMLButtonElement | null>(null)
   const zh = isChineseWorkspaceLanguage(lang)
+  const agentLabel = botChat ? (zh ? '大狗 Bot' : 'BigDog Bot') : copy.agent
+  const contextLabel = botChat ? (zh ? '本轮文件' : 'Context files') : (zh ? '文件与记忆' : 'Files & memory')
   const modelBridge = useMemo<AiModelPickerBridge>(
     () => ({
       getSettings: () => window.aiOffice.aiGetSettings(),
@@ -537,7 +542,7 @@ export function WorkspaceChat({
     [onOpenModelSettings],
   )
   const [activationEpoch, setActivationEpoch] = useState(0)
-  const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(botChat?.session.id ?? null)
   const activeSessionRef = useRef(activeSessionId)
   activeSessionRef.current = activeSessionId
   const [attachingFiles, setAttachingFiles] = useState(false)
@@ -651,7 +656,7 @@ export function WorkspaceChat({
     window: true,
     home: false,
   })
-  const sidebarOpen = sidebarVisibility[presentation]
+  const sidebarOpen = !botChat && sidebarVisibility[presentation]
   const bootstrapped = useRef(false)
   const stopResize = useRef<() => void>(() => {})
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -953,33 +958,33 @@ export function WorkspaceChat({
             setFiles([])
         })
       const [nextSessions, nextContext] = await Promise.all([
-        api.listSessions(),
+        botChat ? Promise.resolve([botChat.session]) : api.listSessions(),
         api.getContext().catch(() => null),
       ])
       if (loadVersion !== workspaceLoadVersion.current) return
       setSessions(nextSessions)
       setAgentContext(nextContext)
       setActiveSessionId((current) =>
-        drafts.restoreSelection(
+        botChat?.session.id ?? drafts.restoreSelection(
           current,
           nextSessions.map((session) => session.id),
         ),
       )
     },
-    [drafts],
+    [drafts, botChat],
   )
 
   const refresh = useCallback(async () => {
     setLoading(true)
     setError(null)
     try {
-      await loadWorkspace(await workspaceAgentApi().getWorkspace())
+      await loadWorkspace(botChat?.workspace ?? await workspaceAgentApi().getWorkspace())
     } catch (cause) {
       setError(displayError(cause))
     } finally {
       setLoading(false)
     }
-  }, [displayError, loadWorkspace])
+  }, [displayError, loadWorkspace, botChat])
 
   useEffect(() => {
     if (!requestedSession?.id) return
@@ -1242,6 +1247,7 @@ export function WorkspaceChat({
       }
       if ((event.type === 'agent.status' && event.status !== 'running') || event.type === 'error') {
         void refreshAgentContext()
+        if (botChat && event.type !== 'error') return
         const version = workspaceLoadVersion.current
         void workspaceAgentApi()
           .listSessions()
@@ -1257,6 +1263,7 @@ export function WorkspaceChat({
     },
     [
       applyDogEvent,
+      botChat,
       copy.agentFailed,
       displayError,
       scheduleFilesRefresh,
@@ -1289,6 +1296,7 @@ export function WorkspaceChat({
     let timer: ReturnType<typeof setTimeout> | undefined
     let sequence = 0
     const refreshCatalog = () => {
+      if (botChat) return
       clearTimeout(timer)
       timer = setTimeout(() => {
         const current = ++sequence
@@ -1311,7 +1319,7 @@ export function WorkspaceChat({
       off?.()
       window.removeEventListener('focus', refreshCatalog)
     }
-  }, [workspace?.id])
+  }, [workspace?.id, botChat])
 
   useEffect(() => {
     let alive = true
@@ -1559,7 +1567,7 @@ export function WorkspaceChat({
       const instructions = bodies.length ? withAttachedSkills('', bodies) : undefined
       if (epoch !== sendEpoch.current) return
       const api = workspaceAgentApi()
-      const context = api.prepareContext ? await api.prepareContext() : await refreshAgentContext()
+      const context = botChat ? null : api.prepareContext ? await api.prepareContext() : await refreshAgentContext()
       setAgentContext(context)
       if (epoch !== sendEpoch.current) return
       if (context?.documentContextError) throw new Error(context.documentContextError)
@@ -1573,7 +1581,8 @@ export function WorkspaceChat({
         ...(references.length ? { references } : {}),
         ...(instructions ? { instructions } : {}),
       }
-      if (steer) await workspaceAgentApi().steer(sessionId, message)
+      if (botChat && !steer) await window.bigDogBot!.send(botChat.botId, sessionId, message)
+      else if (steer) await workspaceAgentApi().steer(sessionId, message)
       else await workspaceAgentApi().send(sessionId, message)
       drafts.clearSent(draftOwner, sentDraft)
       drafts.clearSent(sessionId, sentDraft)
@@ -1802,7 +1811,7 @@ export function WorkspaceChat({
     <aside
       ref={panelRef}
       className={`workspace-chat-panel ai-bigdog-chat presentation-${presentation}${dragOver ? ' is-file-dragover' : ''}`}
-      aria-label={copy.panelTitle}
+      aria-label={botChat ? agentLabel : copy.panelTitle}
       style={panelStyle}
       onDragEnter={(event) => {
         if (event.dataTransfer.types.includes('Files')) {
@@ -1878,7 +1887,7 @@ export function WorkspaceChat({
           onPointerDown={(event) => resizePanel('chat-width', event)}
         />
       )}
-      <header className="workspace-chat-header" inert={sessionManagerOpen}>
+      {!botChat && <header className="workspace-chat-header" inert={sessionManagerOpen}>
         <div className="workspace-chat-title-wrap">
           <div className="workspace-chat-title-line">
             <DogMascot
@@ -1983,7 +1992,7 @@ export function WorkspaceChat({
             </button>
           )}
         </div>
-      </header>
+      </header>}
 
       {sessionManagerOpen && !advancedSessions && window.managedSessions && (
         <MemoryPanel
@@ -2293,7 +2302,7 @@ export function WorkspaceChat({
           />
 
           <section className="workspace-chat-main" ref={mainRef}>
-            <div className="workspace-chat-main-head">
+            {!botChat && <div className="workspace-chat-main-head">
               <button
                 type="button"
                 className="workspace-chat-icon-btn workspace-chat-navigation-toggle"
@@ -2331,6 +2340,7 @@ export function WorkspaceChat({
               <div className="workspace-chat-active-title" title={activeTitle}>
                 {activeTitle}
               </div>
+              <CoordinatorInbox lang={lang} />
               <ConversationRecords
                 lang={lang}
                 sessionId={activeSessionId}
@@ -2358,7 +2368,7 @@ export function WorkspaceChat({
               >
                 +
               </button>
-            </div>
+            </div>}
             <div
               className="workspace-chat-scroll"
               ref={scrollRef}
@@ -2389,7 +2399,7 @@ export function WorkspaceChat({
                             aria-hidden="true"
                           />
                         )}
-                        {item.role === 'user' ? copy.you : copy.agent}
+                        {item.role === 'user' ? copy.you : agentLabel}
                       </div>
                       <div className="workspace-chat-message-text">
                         {item.role === 'assistant' ? (
@@ -2418,7 +2428,7 @@ export function WorkspaceChat({
                       <div className="workspace-chat-dog-meme-copy">
                         <span className="workspace-chat-dog-meme-role">
                           <img src={chatIcon} alt="" aria-hidden="true" />
-                          {copy.agent}
+                          {agentLabel}
                         </span>
                         <span className="workspace-chat-dog-meme-label">
                           {dogEventLabel(item.event, lang)}
@@ -2749,12 +2759,12 @@ export function WorkspaceChat({
                     ref={contextTriggerRef}
                     type="button"
                     className="workspace-chat-context-trigger"
-                    aria-label={zh ? '文件与记忆' : 'Files & memory'}
+                    aria-label={contextLabel}
                     aria-expanded={contextOpen}
                     aria-controls={contextOpen ? contextPanelId : undefined}
                     onClick={() => void showContext()}
                   >
-                    {zh ? '文件与记忆' : 'Files & memory'}
+                    {contextLabel}
                     {referenceFiles.length > 0 && (
                       <span data-file-count="">
                         {referenceFiles.length}{' '}
@@ -2773,7 +2783,7 @@ export function WorkspaceChat({
                       <path d="m4 10 4-4 4 4" />
                     </svg>
                   </button>
-                  {!contextLoadingError && (!activeSessionId || selectedContext) && (
+                  {!botChat && !contextLoadingError && (!activeSessionId || selectedContext) && (
                     <span
                       className="workspace-chat-context-status"
                       data-enabled={selectedContext?.workspaceMemory ?? true}

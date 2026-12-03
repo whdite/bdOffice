@@ -159,6 +159,7 @@ export function declaredEditorToolCapability(
     (editor === 'docs' && call.name === 'apply_ops' && call.input.dryRun === true)
   )
     return 'preview'
+  if (call.name === 'find_sensitive_info') return call.input.mark === true ? 'edit' : 'read'
   if (call.name === 'set_watermark' && typeof call.input.image === 'string') return 'external'
   if (call.name === 'generate_mindmap' || call.name === 'insert_picture') return 'edit'
   if (

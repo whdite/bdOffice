@@ -19,6 +19,7 @@ export const nl = {
   aiQcCapped: 'Nog {count} pagina(’s) niet gecontroleerd (limiet per run)',
   aiGskLoginBtn: 'Aanmelden bij Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Aangemeld bij Genspark',
   aiOpenAssistant: 'AI-assistent openen',
   aiFactCheckBtn: 'AI-factcheck',
   aiFactCheckPrompt:

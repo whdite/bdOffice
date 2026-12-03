@@ -396,6 +396,9 @@ export function createRemoteServer(config: Config) {
           case 'push':
             value = courier.pushEndpoint(actor, input, config.pushOrigin)
             break
+          case 'bot-hint':
+            value = courier.botHint(actor, input)
+            break
           default:
             throw new ApiError('METHOD_NOT_FOUND', 404)
         }

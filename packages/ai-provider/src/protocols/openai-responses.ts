@@ -10,7 +10,7 @@ import {
   jsonBodyInsteadOfSse,
   parseToolInput,
   sseErrorText,
-  sseLines,
+  sseDataEvents,
   throwIfCreditsNotice,
   throwIfToolCountOverBudget,
   throwIfToolJsonOverBudget,
@@ -276,11 +276,9 @@ export async function streamOpenAiResponses(
       terminal = JSON.parse(json) as ResponseBody
       usage.observe(terminal)
     } else {
-      for await (const line of sseLines(response.body, activity)) {
-        if (!line.startsWith('data:')) continue
-        const data = line.slice(5).trim()
-        if (!data || data === '[DONE]') continue
-        let event: {
+      for await (const { json } of sseDataEvents(response.body, activity)) {
+        if (!json || typeof json !== 'object') continue
+        const event = json as {
           type?: string
           output_index?: number
           delta?: string
@@ -289,11 +287,6 @@ export async function streamOpenAiResponses(
           response?: ResponseBody
           error?: unknown
           message?: string
-        }
-        try {
-          event = JSON.parse(data)
-        } catch {
-          continue
         }
         if (!event || typeof event !== 'object') continue
         if (event.type === 'error' || event.type === 'response.failed')

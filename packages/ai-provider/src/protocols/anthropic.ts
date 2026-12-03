@@ -9,7 +9,7 @@ import {
   jsonBodyInsteadOfSse,
   parseToolInput,
   sseErrorText,
-  sseLines,
+  sseDataEvents,
   throwIfCreditsNotice,
   throwIfToolCountOverBudget,
   throwIfToolJsonOverBudget,
@@ -19,8 +19,46 @@ import { providerToolNames, type ProviderToolNameMap } from '../tool-names'
 
 export const ANTHROPIC_BASE_URL = 'https://api.anthropic.com'
 
-function anthropicMessages(messages: AgentMessage[], toolNames: ProviderToolNameMap): unknown[] {
-  return messages.map((m) => {
+const EPHEMERAL_CACHE = { type: 'ephemeral' }
+
+/**
+ * Prompt caching on the Messages API is opt-in per content block; without the
+ * markers every turn of a long tool loop re-bills the whole conversation at
+ * the uncached input price (measured on a multi-day editing session: a ~0
+ * cache-hit rate). The official Messages endpoint supports these markers.
+ * A user-hosted endpoint may reject unknown fields.
+ */
+function supportsPromptCache(baseUrl: string): boolean {
+  // a stored official URL arrives normalized with a trailing slash
+  const base = baseUrl.replace(/\/+$/, '')
+  return base === ANTHROPIC_BASE_URL
+}
+
+/** The provider-wire message shape produced by anthropicMessages */
+interface WireMessage {
+  role: string
+  content: string | Array<Record<string, unknown>>
+}
+
+/**
+ * Cache breakpoint on the final content block (plain-string user text is
+ * upgraded to a text block). cache_control annotations are not part of prefix
+ * identity, so the marker moving forward each turn still hits the entry the
+ * previous turn wrote.
+ */
+function markCacheBreakpoint(msg: WireMessage): void {
+  if (typeof msg.content === 'string') {
+    // an empty text block would be rejected; an empty message cannot anchor a cache entry anyway
+    if (!msg.content) return
+    msg.content = [{ type: 'text', text: msg.content, cache_control: EPHEMERAL_CACHE }]
+    return
+  }
+  const last = msg.content.at(-1)
+  if (last) last['cache_control'] = EPHEMERAL_CACHE
+}
+
+function anthropicMessages(messages: AgentMessage[], toolNames: ProviderToolNameMap, cache: boolean): unknown[] {
+  const wire = messages.map((m) => {
     if (m.role === 'user') {
       // Keep plain-text content as a string; only upgrade to a content block array when images are present
       if (!m.images?.length) return { role: 'user', content: m.text }
@@ -70,6 +108,8 @@ function anthropicMessages(messages: AgentMessage[], toolNames: ProviderToolName
       })),
     }
   })
+  if (cache) for (const message of wire.slice(-2)) markCacheBreakpoint(message as WireMessage)
+  return wire
 }
 
 /** Emits a complete (non-streamed) Anthropic message delivered as a plain JSON body. */
@@ -148,6 +188,7 @@ async function anthropicTurn(
     wd.touch()
     cb.onActivity?.()
   }
+  const cache = supportsPromptCache(baseUrl)
   const toolNames = providerToolNames(messages, tools)
   let response: Response
   try {
@@ -167,8 +208,10 @@ async function anthropicTurn(
       body: JSON.stringify({
         model: config.model,
         max_tokens: maxTokens,
-        system: composeSystemPrompt(system),
-        messages: anthropicMessages(messages, toolNames),
+        system: cache
+          ? [{ type: 'text', text: composeSystemPrompt(system), cache_control: EPHEMERAL_CACHE }]
+          : composeSystemPrompt(system),
+        messages: anthropicMessages(messages, toolNames, cache),
         ...(tools.length > 0
           ? {
               tools: tools.map((t) => ({
@@ -207,24 +250,15 @@ async function anthropicTurn(
   let stopReason: string | undefined
   let emitted = false
   const usage = createUsageReporter('anthropic', cb.onUsage)
-  for await (const line of sseLines(response.body, onBytes)) {
-    if (!line.startsWith('data:')) continue
-    const payload = line.slice(5).trim()
-    if (!payload) continue
-    // A truncated frame or a non-JSON keep-alive from a proxy should skip
-    // that event, not kill the entire AI turn with a parser error.
-    let event
-    try {
-      event = JSON.parse(payload) as {
+  for await (const { json } of sseDataEvents(response.body, onBytes)) {
+    if (!json || typeof json !== 'object') continue
+    const event = json as {
         type?: string
         index?: number
         content_block?: { type?: string; id?: string; name?: string }
         delta?: { type?: string; text?: string; partial_json?: string; stop_reason?: string }
         error?: { message?: string } | string
       }
-    } catch {
-      continue
-    }
     usage.observe(event)
     if (event.type === 'content_block_start' && event.content_block?.type === 'tool_use') {
       const toolIndex = event.index ?? 0

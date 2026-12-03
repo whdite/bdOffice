@@ -1,5 +1,11 @@
 import type { AgentSessionBudget, AgentSessionSnapshot } from './session'
-import type { AgentMessage, AgentToolCall, AgentTokenUsage, ToolExecution } from './types'
+import type {
+  AgentMessage,
+  AgentToolCall,
+  AgentTokenUsage,
+  AgentTransport,
+  ToolExecution,
+} from './types'
 
 /** Host-owned execution. Checkpoints contain complete message/tool pairs, never an executable queue. */
 export interface TaskStartInput {
@@ -37,6 +43,7 @@ export interface AgentTaskExecution {
   reserveModel(checkpoint: AgentSessionSnapshot, signal: AbortSignal): Promise<string>
   reserveAuxiliaryModel?(signal?: AbortSignal): Promise<string>
   usage(modelCallId: string, usage: AgentTokenUsage): Promise<void>
+  modelElapsed?(modelCallId: string, ms: number): Promise<void>
   beforeApproval?(
     call: AgentToolCall,
     required?: boolean,
@@ -56,6 +63,74 @@ export interface AgentTaskExecution {
   /** Host checks the actual deliverables against this brief, without another user decision. */
   checkDelivery?(): Promise<string[]>
   finish(result: TaskExecutionEnd, checkpoint: AgentSessionSnapshot): Promise<void>
+}
+
+/** A provider-managed stream suspends while the host runs tools or waits for approval. */
+export function timedTaskTransport(
+  transport: AgentTransport,
+  report: (elapsedMs: number) => void,
+  now = () => performance.now(),
+): Pick<AgentTransport, 'stream'> {
+  return {
+    stream(input, callbacks) {
+      let since: number | undefined = now(),
+        waiting = 0,
+        pendingTools = 0,
+        closed = false
+      const stopClock = () => {
+        if (since !== undefined) {
+          waiting += now() - since
+          since = undefined
+        }
+      }
+      const finish = () => {
+        if (closed) return
+        closed = true
+        stopClock()
+        try {
+          report(Math.max(0, Math.round(waiting)))
+        } catch {
+          /* Timing must not interrupt delivery. */
+        }
+      }
+      const runTool = callbacks.onToolRequest
+      try {
+        const stream = transport.stream(input, {
+          ...callbacks,
+          ...(runTool
+            ? {
+                onToolRequest: async (call: AgentToolCall) => {
+                  stopClock()
+                  pendingTools++
+                  try {
+                    return await runTool(call)
+                  } finally {
+                    if (--pendingTools === 0 && !closed) since = now()
+                  }
+                },
+              }
+            : {}),
+          onDone: () => {
+            finish()
+            callbacks.onDone()
+          },
+          onError: (error) => {
+            finish()
+            callbacks.onError(error)
+          },
+        })
+        return {
+          cancel() {
+            finish()
+            stream.cancel()
+          },
+        }
+      } catch (error) {
+        finish()
+        throw error
+      }
+    },
+  }
 }
 
 /** Build a provider-valid prefix when a crash occurs in a multi-call model turn. */

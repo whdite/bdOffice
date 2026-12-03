@@ -10,6 +10,7 @@ export const de = {
   aiStarterFillTemplate: 'Platzhalter im Dokument finden und ausfüllen',
   aiGskLoginBtn: 'Bei Genspark anmelden',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'Bei Genspark angemeldet',
   aiOpenAssistant: 'KI-Assistenten öffnen',
   aiSummarizeBtn: 'KI-Zusammenfassung',
   aiSummarizePrompt: 'Fasse den Hauptinhalt und die Kernpunkte dieses Dokuments zusammen',
@@ -158,6 +159,8 @@ export const de = {
     '{blocks} Blöcke sind angekommen, bevor das Schreiben abbrach. Diesen Teil behalten oder verwerfen?',
   aiPartialAdopt: 'Behalten',
   aiPartialDiscard: 'Verwerfen',
+  aiSumProtectedBlocked:
+    'Nicht angewendet: Das Dokument ist außerhalb der bearbeitbaren Bereiche geschützt',
   aiSumInsertedBlocks: '{count} Block/Blöcke eingefügt',
   aiSumCreateDocument: 'Neues Dokument erstellen',
   aiSumCreatedDocument: '{name} erstellt',

@@ -44,6 +44,17 @@ export class Courier {
         lease_until INTEGER NOT NULL,state TEXT NOT NULL DEFAULT 'active',ticket TEXT,target TEXT,digest TEXT,target_session TEXT);
       CREATE TABLE IF NOT EXISTS push_devices(device TEXT PRIMARY KEY,endpoint TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS push_jobs(device TEXT PRIMARY KEY,due INTEGER NOT NULL,attempts INTEGER NOT NULL DEFAULT 0);`)
+    const pushColumns = this.db
+      .prepare('PRAGMA table_info(push_jobs)')
+      .all()
+      .map((r) => r.name)
+    if (!pushColumns.includes('generation'))
+      this.db.exec('ALTER TABLE push_jobs ADD COLUMN generation INTEGER NOT NULL DEFAULT 0')
+    if (!pushColumns.includes('bot'))
+      this.db.exec('ALTER TABLE push_jobs ADD COLUMN bot INTEGER NOT NULL DEFAULT 0')
+    this.db.exec(
+      'CREATE TABLE IF NOT EXISTS bot_push_hints(host TEXT NOT NULL,device TEXT NOT NULL,hint TEXT NOT NULL,PRIMARY KEY(host,device))',
+    )
     this.db
       .exec(`CREATE TABLE IF NOT EXISTS handoffs(ticket TEXT PRIMARY KEY,source TEXT NOT NULL,target TEXT NOT NULL,
       root TEXT NOT NULL,digest TEXT NOT NULL,scope TEXT NOT NULL,targets TEXT,state TEXT NOT NULL DEFAULT 'prepared');`)
@@ -376,17 +387,44 @@ export class Courier {
       .run(actor.deviceId, url.href)
     return { registered: true }
   }
-  private wake(device: string) {
+  botHint(actor: Actor, input: unknown) {
+    const { deviceId, hint } = z
+      .strictObject({ deviceId: identifier, hint: z.string().regex(/^[a-f0-9]{64}$/) })
+      .parse(input)
+    if (
+      actor.role !== 'host' ||
+      this.devices.get(deviceId).descriptor.role !== 'client' ||
+      !this.devices.canLink(actor.deviceId, deviceId)
+    )
+      throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+    return this.transaction(() => {
+      if (!this.db.prepare('SELECT 1 FROM push_devices WHERE device=?').get(deviceId))
+        return { accepted: false }
+      const prior = this.db
+        .prepare('SELECT hint FROM bot_push_hints WHERE host=? AND device=?')
+        .get(actor.deviceId, deviceId)
+      if (prior?.hint !== hint) {
+        this.db
+          .prepare(
+            'INSERT INTO bot_push_hints VALUES(?,?,?) ON CONFLICT(host,device) DO UPDATE SET hint=excluded.hint',
+          )
+          .run(actor.deviceId, deviceId, hint)
+        this.wake(deviceId, true)
+      }
+      return { accepted: true }
+    })
+  }
+  private wake(device: string, bot = false) {
     this.db
       .prepare(
-        'INSERT INTO push_jobs(device,due) VALUES(?,?) ON CONFLICT(device) DO UPDATE SET due=excluded.due',
+        'INSERT INTO push_jobs(device,due,bot) VALUES(?,?,?) ON CONFLICT(device) DO UPDATE SET due=min(push_jobs.due,excluded.due),bot=max(push_jobs.bot,excluded.bot),generation=push_jobs.generation+1',
       )
-      .run(device, this.now())
+      .run(device, this.now(), Number(bot))
   }
   async deliverPush() {
     for (const row of this.db
       .prepare(
-        'SELECT p.device,p.endpoint,j.attempts FROM push_jobs j JOIN push_devices p ON p.device=j.device WHERE due<=? LIMIT 10',
+        'SELECT p.device,p.endpoint,j.attempts,j.generation,j.bot FROM push_jobs j JOIN push_devices p ON p.device=j.device WHERE due<=? LIMIT 10',
       )
       .all(this.now())) {
       try {
@@ -394,18 +432,23 @@ export class Courier {
         const response = await fetch(String(row.endpoint), {
           method: 'POST',
           headers: { 'content-type': 'application/octet-stream', 'X-UnifiedPush': '1' },
-          body: JSON.stringify({ type: 'sync_required' }),
+          body: JSON.stringify(
+            row.bot ? { type: 'sync_required', section: 'bot' } : { type: 'sync_required' },
+          ),
           redirect: 'error',
           signal: AbortSignal.timeout(5000),
         })
         if (!response.ok) throw new Error('Push failed')
-        this.db.prepare('DELETE FROM push_jobs WHERE device=?').run(String(row.device))
+        this.db
+          .prepare('DELETE FROM push_jobs WHERE device=? AND generation=?')
+          .run(String(row.device), row.generation!)
       } catch {
         this.db
-          .prepare('UPDATE push_jobs SET attempts=attempts+1,due=? WHERE device=?')
+          .prepare('UPDATE push_jobs SET attempts=attempts+1,due=? WHERE device=? AND generation=?')
           .run(
             this.now() + Math.min(3600_000, 5000 * 2 ** Math.min(Number(row.attempts), 10)),
             String(row.device),
+            row.generation!,
           )
       }
     }

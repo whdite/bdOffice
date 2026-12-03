@@ -16,6 +16,7 @@ export default defineConfig({
         include: ['werift', '@trycua/cua-driver', 'ws'],
         exclude: [
           '@bigdogoffice/computer-use',
+          '@bigdogoffice/office-coordinator',
           '@bigdogoffice/remote-core',
           '@bigdogoffice/remote-server',
           '@dsh-remote/protocol',

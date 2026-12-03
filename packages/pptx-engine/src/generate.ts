@@ -731,6 +731,9 @@ function buildRPrAttrs(run: TextRun): string {
   // flips the run to whatever the placeholder/master says (fld bodies always
   // rebuild, so slide-number placeholders were losing these).
   let s = ''
+  // The language tag picks the run's line-breaking rules: a rebuild must keep it
+  if (run.lang != null) s += ` lang="${escapeXmlAttr(run.lang)}"`
+  if (run.altLang != null) s += ` altLang="${escapeXmlAttr(run.altLang)}"`
   if (run.fontSize != null && !run.fontSizeImplicit) s += ` sz="${szAttr(run.fontSize)}"`
   if (run.bold != null && !run.boldImplicit) s += ` b="${run.bold ? '1' : '0'}"`
   if (run.italic != null && !run.italicImplicit) s += ` i="${run.italic ? '1' : '0'}"`
@@ -981,7 +984,7 @@ function fieldGuid(): string {
 }
 
 /** Normalize to 6-digit uppercase hex (dropping # and alpha). */
-function hex6(color: string): string {
+export function hex6(color: string): string {
   let c = color.replace(/^#/, '').toUpperCase()
   if (c.length === 3 || c.length === 4) c = [...c.slice(0, 3)].map((ch) => ch + ch).join('')
   if (c.length >= 6) c = c.slice(0, 6)

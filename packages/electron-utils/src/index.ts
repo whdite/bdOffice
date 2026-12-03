@@ -22,6 +22,7 @@ export {
   checkUpdatesMenuItem,
   editMenuTemplate,
   helpMenuTemplate,
+  hasSettingsInvoker,
   setSettingsInvoker,
   setUpdateCheckInvoker,
   settingsMenuItem,
@@ -63,10 +64,24 @@ export {
   resolveDefaultSaveDir,
   type PathProvider,
 } from './default-save-dir'
+export {
+  EXCLUDED_FOLDERS_KEY,
+  isUnderExcludedFolder,
+  normalizeExcludedFolders,
+  readExcludedFolders,
+} from './excluded-folders'
 export { installNavigationGuard } from './navigation-guard'
 export { readUiThemePreference, registerStandaloneThemeIpc } from './standalone-ipc'
 export { registerEditorApprovalIpc, setEditorApprovalMode } from './editor-approval-ipc'
 export type { StandaloneAppIpcMainLike, UiThemePreference } from './standalone-ipc'
+export {
+  decodeChunks,
+  decodeChunksUtf8,
+  decodeCommandOutput,
+  decodeUtf8,
+  windowsOemCodePage,
+  type DecodeCommandOptions,
+} from './console-output'
 export {
   DROP_OPEN_CHANNEL,
   droppableFilePaths,
@@ -74,6 +89,8 @@ export {
   KNOWN_UNSUPPORTED_DOC_RE,
   OPENABLE_DOC_RE,
   partitionDropPayload,
+  USER_FILE_PATHS_SEEN_CHANNEL,
+  seenFilePaths,
 } from './drop-open'
 export { safeExternalUrl, type SafeExternalUrlOptions } from './safe-external-url'
 export {
@@ -104,6 +121,11 @@ export {
   type RemoteTableSource,
 } from './remote-table'
 export { GENERATED_IMAGE_DIR, readGeneratedImage, storeGeneratedImage } from './generated-images'
+export {
+  GENERATED_IMAGE_FILE_RE,
+  GENERATED_IMAGE_URL_PREFIX,
+  generatedImageDisplayUrl,
+} from './generated-image-url'
 export {
   buildPrintableHtml,
   printHtmlToPdf,
@@ -136,6 +158,7 @@ export {
   SLIDE_MEDIA_SCHEME_PRIVILEGE,
   RENDERER_SCHEME_PRIVILEGE,
   rendererUrl,
+  resolveGeneratedImageFile,
   resolveRendererFile,
   type RendererHost,
 } from './renderer-scheme'
@@ -147,6 +170,12 @@ export {
   restrictFileToOwner,
   writeJsonAtomic,
 } from './atomic-write'
+export {
+  createPathGrants,
+  isBesideDocument,
+  sharedPathGrants,
+  type PathGrants,
+} from './path-grants'
 export {
   PRINT_READY_SCRIPT,
   printHtmlDocument,
@@ -167,3 +196,18 @@ export {
 } from './legacy-import-prefs'
 
 export { fetchImageIpcPayload } from './remote-image'
+export {
+  PDF_DEFAULT_ZOOM_KEY,
+  PDF_DEFAULT_ZOOMS,
+  readPdfDefaultZoom,
+  sanitizePdfDefaultZoom,
+  writePdfDefaultZoom,
+  type PdfDefaultZoom,
+} from './pdf-zoom-prefs'
+export {
+  tileRects,
+  tileWindows,
+  TILE_MIN_ROW_HEIGHT,
+  type TileRect,
+  type TileWindow,
+} from './window-tiles'

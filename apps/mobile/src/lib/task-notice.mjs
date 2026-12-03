@@ -1,3 +1,39 @@
+/** Each authenticated Remote connection registers the distributor endpoint for its own device. */
+export function createPushRegistration(currentServer, readEndpoint, report) {
+  const registrations = new WeakMap()
+  return async function syncPush() {
+    const server = currentServer()
+    if (!server) return
+    let state = registrations.get(server)
+    if (!state) {
+      state = { confirmed: '', sending: false }
+      registrations.set(server, state)
+    }
+    if (state.sending) return
+    state.sending = true
+    try {
+      let endpoint = readEndpoint()
+      while (server === currentServer() && endpoint && endpoint !== state.confirmed) {
+        const receipt = await server.api.courier('push', { endpoint })
+        if (receipt?.registered !== true) throw new Error('PUSH_REGISTRATION_UNCONFIRMED')
+        state.confirmed = endpoint
+        if (server !== currentServer()) return
+        endpoint = readEndpoint()
+      }
+      if (server !== currentServer()) return
+      if (endpoint) report('registered')
+      else if (state.confirmed) {
+        state.confirmed = ''
+        report('unregistered')
+      }
+    } catch {
+      if (server === currentServer()) report('failed')
+    } finally {
+      state.sending = false
+    }
+  }
+}
+
 /** Only Host task state updates a confirmed request's notice. Unknown state retains the receipt wording. */
 export function noticeForAcceptedTask(task, fallback = '') {
   if (!task) return fallback

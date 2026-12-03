@@ -1,3 +1,5 @@
+import { PERM_REGIONS_LOAD } from './perm-regions'
+import { SECTION_GUARD_PASS } from './section-edit-guard'
 import type { Editor } from '@tiptap/react'
 import type { PmNode } from './convert'
 import { TABLE_TRAILING_SKIP } from './extensions'
@@ -16,6 +18,8 @@ export function restoreAgentRound(
     return editor
       .chain()
       .setMeta(TABLE_TRAILING_SKIP, true)
+      .setMeta(PERM_REGIONS_LOAD, true)
+      .setMeta(SECTION_GUARD_PASS, true)
       .setContent(base as never)
       .run()
   } finally {

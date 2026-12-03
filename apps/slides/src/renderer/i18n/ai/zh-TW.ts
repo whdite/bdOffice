@@ -20,6 +20,7 @@ export const zhTW = {
   aiGskLoginBtn: '登入 Genspark',
   aiPanelTitle: '大狗AI',
   aiOpenAssistant: '開啟大狗AI',
+  aiGskLoginOk: '已登入 Genspark',
   aiFactCheckBtn: 'AI 事實核查',
   aiFactCheckPrompt: '核查這份簡報的內容:檢查數據、日期、名稱和論斷是否屬實,指出並糾正錯誤',
   aiImageBtn: 'AI 配圖',

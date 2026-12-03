@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
+import { decodeCommandOutput } from '@genoffice/electron-utils'
 import type { DefaultAppStatus } from '../shared/home-api'
 
 // macOS writes the LaunchServices user choice via osascript (no helper binary to
@@ -91,10 +92,15 @@ const UNSUPPORTED: DefaultAppStatus = { state: 'unsupported', others: [], manual
 
 export function execFileRunner(cmd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout: 15_000, windowsHide: true }, (err, stdout) => {
-      if (err) reject(err)
-      else resolve(String(stdout))
-    })
+    execFile(
+      cmd,
+      args,
+      { timeout: 15_000, windowsHide: true, encoding: 'buffer' },
+      (err, stdout) => {
+        if (err) reject(err)
+        else resolve(decodeCommandOutput(stdout))
+      },
+    )
   })
 }
 
@@ -252,7 +258,7 @@ export function createDefaultAppService(deps: DefaultAppDeps): DefaultAppService
         const st = summarize(owners, (id) => OFFICE_TYPES.some((t) => t.progId === id))
         const names = st.others.map((id) => {
           const label = rows.find((row) => row.id === id)?.name
-          return typeof label === 'string' && label.trim() ? label : id
+          return typeof label === 'string' && label.trim() && !label.includes('\uFFFD') ? label : id
         })
         return { ...st, others: [...new Set(names)], manualOnly: true }
       }

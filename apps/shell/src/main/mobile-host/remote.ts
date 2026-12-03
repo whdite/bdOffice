@@ -141,6 +141,43 @@ export async function connectDesktopRemote(
   }
   let stopped = false,
     working = false
+  let waking = false
+  const sentHints = new Map<string, { at: number; sequence: number }>(),
+    retryHints = new Map<string, number>()
+  async function syncBotHints() {
+    if (stopped || waking || options.signal?.aborted || !host.isOnline()) return
+    waking = true
+    try {
+      for (const carrier of gateway.identities?.activeCarriers() ?? []) {
+        if (stopped || options.signal?.aborted) return
+        const id = carrier.peer
+        if (Date.now() < (retryHints.get(id) ?? 0)) continue
+        const hint = gateway.botWakeFor(carrier.device, (session) => ownership.allowed(session)),
+          old = sentHints.get(id)
+        if (
+          !hint ||
+          (old && (old.at > hint.at || (old.at === hint.at && old.sequence >= hint.sequence)))
+        )
+          continue
+        try {
+          const peer = await api.deviceFor(id)
+          if (stopped || options.signal?.aborted) return
+          if (
+            peer.identityKey !== carrier.key ||
+            gateway.identities?.carrierDevice(id, peer.identityKey) !== carrier.device
+          )
+            throw new Error('PEER_IDENTITY_MISMATCH')
+          const receipt = await api.courier('bot-hint', { deviceId: id, hint: hint.id })
+          if (receipt?.accepted) sentHints.set(id, hint)
+          else retryHints.set(id, Date.now() + 60_000)
+        } catch {
+          retryHints.set(id, Date.now() + 60_000)
+        }
+      }
+    } finally {
+      waking = false
+    }
+  }
   const poll = async () => {
     if (stopped || working) return
     working = true
@@ -244,9 +281,11 @@ export async function connectDesktopRemote(
   }
   const timer = setInterval(() => {
     void poll()
+    void syncBotHints().catch(() => {})
   }, 4000)
   timer.unref()
   void poll()
+  void syncBotHints().catch(() => {})
   return {
     host,
     api,

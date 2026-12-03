@@ -46,7 +46,8 @@ export interface AgentSkill {
    */
   /** Version-bound persistence check for hosts without a durable task executor. */
   checkSaved?(instruction: string): Promise<boolean | undefined>
-  verifyResponse?(finalText: string, executed: readonly ExecutedToolCall[]): string | null
+  /** A receipt-backed fallback replaces a claim that still fails after the one correction. */
+  verifyResponse?(finalText: string, executed: readonly ExecutedToolCall[]): string | { correction: string; fallback: string } | null
 }
 
 /**

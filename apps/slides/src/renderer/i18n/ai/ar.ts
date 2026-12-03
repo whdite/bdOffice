@@ -19,6 +19,7 @@ export const ar = {
   aiQcCapped: '{count} صفحة أخرى لم تُفحص (حد لكل تشغيل)',
   aiGskLoginBtn: 'تسجيل الدخول إلى Genspark',
   aiPanelTitle: 'BigDog AI',
+  aiGskLoginOk: 'تم تسجيل الدخول إلى Genspark',
   aiOpenAssistant: 'فتح مساعد الذكاء الاصطناعي',
   aiFactCheckBtn: 'تدقيق حقائق AI',
   aiFactCheckPrompt:

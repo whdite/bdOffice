@@ -44,6 +44,8 @@ import {
 } from './effect-readback'
 
 export interface TaskExecutorBinding {
+  trackReceiptMetrics?: boolean
+  checkDeliverables?(receipts: ReturnType<AssistantTaskStore['saveTargets']>): Promise<string[]>
   /** Resolves targets through the original device/editor authority, never a renderer path override. */
   observe(call?: AgentToolCall): Promise<DocumentObservation[]>
   inspectTarget(target: TaskTargetVersion): Promise<DocumentObservation>
@@ -347,6 +349,22 @@ export class AssistantTaskService {
       await this.inspectUnknown(owner, (target) => this.options.inspectReviewed!(request, target))
     }
   }
+  /** Use the original file observer before presenting an unresolved write in another surface. */
+  async refreshInterruptedTask(taskId: string): Promise<AssistantTaskView> {
+    const task = this.store.get(taskId)
+    if (
+      task.state !== 'interrupted' ||
+      task.reason !== 'outcome_unknown' ||
+      !this.options.inspectReviewed
+    )
+      return task
+    const request = this.store.request(taskId)
+    if (!this.options.isActiveSession(request.sessionId)) return task
+    await this.inspectUnknown({ taskId, revision: task.revision }, (target) =>
+      this.options.inspectReviewed!(request, target),
+    )
+    return this.store.get(taskId)
+  }
   private async inspectUnknown(
     owner: TaskLease | { taskId: string; revision: number },
     inspect: TaskExecutorBinding['inspectTarget'],
@@ -508,6 +526,7 @@ export class AssistantTaskService {
           call: AgentToolCall
           recovery: TaskStepStart['recovery']
           startedAt: number
+          toolClock?: number
         }
       >()
     const confirmations = new Map<
@@ -521,8 +540,8 @@ export class AssistantTaskService {
     const delivery = new DeliveryReview(request.input.text, this.store.plan(id).delivery)
     let deliveryIssues: string[] = []
     let deliverySignal: AbortSignal | undefined
-    const checkDelivery = async () =>
-      (deliveryIssues = await delivery
+    const checkDelivery = async () => {
+      deliveryIssues = await delivery
         .check(
           binding.inspectTarget,
           this.options.renderWordPages &&
@@ -532,7 +551,11 @@ export class AssistantTaskService {
           request.input.text.match(/[\u3400-\u9fff]/u)
             ? '需要重新读取本轮文件以核对交付要求。'
             : 'Read the current deliverables again to verify the brief.',
-        ]))
+        ])
+      if (binding.checkDeliverables)
+        deliveryIssues.push(...(await binding.checkDeliverables(this.store.saveTargets(id))))
+      return deliveryIssues
+    }
     const checkSaved = async (): Promise<boolean | undefined> => {
       if (request.requiredResult !== 'saved_artifact') return undefined
       const receipts = this.store.saveTargets(id)
@@ -609,6 +632,12 @@ export class AssistantTaskService {
         return this.store.reserveModel(lease)
       },
       usage: async (modelCallId, usage) => this.store.usage(lease, modelCallId, usage),
+      ...(binding.trackReceiptMetrics
+        ? {
+            modelElapsed: async (callId: string, ms: number) =>
+              this.store.recordModelElapsed(lease, callId, ms),
+          }
+        : {}),
       beforeApproval: async (call, required, parentCall) => {
         if (call.name === 'generate_image' && this.store.reusableGeneration(id, operation(call)))
           return { covered: true }
@@ -708,6 +737,7 @@ export class AssistantTaskService {
         }
         signal.throwIfAborted()
         const permit = this.store.prepareStep(lease, {
+          ...(binding.trackReceiptMetrics ? { callId: call.id } : {}),
           digest: operation(call),
           label: call.name,
           recovery,
@@ -716,7 +746,13 @@ export class AssistantTaskService {
           targets: targets(values),
         })
         if (!permit.reused)
-          before.set(permit.stepId, { values, call, recovery, startedAt: Date.now() })
+          before.set(permit.stepId, {
+            values,
+            call,
+            recovery,
+            startedAt: Date.now(),
+            ...(binding.trackReceiptMetrics ? { toolClock: performance.now() } : {}),
+          })
         return permit
       },
       finishTool: async (permit: TaskToolPermit, result: ToolExecution, snapshot) => {
@@ -805,6 +841,9 @@ export class AssistantTaskService {
             result,
             effect,
             targets: targets(after),
+            ...(started.toolClock !== undefined
+              ? { toolMs: Math.max(0, Math.round(performance.now() - started.toolClock)) }
+              : {}),
             ...(tracked ? { delivery: delivery.state } : {}),
             ...(after.some((item) => item.version.type === 'docx')
               ? {

@@ -20,6 +20,7 @@ export const en = {
   aiGskLoginBtn: 'Sign in to Genspark',
   aiPanelTitle: 'BigDog AI',
   aiOpenAssistant: 'Open BigDog AI',
+  aiGskLoginOk: 'Signed in to Genspark',
   aiFactCheckBtn: 'AI Fact Check',
   aiFactCheckPrompt:
     'Fact-check this deck: verify the figures, dates, names, and claims, then point out and correct any errors',

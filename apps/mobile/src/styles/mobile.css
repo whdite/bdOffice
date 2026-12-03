@@ -1158,3 +1158,17 @@ button::after {
     transition: none !important;
   }
 }
+.phone-bot-entry {
+  display: flex;
+  gap: 8px;
+  margin-block: 10px 16px;
+}
+.phone-bot-entry button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 1;
+  gap: 8px;
+  font-size: 14px;
+  border-radius: 12px;
+}

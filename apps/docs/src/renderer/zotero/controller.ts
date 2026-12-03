@@ -142,6 +142,87 @@ export class ZoteroDocumentController {
     }
   }
 
+  /** Runs that lost their id (clipboard round trips keep the instruction but not the
+   *  runtime attrs) get one written back onto the mark, so the id handed to Zotero in
+   *  Document_getFields still resolves in the Field_* calls that follow. Adjacent runs
+   *  with the same instruction form one field again. */
+  private assignMissingFieldIds(): void {
+    const { state } = this.editor
+    const type = state.schema.marks.instrField
+    if (!type) return
+    interface LostRun {
+      from: number
+      to: number
+      mark: Mark
+      blockIndex: number
+      blockStart: number
+      blockEnd: number
+    }
+    const lost: LostRun[] = []
+    let maxId = 0
+    state.doc.forEach((block, blockOffset, blockIndex) => {
+      block.descendants((node, relativePos) => {
+        if (!node.isText) return
+        // a CITATION field numbers its runs from the same series
+        const any = Number(node.marks.find((candidate) => candidate.type === type)?.attrs.fieldId)
+        if (Number.isSafeInteger(any) && any > 0) maxId = Math.max(maxId, any)
+        const mark = node.marks.find(
+          (candidate) =>
+            candidate.type === type && ZOTERO_INSTR_RE.test(String(candidate.attrs.instr ?? '')),
+        )
+        if (!mark) return
+        const id = Number(mark.attrs.fieldId)
+        if (!(Number.isSafeInteger(id) && id > 0)) {
+          const from = blockOffset + 1 + relativePos
+          lost.push({
+            from,
+            to: from + node.nodeSize,
+            mark,
+            blockIndex,
+            blockStart: blockOffset + 1,
+            blockEnd: blockOffset + block.nodeSize - 1,
+          })
+        }
+      })
+    })
+    if (lost.length === 0) return
+    this.nextFieldId = Math.max(this.nextFieldId, maxId + 1)
+    // only runs that touch (or end one paragraph and open the next) rejoin: two
+    // copies of a citation with text between them stay two fields
+    const touches = (prev: LostRun, next: LostRun) =>
+      prev.blockIndex === next.blockIndex
+        ? prev.to === next.from
+        : next.blockIndex === prev.blockIndex + 1 &&
+          prev.to === prev.blockEnd &&
+          next.from === next.blockStart
+    const groups: LostRun[][] = []
+    for (const entry of lost) {
+      const group = groups[groups.length - 1]
+      const prev = group?.[group.length - 1]
+      if (prev && prev.mark.attrs.instr === entry.mark.attrs.instr && touches(prev, entry)) {
+        group.push(entry)
+      } else groups.push([entry])
+    }
+    let transaction = state.tr
+    for (const group of groups) {
+      const fieldId = this.nextFieldId++
+      group.forEach((entry, index) => {
+        const fieldPart =
+          group.length === 1
+            ? 'single'
+            : index === 0
+              ? 'begin'
+              : index === group.length - 1
+                ? 'end'
+                : 'inside'
+        transaction = transaction
+          .removeMark(entry.from, entry.to, type)
+          .addMark(entry.from, entry.to, type.create({ ...entry.mark.attrs, fieldId, fieldPart }))
+      })
+    }
+    this.editor.view.dispatch(transaction)
+  }
+
   private fields(): ZoteroFieldRange[] {
     const ranges = new Map<number, ZoteroFieldRange>()
     this.editor.state.doc.forEach((block, blockOffset) => {

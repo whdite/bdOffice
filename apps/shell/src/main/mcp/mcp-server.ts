@@ -24,11 +24,16 @@ export interface McpToolDefinition {
   /** zod raw shape, as the SDK expects (not a z.object()) */
   inputSchema?: ZodRawShape
   /** return value is serialized as JSON text; a thrown error becomes isError */
-  handler: (args: Record<string, unknown>) => Promise<unknown> | unknown
+  handler: (
+    args: Record<string, unknown>,
+    meta?: Record<string, unknown>,
+  ) => Promise<unknown> | unknown
 }
 
 export interface McpServerOptions {
   port: number
+  /** Optional identity gate for private tool registrations. Checked on every transport request. */
+  authenticate?: (request: IncomingMessage) => boolean
   /** fixed tool set shared by every client session (omit when using toolsFactory) */
   tools?: McpToolDefinition[]
   /**
@@ -55,6 +60,7 @@ export class McpServerService {
   private readonly toolsFactory?: () => McpToolDefinition[]
   private readonly logger: (message: string) => void
   private readonly version: string
+  private readonly authenticate?: McpServerOptions['authenticate']
   private readonly maxListenAttempts: number
   private readonly listenRetryDelayMs: number
   private httpServer?: Server
@@ -71,6 +77,7 @@ export class McpServerService {
   private lifecycleGeneration = 0
 
   constructor(options: McpServerOptions) {
+    this.authenticate = options.authenticate
     this.tools = options.tools ?? []
     this.toolsFactory = options.toolsFactory
     this.port = options.port
@@ -111,10 +118,10 @@ export class McpServerService {
           description: tool.description,
           ...(tool.inputSchema ? { inputSchema: tool.inputSchema } : {}),
         },
-        (async (args: Record<string, unknown>) => {
+        (async (args: Record<string, unknown>, extra?: { _meta?: Record<string, unknown> }) => {
           const started = Date.now()
           try {
-            const result = await tool.handler(args ?? {})
+            const result = await tool.handler(args ?? {}, extra?._meta)
             this.logger(`[mcp] tool ${tool.name} ok (${Date.now() - started}ms)`)
             return { content: [{ type: 'text' as const, text: stringifyResult(result) }] }
           } catch (error) {
@@ -146,6 +153,8 @@ export class McpServerService {
     // DNS-rebinding defense: the server has no auth, so only loopback host
     // headers are accepted. Requests without an Origin (curl, local CLI) pass.
     if (!this.checkHost(req, res) || !this.checkOrigin(req, res)) return
+    if (this.authenticate && !this.authenticate(req))
+      return this.json(res, 403, { error: 'pairing_required' })
 
     if (url.pathname === '/health' && req.method === 'GET') {
       return this.json(res, 200, {
@@ -441,6 +450,8 @@ export class McpServerService {
         }
         settled = true
         this.httpServer = server
+        const address = server.address()
+        if (address && typeof address !== 'string') this.port = address.port
         resolve()
       })
     })

@@ -6,6 +6,7 @@ import type { AssistantTaskService } from '../agent-tasks/service'
 import { taskHash } from '../agent-tasks/assistant-store'
 import type { MobileHostDependencies } from './server'
 import { submitAssistantMessage } from './submit'
+import type { MobileBotPort } from './bot-rpc'
 
 export function createMobileHostDependencies(options: {
   store: ManagedSessionStore
@@ -15,9 +16,11 @@ export function createMobileHostDependencies(options: {
   preview?(name: string, bytes: Buffer): Promise<Buffer>
   authorizeWrite?(sessionId: string): Promise<void>
   transfer?: MobileHostDependencies['transfer']
+  bot?: () => MobileBotPort
 }): MobileHostDependencies {
   const { store } = options
   return {
+    bot: options.bot,
     sessions: options.sessions,
     preview: options.preview,
     prepareImport: async (id) => {
