@@ -3,6 +3,8 @@ import { chatGemini } from './protocols/gemini'
 import { chatOpenAiCompatible } from './protocols/openai-compatible'
 import { chatOpenAiResponses } from './protocols/openai-responses'
 import { getProviderAdapter } from './registry'
+import { resolveOutputCap, withOutputCapFallback } from './output-cap'
+import { recordModelUsage } from './model-usage'
 import type { AiChatResponse, AiProviderConfig, AiProviderId } from './types'
 import { AI_CHAT_RESPONSE_TIMEOUT_MS, createStreamWatchdog } from './watchdog'
 
@@ -13,11 +15,12 @@ export async function chatForProvider(
   system: string,
   user: string,
   signal?: AbortSignal,
+  maxTokens = 0,
 ): Promise<AiChatResponse> {
   // non-streaming: the server generates the full answer before the headers arrive,
   // so the connect phase gets the long budget; the body read then gets the idle budget
   const wd = createStreamWatchdog(signal, AI_CHAT_RESPONSE_TIMEOUT_MS)
-  return wd.guard(() => {
+  const result = await wd.guard<AiChatResponse>(async () => {
     let endpoint
     try {
       endpoint = getProviderAdapter(provider).resolveEndpoint(config)
@@ -29,21 +32,54 @@ export async function chatForProvider(
       })
     }
     if (endpoint.model) config = { ...config, model: endpoint.model }
-    switch (endpoint.protocol) {
-      case 'openai-responses':
-        return chatOpenAiResponses(wd, endpoint.baseUrl, config, system, user)
-      case 'anthropic':
-        return chatAnthropic(wd, config, system, user, endpoint.baseUrl)
-      case 'gemini':
-        return chatGemini(wd, config, system, user, endpoint.baseUrl, {
-          omitTemperature: endpoint.omitTemperature,
-        })
-      case 'openai-compatible':
-        return chatOpenAiCompatible(wd, endpoint.baseUrl, config, system, user, {
-          omitTemperature: endpoint.omitTemperature,
-          instructionRole: endpoint.instructionRole,
-          bodyExtras: endpoint.bodyExtras,
-        })
-    }
+    const budget =
+      maxTokens > 0
+        ? maxTokens
+        : await resolveOutputCap(endpoint.protocol, endpoint.baseUrl, config, 0, wd.signal)
+    return withOutputCapFallback(
+      endpoint.baseUrl,
+      config.model,
+      budget,
+      (cap) => {
+        switch (endpoint.protocol) {
+          case 'openai-responses':
+            return chatOpenAiResponses(wd, endpoint.baseUrl, config, system, user, cap)
+          case 'anthropic':
+            return chatAnthropic(wd, config, system, user, endpoint.baseUrl, cap)
+          case 'gemini':
+            return chatGemini(
+              wd,
+              config,
+              system,
+              user,
+              endpoint.baseUrl,
+              {
+                omitTemperature: endpoint.omitTemperature,
+              },
+              cap,
+            )
+          case 'openai-compatible':
+            return chatOpenAiCompatible(
+              wd,
+              endpoint.baseUrl,
+              config,
+              system,
+              user,
+              {
+                omitTemperature: endpoint.omitTemperature,
+                instructionRole: endpoint.instructionRole,
+                useMaxCompletionTokens: endpoint.useMaxCompletionTokens,
+                bodyExtras: endpoint.bodyExtras,
+              },
+              cap,
+            )
+        }
+      },
+      (answer) => (answer.ok ? undefined : answer.error),
+      config.apiKey,
+    )
   })
+  if (result.ok || result.usage)
+    recordModelUsage({ source: 'api', provider, model: config.model, usage: result.usage })
+  return result
 }

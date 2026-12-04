@@ -5,7 +5,7 @@ import {
   chatModelOptions,
   isModelId,
   modelCatalogBaseUrl,
-  normalizeModelIds,
+  rememberManualModels,
   usableModelCatalog,
 } from '@genoffice/ai-provider/browser'
 import type { AiModelListErrorCode, AiProviderConfig, AiProviderId } from '@genoffice/ai-provider'
@@ -39,6 +39,7 @@ export function ApiModelPicker({
   const cancelCurrent = useRef<(() => void) | null>(null)
   const lastManual = useRef(0)
   const editedModel = useRef(false)
+  const previousModel = useRef('')
   const apiKey = config.apiKey
   const baseUrl = config.baseUrl ?? ''
   const defaultBaseUrl = meta.defaultBaseUrl
@@ -156,22 +157,20 @@ export function ApiModelPicker({
             maxLength={256}
             spellCheck={false}
             autoComplete="off"
+            onFocus={() => {
+              previousModel.current = config.model
+            }}
             onChange={(event) => {
               editedModel.current = true
               onChange({ model: event.target.value.trim() })
             }}
             onBlur={() => {
-              if (
-                editedModel.current &&
-                isModelId(config.model) &&
-                !meta.models.includes(config.model) &&
-                !cache?.models.includes(config.model) &&
-                !config.customModels?.includes(config.model)
-              ) {
+              if (editedModel.current && isModelId(config.model)) {
                 onChange({
-                  customModels: normalizeModelIds(
-                    [config.model, ...(config.customModels ?? [])],
-                    100,
+                  customModels: rememberManualModels(
+                    config,
+                    meta,
+                    image ? [config.model] : [config.model, previousModel.current],
                   ),
                 })
               }
@@ -191,7 +190,12 @@ export function ApiModelPicker({
               options={models.map((model) => ({ value: model, label: model }))}
               ariaLabel={copy.chooseModel}
               disabled={!models.length}
-              onPick={(model) => onChange({ model })}
+              onPick={(model) =>
+                onChange({
+                  model,
+                  customModels: rememberManualModels(config, meta, [config.model]),
+                })
+              }
             />
           )}
         </div>

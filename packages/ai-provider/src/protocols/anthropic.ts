@@ -1,4 +1,4 @@
-import { createUsageReporter } from './usage'
+import { chatResponseWithUsage, createUsageReporter } from './usage'
 import type { AgentMessage, AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
 import { aiFetch } from '../fetch'
 import { httpBodyDetail } from '../http-error'
@@ -330,7 +330,8 @@ export async function chatAnthropic(
   config: AiProviderConfig,
   system: string,
   user: string,
-  baseUrl = ANTHROPIC_BASE_URL,
+  baseUrl: string,
+  maxTokens: number,
 ): Promise<AiChatResponse> {
   const response = await aiFetch(`${baseUrl.replace(/\/$/, '')}/v1/messages`, {
     method: 'POST',
@@ -345,7 +346,7 @@ export async function chatAnthropic(
     },
     body: JSON.stringify({
       model: config.model,
-      max_tokens: 8192,
+      max_tokens: maxTokens,
       system: composeSystemPrompt(system),
       messages: [{ role: 'user', content: user }],
     }),
@@ -374,6 +375,9 @@ export async function chatAnthropic(
     ?.filter((c) => c.type === 'text')
     .map((c) => c.text ?? '')
     .join('')
-  if (!content) return { ok: false, error: 'Claude returned an empty response' }
-  return { ok: true, content }
+  return chatResponseWithUsage(
+    content ? { ok: true, content } : { ok: false, error: 'Claude returned an empty response' },
+    'anthropic',
+    json,
+  )
 }

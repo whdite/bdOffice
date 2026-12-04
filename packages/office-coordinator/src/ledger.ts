@@ -93,8 +93,14 @@ CREATE TABLE IF NOT EXISTS bindings(id TEXT PRIMARY KEY, room TEXT NOT NULL, dat
 CREATE UNIQUE INDEX IF NOT EXISTS enabled_room ON bindings(room) WHERE json_extract(data,'$.enabled')=1;
 CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, scope TEXT NOT NULL REFERENCES bindings(id), data TEXT NOT NULL, updated INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS jobs_scope ON jobs(scope,updated);
+CREATE INDEX IF NOT EXISTS jobs_panel_active ON jobs(id) WHERE json_extract(data,'$.stage') NOT IN ('completed','failed','cancelled');
 CREATE TABLE IF NOT EXISTS aliases(scope TEXT NOT NULL, key TEXT NOT NULL, job TEXT NOT NULL REFERENCES jobs(id), decision TEXT, PRIMARY KEY(scope,key));
 CREATE TABLE IF NOT EXISTS inbox(key TEXT PRIMARY KEY, digest TEXT NOT NULL, job TEXT REFERENCES jobs(id), event TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS inbox_messages_by_job ON inbox(job) WHERE json_extract(event,'$.kind')='message';
+CREATE TABLE IF NOT EXISTS panel_unread(seq INTEGER PRIMARY KEY AUTOINCREMENT, message TEXT NOT NULL UNIQUE REFERENCES inbox(key));
+CREATE TRIGGER IF NOT EXISTS panel_new_message AFTER INSERT ON inbox
+WHEN NEW.job IS NOT NULL AND json_extract(NEW.event,'$.kind')='message'
+BEGIN INSERT INTO panel_unread(message) VALUES(NEW.key); END;
 CREATE TABLE IF NOT EXISTS cursors(source TEXT PRIMARY KEY, seq INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS offsets(source TEXT NOT NULL,seq INTEGER NOT NULL,key TEXT NOT NULL,PRIMARY KEY(source,seq));
 CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id), rev INTEGER NOT NULL, kind TEXT NOT NULL, target TEXT NOT NULL, status TEXT NOT NULL, due INTEGER NOT NULL, owner TEXT, epoch INTEGER NOT NULL DEFAULT 0, lease INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0);

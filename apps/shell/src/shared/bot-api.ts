@@ -1,5 +1,10 @@
 import type { AgentInput, AgentSessionSummary, WorkspaceDescriptor } from './workspace-agent-api'
-import type { WechatObservation, WechatQuery, WechatWindowFeedStatus } from './wechat-observations'
+import type {
+  WechatBridgeAccount,
+  WechatObservation,
+  WechatQuery,
+  WechatWindowFeedStatus,
+} from './wechat-observations'
 
 import type { BotChoice, BotItem, BotNoticePage } from '@genoffice/project-store/bot-board'
 export type {
@@ -16,6 +21,8 @@ export interface BotSettings {
   endpoint?: string
   receiveError?: string
   accounts: string[]
+  boundAccounts: WechatBridgeAccount[]
+  receiverId?: string
   desktopWatch?: boolean
   windowFeed?: WechatWindowFeedStatus
 }
@@ -53,7 +60,12 @@ export interface BotApi {
     receiving?: boolean
     desktopWatch?: boolean
   }): Promise<BotSettings>
-  copyConnection(): Promise<void>
+  setWechatAccount(
+    receiverId: string,
+    accountId: string,
+    action: 'bind' | 'unbind',
+  ): Promise<BotSettings>
+  copyConnection(binding?: { receiverId: string; accountId: string }): Promise<void>
   attachFile(botId: string, itemId: string, sourceId: string): Promise<boolean>
   home(): Promise<BotHome>
   add(input: {
@@ -99,6 +111,7 @@ export const BOT_CHANNELS = {
   settings: 'bigdog-bot:settings',
   configure: 'bigdog-bot:configure',
   copyConnection: 'bigdog-bot:copy-connection',
+  setWechatAccount: 'bigdog-bot:wechat-account',
   home: 'bigdog-bot:home',
   add: 'bigdog-bot:add',
   decide: 'bigdog-bot:decide',

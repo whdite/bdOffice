@@ -238,6 +238,8 @@ export function createRuntimeProviderTransport(
                   continue
                 }
                 callbacks.onToolCall({ id: event.id, name: event.name, input: event.input })
+              } else if (event.type === 'usage') {
+                callbacks.onUsage?.(event.usage)
               } else if (event.type === 'status') {
                 callbacks.onPhase?.({
                   kind: event.status === 'streaming' ? 'responding' : 'requesting',

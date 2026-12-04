@@ -10,7 +10,9 @@ contextBridge.exposeInMainWorld('bigDogBot', {
   wechat: (botId,query) => ipcRenderer.invoke(BOT_CHANNELS.wechat,botId,query),
   settings: () => ipcRenderer.invoke(BOT_CHANNELS.settings),
   configure: (input) => ipcRenderer.invoke(BOT_CHANNELS.configure, input),
-  copyConnection: () => ipcRenderer.invoke(BOT_CHANNELS.copyConnection),
+  setWechatAccount: (receiverId, accountId, action) =>
+    ipcRenderer.invoke(BOT_CHANNELS.setWechatAccount, receiverId, accountId, action),
+  copyConnection: (binding) => ipcRenderer.invoke(BOT_CHANNELS.copyConnection, binding),
   attachFile: (bot,item,source) => ipcRenderer.invoke(BOT_CHANNELS.attachFile,bot,item,source),
   home: () => ipcRenderer.invoke(BOT_CHANNELS.home),
   add: (input) => ipcRenderer.invoke(BOT_CHANNELS.add, input),
@@ -762,8 +764,14 @@ const homeApi: HomeApi = {
   async getAiSettings() {
     return (await ipcRenderer.invoke('ai:get-settings')) as AiSettings
   },
-  async setAiSettings(settings) {
-    await ipcRenderer.invoke('ai:set-settings', settings)
+  getLocalUsage: () => ipcRenderer.invoke(HOME_CHANNELS.getLocalUsage),
+  onLocalUsageChanged(handler) {
+    const listener = () => handler()
+    ipcRenderer.on(HOME_CHANNELS.localUsageChanged, listener)
+    return () => ipcRenderer.removeListener(HOME_CHANNELS.localUsageChanged, listener)
+  },
+  async setAiSettings(settings, original) {
+    await ipcRenderer.invoke('ai:set-settings', settings, original)
   },
   async listAiModels(request) {
     return (await ipcRenderer.invoke('ai:list-models', request)) as AiModelListResponse
@@ -793,19 +801,15 @@ const homeApi: HomeApi = {
     })) as CodexModelCatalog
   },
   async testAiSettings(settings) {
-    const result: unknown = await ipcRenderer.invoke('ai:chat', {
-      settings,
-      system: 'You are a connectivity test. Reply with the single word OK.',
-      user: 'ping',
-    })
+    const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.testAiSettings, settings)
     const raw = (result ?? {}) as { ok?: unknown; error?: unknown }
     return raw.ok === true
       ? { ok: true }
       : { ok: false, error: typeof raw.error === 'string' ? raw.error : 'Connection failed' }
   },
-  async getRuntimeProviders() {
+  async getRuntimeProviders(includeLimits) {
     return (await ipcRenderer.invoke(
-      RUNTIME_PROVIDER_CHANNELS.snapshot,
+      RUNTIME_PROVIDER_CHANNELS.snapshot, includeLimits === true,
     )) as RuntimeProvidersSnapshot
   },
   async connectRuntimeProvider(id) {
@@ -897,6 +901,8 @@ const assistantTasksApi: AssistantTasksApi = {
   control: (input) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.control, input),
   answer: (input) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.answer, input),
   acknowledge: (id) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.acknowledge, id),
+  acknowledgeThrough: (through, sessionId) =>
+    ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.acknowledgeThrough, through, sessionId),
   openSession: (id) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.openSession, id),
   openArtifact: (sessionId, artifactId) =>
     ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.openArtifact, sessionId, artifactId),
@@ -904,6 +910,10 @@ const assistantTasksApi: AssistantTasksApi = {
 contextBridge.exposeInMainWorld('aiOfficeTasks', assistantTasksApi)
 const coordinatorApi: CoordinatorApi = {
   activity: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'activity'),
+  markMessagesRead: (through, jobId, from) =>
+    ipcRenderer.invoke(COORDINATOR_CHANNEL, 'markMessagesRead', { through, jobId, from }),
+  messages: (jobId, before) =>
+    ipcRenderer.invoke(COORDINATOR_CHANNEL, 'messages', { jobId, before }),
   state: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'state'),
   enable: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'enable'),
   gateway: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'gateway'),

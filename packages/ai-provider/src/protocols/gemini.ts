@@ -1,4 +1,4 @@
-import { createUsageReporter } from './usage'
+import { chatResponseWithUsage, createUsageReporter } from './usage'
 import type { AgentMessage, AgentToolDef } from '@genoffice/agent-core'
 import { aiFetch } from '../fetch'
 import { httpBodyDetail } from '../http-error'
@@ -193,7 +193,7 @@ async function geminiTurn(
       // so omit our hard-coded 0.3 for those models via omitTemperature.
       generationConfig: {
         ...(options.omitTemperature ? {} : { temperature: 0.3 }),
-        maxOutputTokens: maxTokens,
+        ...(maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       },
     }),
   })
@@ -272,6 +272,7 @@ export async function chatGemini(
   user: string,
   baseUrl = GEMINI_BASE_URL,
   options: GeminiRequestOptions = {},
+  maxTokens = 0,
 ): Promise<AiChatResponse> {
   const url = `${baseUrl.replace(/\/$/, '')}/models/${config.model}:generateContent`
   const response = await aiFetch(url, {
@@ -285,7 +286,10 @@ export async function chatGemini(
     body: JSON.stringify({
       systemInstruction: { parts: [{ text: composeSystemPrompt(system) }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
-      generationConfig: { ...(options.omitTemperature ? {} : { temperature: 0.3 }) },
+      generationConfig: {
+        ...(options.omitTemperature ? {} : { temperature: 0.3 }),
+        ...(maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
+      },
     }),
   })
   wd.touch()
@@ -313,6 +317,9 @@ export async function chatGemini(
     }
   }
   const content = json.candidates?.[0]?.content?.parts?.map((p) => p.text ?? '').join('')
-  if (!content) return { ok: false, error: 'Gemini returned an empty response' }
-  return { ok: true, content }
+  return chatResponseWithUsage(
+    content ? { ok: true, content } : { ok: false, error: 'Gemini returned an empty response' },
+    'gemini',
+    json,
+  )
 }

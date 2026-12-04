@@ -1,6 +1,11 @@
 import {
   AI_PROVIDERS,
   activeProvider,
+  chatModelOptions,
+  getProviderAdapter,
+  hasChatApiConnection,
+  rememberManualModels,
+  type AiProviderMeta,
   type AiProviderId,
   type AiSettings,
 } from '@genoffice/ai-provider/browser'
@@ -15,18 +20,34 @@ export interface AiModelPickerSelection {
   readonly endpoint?: string | undefined
   readonly model: string
 }
+function pickerMeta(meta: AiProviderMeta) {
+  return {
+    models: meta.models,
+    defaultBaseUrl: meta.needsBaseUrl
+      ? ''
+      : getProviderAdapter(meta.id).resolveEndpoint({ apiKey: '', model: meta.defaultModel })
+          .baseUrl,
+  }
+}
 export function aiModelPickerGroups(
   settings: AiSettings,
   _loggedIn: boolean,
 ): AiModelPickerGroup[] {
   if (settings.accountProvider) return []
+  return configuredApiModelGroups(settings).filter(
+    (group) => !!settings.providers[group.id]?.model.trim(),
+  )
+}
+
+/** Settings can edit personal defaults even when the active runtime is a subscription. */
+export function configuredApiModelGroups(settings: AiSettings): AiModelPickerGroup[] {
   return AI_PROVIDERS.flatMap((meta) => {
     const config = settings.providers?.[meta.id]
-    if (!config?.apiKey?.trim() || !config.model?.trim()) return []
-    if (meta.needsBaseUrl && !config.baseUrl?.trim()) return []
-    return [
-      { id: meta.id, label: meta.label, models: [...new Set([config.model, ...meta.models])] },
-    ]
+    if (!config || !hasChatApiConnection(meta.id, config)) return []
+    const models = chatModelOptions(config, pickerMeta(meta))
+    // Some older compatible endpoints used display names outside current discovery rules.
+    if (config.model && !models.includes(config.model)) models.unshift(config.model)
+    return [{ id: meta.id, label: meta.label, models }]
   })
 }
 export function aiModelPickerSelection(settings: AiSettings): AiModelPickerSelection {
@@ -37,12 +58,22 @@ export function withAiModelSelection(
   settings: AiSettings,
   pick: AiModelPickerSelection,
 ): AiSettings {
+  const config = settings.providers[pick.provider]
+  const meta = AI_PROVIDERS.find((p) => p.id === pick.provider)
+  const remembered =
+    meta && config.model !== pick.model
+      ? rememberManualModels(config, pickerMeta(meta), [config.model])
+      : config.customModels
   return {
     ...settings,
     provider: pick.provider,
     providers: {
       ...settings.providers,
-      [pick.provider]: { ...settings.providers?.[pick.provider], model: pick.model },
+      [pick.provider]: {
+        ...config,
+        model: pick.model,
+        ...(remembered?.length ? { customModels: remembered } : {}),
+      },
     },
   }
 }

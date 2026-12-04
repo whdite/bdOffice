@@ -2,6 +2,7 @@ import { mcpLaunch, type McpLaunch } from '@genoffice/cli/mcp-launch'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n, type TFunc } from './locale'
 import { settingsCopy } from './settings-copy'
+import { ModelUsagePanel } from './settings/ModelUsagePanel'
 import { McpServerSection } from './McpServerSection'
 import { CoordinatorSettings } from './OfficeCoordinator'
 import type {
@@ -274,6 +275,7 @@ export function IntegrationsPane({
   return (
     <>
       <h3 className="set-pane-title">{t('setSecIntegrations')}</h3>
+      <ModelUsagePanel source="mcp" lang={lang} />
 
       <section className="set-intg-hero">
         <div className="set-intg-hero-title">{t('intgHeroTitle')}</div>

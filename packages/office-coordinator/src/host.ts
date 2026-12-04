@@ -2,7 +2,8 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { ArtifactStore } from './artifacts'
-import { applyControl, describeJob, ingest, questions } from './dispatch'
+import { applyControl, ingest, questions } from './dispatch'
+import { panelTask } from './panel-inbox'
 import { CoordinatorEngine, type EngineOptions } from './engine'
 import { localCall, localServer } from './ipc'
 import { CoordinatorLedger } from './ledger'
@@ -105,32 +106,10 @@ export async function startCoordinator(
             return binding
           }
           if (path === 'catalog') return localCall(home, 'gateway', 'gateway', 'catalog', {})
-          if (path === 'list')
-            return ledger.list().map((j) => ({
-              id: j.id,
-              bindingId: j.bindingId,
-              origin: j.origin,
-              stage: j.stage,
-              title: j.messages[0]?.text.slice(0, 140) || '任务状态',
-              status: describeJob(j),
-              revision: j.revision,
-              version: j.version,
-              question: j.question ?? j.recipientRequest,
-              recipientRequest: j.recipientRequest,
-              destination: j.destination?.bindingId ?? j.bindingId,
-              targets: ledger
-                .bindings()
-                .filter((b) => b.enabled && b.projectId === ledger.binding(j.bindingId)?.projectId)
-                .map((b) => ({ id: b.id, label: b.label })),
-              parts: j.parts.filter(
-                (p) => p.command.briefRevision === j.revision || p.question || p.reviewed,
-              ),
-              children: j.children.map((c) => ({
-                taskId: c.receipt?.taskId,
-                state: c.receipt?.state,
-              })),
-              updatedAt: j.updatedAt,
-            }))
+          if (path === 'list') {
+            const bindings = ledger.bindings()
+            return ledger.list().map((job) => panelTask(job, bindings))
+          }
           if (path === 'detail') {
             const q = z
               .object({ id, after: z.number().int().nonnegative().default(0) })

@@ -18,6 +18,7 @@ export interface TaskExecutionStart {
   /** Fresh host-selected historical data, excluded from recoverable conversation messages. */
   memoryContext?: string
   checkpoint?: AgentSessionSnapshot
+  /** Remaining active time in milliseconds; zero denotes no total deadline. */
   remainingMs: number
 }
 export interface TaskApprovalScope {

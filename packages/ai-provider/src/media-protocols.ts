@@ -1,4 +1,6 @@
 import { appendPath } from './url-compose'
+import { bytesToBase64 } from './base64'
+export { bytesToBase64 } from './base64'
 /**
  * Wire implementations for the BYOK media providers. Image generation speaks
  * four shapes — OpenAI Images (OpenAI, Ark/Seedream, Zhipu/CogView, xAI,
@@ -84,15 +86,6 @@ function geminiBase(config: AiMediaProviderConfig): string {
 
 function bearer(config: AiMediaProviderConfig): Record<string, string> {
   return config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}
-}
-
-export function bytesToBase64(bytes: Uint8Array): string {
-  if (typeof Buffer !== 'undefined') return Buffer.from(bytes).toString('base64')
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += 0x8000) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-  }
-  return btoa(binary)
 }
 
 export function base64ToBytes(b64: string): Uint8Array {

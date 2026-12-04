@@ -103,11 +103,11 @@ export class RuntimeProviderManager {
     }
   }
 
-  async snapshot(): Promise<RuntimeProvidersSnapshot> {
+  async snapshot(includeLimits = false): Promise<RuntimeProvidersSnapshot> {
     const statuses = await Promise.all(
       [...this.providers.values()].map(async (provider): Promise<ProviderStatus> => {
         try {
-          return await provider.status()
+          return await provider.status(includeLimits)
         } catch (error) {
           return {
             id: provider.id,

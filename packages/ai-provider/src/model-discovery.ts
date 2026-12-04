@@ -132,6 +132,46 @@ async function readJson(response: Response, signal: AbortSignal): Promise<unknow
   }
 }
 
+/** Some Messages-compatible endpoints require a numeric budget but omit it from model lists. */
+export async function readAnthropicOutputLimit(
+  baseUrl: string,
+  model: string,
+  apiKey: string,
+  signal: AbortSignal,
+): Promise<number | undefined> {
+  const origin = modelCatalogBaseUrl(baseUrl)
+  if (!origin || !isModelId(model)) return undefined
+  const bounded = AbortSignal.any([signal, AbortSignal.timeout(3000)])
+  try {
+    const response = await aiFetch(
+      `${origin}${origin.endsWith('/v1') ? '' : '/v1'}/models/${encodeURIComponent(model)}`,
+      {
+        method: 'GET',
+        redirect: 'manual',
+        signal: bounded,
+        headers: {
+          'x-api-key': apiKey,
+          'anthropic-version': '2023-06-01',
+          'anthropic-dangerous-direct-browser-access': 'true',
+        },
+      },
+    )
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      return undefined
+    }
+    const data = record(await readJson(response, bounded))
+    return typeof data.max_tokens === 'number' &&
+      Number.isSafeInteger(data.max_tokens) &&
+      data.max_tokens > 0
+      ? data.max_tokens
+      : undefined
+  } catch {
+    signal.throwIfAborted()
+    return undefined
+  }
+}
+
 /** Read only the configured vendor's structured discovery endpoint. Never follows redirects. */
 export async function listModelsForProvider(
   request: AiModelListRequest,
@@ -208,6 +248,7 @@ export async function listModelsForProvider(
       url.searchParams.set('page_no', '1')
     }
     const models = new Set<string>()
+    const outputLimits = new Map<string, number>()
     const unclassified = new Set<string>()
     let received = 0
     const cursors = new Set<string>()
@@ -253,6 +294,15 @@ export async function listModelsForProvider(
           if (support !== 'yes') continue
         } else if (!supportsChat(value, now)) continue
         models.add(id)
+        if (!image) {
+          const cap =
+            row.outputTokenLimit ??
+            row.max_output_tokens ??
+            record(row.top_provider).max_completion_tokens ??
+            (endpoint.protocol === 'anthropic' ? row.max_tokens : undefined)
+          if (typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0)
+            outputLimits.set(id, cap)
+        }
         if (models.size > MAX_CATALOG_MODELS) throw new DiscoveryError('too_large')
       }
       received += rows.length
@@ -280,7 +330,12 @@ export async function listModelsForProvider(
             : undefined
         return {
           ok: true,
-          catalog: { baseUrl, models: ids, fetchedAt: now },
+          catalog: {
+            baseUrl,
+            models: ids,
+            fetchedAt: now,
+            ...(outputLimits.size ? { outputLimits: Object.fromEntries(outputLimits) } : {}),
+          },
           ...(suggestedModel ? { suggestedModel } : {}),
         }
       }

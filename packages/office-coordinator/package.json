@@ -22,6 +22,8 @@
     "./protocol": "./src/protocol.ts",
     "./artifacts": "./src/artifacts.ts",
     "./local": "./src/local.ts",
+    "./panel-inbox": "./src/panel-inbox.ts",
+    "./ledger": "./src/ledger.ts",
     "./ipc": "./src/ipc.ts"
   },
   "type": "module"

@@ -52,6 +52,7 @@ export interface McpRuntimeDeps {
   resolveTarget?: TargetResolver
   /** where the MCP log file lives (userData); logging is unavailable without it */
   logFilePath?: string
+  onToolCall?: (client: string, success: boolean) => void
 }
 
 export interface McpSettings {
@@ -196,6 +197,7 @@ function ensureService(): McpServerService {
       // active editing session; the factory re-reads settings at connect time
       toolsFactory: buildTools,
       logger: mcpLogger,
+      onToolCall: deps.onToolCall,
       version: deps.version,
     })
   }

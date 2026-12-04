@@ -18,6 +18,8 @@ import { LocalFileAccessPolicy, insidePath } from './document-context/file-acces
 import { DocumentContextService, type DocumentContextSource } from './document-context/service'
 import { captureAndNavigate } from './document-context/navigation'
 import { TaskStore } from './agent-tasks/store'
+import { ModelUsageStore } from './model-usage'
+import { setModelUsageRecorder } from '@genoffice/ai-provider'
 import { EnvironmentService } from './environment/service'
 import { LocalEnvironmentAdapter } from './environment/local-adapter'
 import { registerEnvironmentIpc } from './environment/ipc'
@@ -519,7 +521,7 @@ import { createLiveDocumentAdapter } from './workspace-agent/live-adapters'
 import { createPptxVisionCallbacks } from './workspace-agent/vision'
 import { RuntimeProviderManager } from './runtime-providers/manager'
 import { EditorAccountBridge } from './runtime-providers/editor-account-bridge'
-import { defaultAiSettings, resolveAiSettings, type AiSettings } from '@genoffice/ai-provider'
+import { activeProvider, chatForProvider, defaultAiSettings, maxOutputTokensOf, resolveAiSettings, type AiSettings } from '@genoffice/ai-provider'
 
 /**
  * BigDog Office unified shell: one Electron app, an editor window and an
@@ -4057,6 +4059,10 @@ function getRuntimeProviderManager(): RuntimeProviderManager {
 
 let environmentService: EnvironmentService | null = null
 let maintenanceTaskStore: TaskStore | null = null
+let modelUsageStore: ModelUsageStore | undefined
+function getModelUsageStore(): ModelUsageStore {
+  return (modelUsageStore ??= new ModelUsageStore(join(app.getPath('userData'), 'model-usage.sqlite')))
+}
 let assistantTaskService: AssistantTaskService | null = null
 let mobileRemote: DesktopRemoteService | null = null
 let remoteOwnership: RemoteOwnership | null = null
@@ -6030,9 +6036,9 @@ function registerHomeIpc(): void {
   // the home IPC exposes only local files and application settings.
   ipcMain.handle(HOME_CHANNELS.getAppVersion, (): string => app.getVersion())
 
-  ipcMain.handle(RUNTIME_PROVIDER_CHANNELS.snapshot, (event) => {
+  ipcMain.handle(RUNTIME_PROVIDER_CHANNELS.snapshot, (event, includeLimits: unknown) => {
     assertWorkspaceAgentSender(event.sender)
-    return getRuntimeProviderManager().snapshot()
+    return getRuntimeProviderManager().snapshot(includeLimits === true)
   })
   ipcMain.handle(RUNTIME_PROVIDER_CHANNELS.connect, (event, id: unknown) => {
     assertWorkspaceAgentSender(event.sender)
@@ -7305,6 +7311,17 @@ function registerWorkspaceAgentIpc(): void {
     guard(event)
     getAssistantTaskService().store.acknowledge(taskId(id))
   })
+  ipcMain.handle(
+    ASSISTANT_TASK_CHANNELS.acknowledgeThrough,
+    (event, through: unknown, sessionId?: unknown) => {
+      guard(event)
+      if (typeof through !== 'number' || !Number.isSafeInteger(through) || through < 0)
+        throw Error('invalid_notice_cursor')
+      return getAssistantTaskService().store.acknowledgeThrough(
+        through, sessionId === undefined ? undefined : taskId(sessionId),
+      )
+    },
+  )
   ipcMain.handle(ASSISTANT_TASK_CHANNELS.openSession, async (event, id: unknown) => {
     guard(event)
     await sessionManagement.resume(getAssistantTaskService().store.get(taskId(id)).sessionId)
@@ -8983,6 +9000,17 @@ app.on('second-instance', (_event, argv, _cwd, additionalData) => {
 
 installNavigationGuard(app)
 installContextMenu(app, () => contextMenuLabels(currentLang()))
+function notifyLocalUsageChanged(): void {
+  if (shellWindow && !shellWindow.isDestroyed()) shellWindow.webContents.send(HOME_CHANNELS.localUsageChanged)
+}
+setModelUsageRecorder((receipt) => {
+  getModelUsageStore().record(receipt)
+  notifyLocalUsageChanged()
+})
+ipcMain.handle(HOME_CHANNELS.getLocalUsage, (event) => {
+  assertTrustedSettingsSender(event, shellWindow?.webContents)
+  return getModelUsageStore().summary()
+})
 const editorAccount = new EditorAccountBridge({
   selection: () => getRuntimeProviderManager().selection(),
   acquire: () => getRuntimeProviderManager().acquire(),
@@ -8992,6 +9020,22 @@ ipcMain.handle('ai:stream-tool-result', (event, reply: unknown) =>
   editorAccount.reply(event, reply),
 )
 registerAiIpc(editorAccount)
+ipcMain.handle(HOME_CHANNELS.testAiSettings, async (event, value: AiSettings) => {
+  assertTrustedSettingsSender(event, shellWindow?.webContents)
+  const settings = resolveAiSettings(value, defaultAiSettings())
+  const provider = activeProvider(settings)
+  const config = settings.providers[provider]
+  if ((!config.apiKey && !(provider === 'custom' && config.baseUrl)) || !config.model)
+    return { ok: false, error: 'Check the API key and model in Settings.' }
+  try {
+    return await chatForProvider(
+      provider, config, 'You are a connectivity test. Reply with the single word OK.', 'ping',
+      AbortSignal.timeout(30_000), maxOutputTokensOf(settings),
+    )
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+})
 const connectionSetupService = new ConnectionSetupService({
   readSettings: readWorkspaceAiSettings,
   selection: () => getRuntimeProviderManager().selection(),
@@ -9042,6 +9086,8 @@ app.once('will-quit', () => {
   void computerUseService?.stop()
   assistantTaskService?.close()
   maintenanceTaskStore?.close()
+  setModelUsageRecorder(undefined)
+  modelUsageStore?.close()
 })
 const openHomeSettings = (section: 'aiModel' | 'skills'): void => {
   const win = shellWindow
@@ -9308,6 +9354,10 @@ app.whenReady().then(async () => {
   })
   configureMcpRuntime({
     version: app.getVersion(),
+    onToolCall: (client, success) => {
+      getModelUsageStore().recordExternalTool(client, success)
+      notifyLocalUsageChanged()
+    },
     defaultSaveDir: () => defaultSaveDir(),
     openPath: (filePath) => routeDocumentPath(filePath),
     isEditorOwnedFile: (path) =>

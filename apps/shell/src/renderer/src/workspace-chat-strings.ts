@@ -1,4 +1,22 @@
 import type { Lang } from '@genoffice/i18n'
+import type { AgentSessionBudget } from '@genoffice/agent-core'
+
+export function runLimitsLabel(
+  budget: Pick<AgentSessionBudget, 'maxTurns' | 'runTimeoutMs'>,
+  zh: boolean,
+): string {
+  const turns = budget.maxTurns
+    ? `${budget.maxTurns} ${zh ? '轮' : 'turns'}`
+    : zh
+      ? '轮数不限'
+      : 'Unlimited turns'
+  const time = budget.runTimeoutMs
+    ? `${budget.runTimeoutMs / 1000}s`
+    : zh
+      ? '总时长不限'
+      : 'No total time limit'
+  return [turns, time].join(' · ')
+}
 
 /** The Workspace Agent has its own surface because its event stream is not part
  * of the home-screen dictionary. Keep the copy small and deterministic: model
@@ -112,7 +130,7 @@ const EN: WorkspaceChatCopy = {
   focusWindow: 'Show Agent window',
   windowFailed: 'Agent unavailable · Retry',
   dockWindow: 'Dock beside editor',
-  toggleSidebar: 'Sessions and files',
+  toggleSidebar: 'History & files',
   hideKeepsRunning: 'Tasks continue when hidden, until you use Stop or quit the app.',
   statusDetails: 'Details',
   viewApproval: 'View approval',
@@ -224,7 +242,7 @@ const ZH: WorkspaceChatCopy = {
   focusWindow: '显示 Agent 独立窗口',
   windowFailed: 'Agent 打开失败 · 重试',
   dockWindow: '返回编辑器侧栏',
-  toggleSidebar: '会话与文件',
+  toggleSidebar: '历史与文件',
   hideKeepsRunning: '收起后任务继续；点击“停止”或退出应用才会中止。',
   statusDetails: '详情',
   viewApproval: '查看待批准操作',

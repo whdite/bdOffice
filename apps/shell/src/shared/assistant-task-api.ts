@@ -40,6 +40,7 @@ export interface AssistantTaskRequest {
   requiredResult: 'answer' | 'editor_change' | 'saved_artifact'
 }
 export interface AssistantTaskBudget {
+  limitsVersion?: 2
   maxAttempts: number
   maxActiveMs: number
   maxModelTurns: number
@@ -96,6 +97,7 @@ export interface AssistantTaskNotice {
 export interface AssistantTaskFeed {
   tasks: AssistantTaskView[]
   notices: AssistantTaskNotice[]
+  noticeSummary?: { unread: number; latest: number }
   throughCursor: number
   events?: Array<{
     cursor: number
@@ -114,6 +116,7 @@ export interface AssistantTasksApi {
   evidence(taskId: string): Promise<import('@genoffice/project-store').PortableResultRecord[]>
   control(input: AssistantTaskControl): Promise<AssistantTaskView>
   acknowledge(id: string): Promise<void>
+  acknowledgeThrough?(through: number, sessionId?: string): Promise<AssistantTaskFeed>
   answer(input: AssistantTaskAnswer): Promise<AssistantTaskView>
   openSession(taskId: string): Promise<void>
   openArtifact(sessionId: string, artifactId: string): Promise<void>
@@ -124,6 +127,7 @@ export const ASSISTANT_TASK_CHANNELS = {
   control: 'assistant-tasks:control',
   answer: 'assistant-tasks:answer',
   acknowledge: 'assistant-tasks:acknowledge',
+  acknowledgeThrough: 'assistant-tasks:acknowledge-through',
   openSession: 'assistant-tasks:open-session',
   openArtifact: 'assistant-tasks:open-artifact',
 } as const

@@ -118,7 +118,12 @@ export type {
 export { streamText } from './stream-text'
 export type { StreamTextOptions, StreamTextOutcome } from './stream-text'
 
-export { sessionBudget } from './session'
+export {
+  sessionBudget,
+  legacyDefaultLimits,
+  limitReached,
+  upgradeStoredSessionBudget,
+} from './session'
 export type {
   AgentSessionBudget,
   AgentSessionSnapshot,

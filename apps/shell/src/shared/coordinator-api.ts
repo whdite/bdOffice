@@ -7,6 +7,10 @@ export interface CoordinatorTaskRow {
   title: string
   status: string
   origin: Origin
+  sourceLabel: string
+  preview: string
+  unread: number
+  through: number
   stage: string
   revision: number
   version: number
@@ -36,8 +40,21 @@ export interface CoordinatorCatalogRow {
   owner?: string
   kind: string
 }
+export interface MessageActivity {
+  active: number
+  unread: number
+  latest: number
+}
 export interface CoordinatorApi {
-  activity(): Promise<{ enabled: boolean; active: number }>
+  activity(): Promise<MessageActivity & { enabled: boolean }>
+  markMessagesRead(through: number, jobId?: string, from?: number): Promise<MessageActivity>
+  messages(
+    jobId: string,
+    before?: number,
+  ): Promise<{
+    items: Array<{ cursor: number; ticket: number; text: string; files: string[] }>
+    before: number | null
+  }>
   state(): Promise<{
     enabled: boolean
     online: boolean

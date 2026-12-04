@@ -6,7 +6,17 @@ import {
   type WechatQuery,
 } from '../../shared/wechat-observations'
 
-export function BotWechatInbox({ api, bot, zh }: { api: BotApi; bot: string; zh: boolean }) {
+export function BotWechatInbox({
+  api,
+  bot,
+  zh,
+  onSettings,
+}: {
+  api: BotApi
+  bot: string
+  zh: boolean
+  onSettings: () => void
+}) {
   const [data, setData] = useState<WechatObservation>()
   const [search, setSearch] = useState(''),
     [chat, setChat] = useState(''),
@@ -90,6 +100,9 @@ export function BotWechatInbox({ api, bot, zh }: { api: BotApi; bot: string; zh:
     <section className="bot-wechat" aria-label={zh ? '微信收件' : 'WeChat inbox'}>
       <header>
         <h2>{zh ? '微信收件' : 'WeChat inbox'}</h2>
+        <button type="button" onClick={onSettings}>
+          {zh ? '管理桥接账号' : 'Manage bridge accounts'}
+        </button>
         <button type="button" disabled={busy} onClick={() => void read(applied.current)}>
           {zh ? '刷新' : 'Refresh'}
         </button>

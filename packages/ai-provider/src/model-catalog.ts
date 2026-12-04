@@ -1,7 +1,32 @@
-import type { AiModelCatalog, AiProviderConfig } from './types'
+import type { AiModelCatalog, AiProviderConfig, AiProviderId } from './types'
 
 export const MODEL_CATALOG_TTL_MS = 15 * 60 * 1000
 export const MAX_CATALOG_MODELS = 2000
+
+export function hasChatApiConnection(
+  provider: AiProviderId,
+  config: AiProviderConfig | undefined,
+): boolean {
+  if (!config) return false
+  return provider === 'custom'
+    ? !!modelCatalogBaseUrl(config.baseUrl ?? '')
+    : !!config.apiKey?.trim()
+}
+
+export function rememberManualModels(
+  config: AiProviderConfig,
+  meta: { models: string[]; defaultBaseUrl: string },
+  candidates: string[],
+): string[] {
+  const listed = new Set([
+    ...meta.models,
+    ...(usableModelCatalog(config, meta.defaultBaseUrl)?.models ?? []),
+  ])
+  return normalizeModelIds(
+    [...candidates.filter((id) => !listed.has(id)), ...(config.customModels ?? [])],
+    100,
+  )
+}
 
 export function isModelId(value: unknown): value is string {
   return (
@@ -47,7 +72,24 @@ export function normalizeModelCatalog(value: unknown): AiModelCatalog | undefine
     raw.fetchedAt <= 0
   )
     return undefined
-  return { baseUrl, models, fetchedAt: raw.fetchedAt }
+  const limits =
+    raw.outputLimits && typeof raw.outputLimits === 'object'
+      ? (raw.outputLimits as Record<string, unknown>)
+      : {}
+  const outputLimits = Object.fromEntries(
+    models.flatMap((id) => {
+      const cap = limits[id]
+      return typeof cap === 'number' && Number.isSafeInteger(cap) && cap > 0
+        ? [[id, cap] as const]
+        : []
+    }),
+  )
+  return {
+    baseUrl,
+    models,
+    fetchedAt: raw.fetchedAt,
+    ...(Object.keys(outputLimits).length ? { outputLimits } : {}),
+  }
 }
 
 export function usableModelCatalog(

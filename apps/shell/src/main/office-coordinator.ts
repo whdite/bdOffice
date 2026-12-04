@@ -5,6 +5,13 @@ import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { app, ipcMain, shell, type IpcMainInvokeEvent } from 'electron'
 import { coordinatorHome } from '@bigdogoffice/office-coordinator/local'
+import { CoordinatorLedger } from '@bigdogoffice/office-coordinator/ledger'
+import {
+  listPanelTasks,
+  markMessagesRead,
+  messageActivity,
+  panelMessages,
+} from '@bigdogoffice/office-coordinator/panel-inbox'
 import { localCall } from '@bigdogoffice/office-coordinator/ipc'
 import { bindingSchema, digest } from '@bigdogoffice/office-coordinator/protocol'
 import { COORDINATOR_CHANNEL } from '../shared/coordinator-api'
@@ -22,6 +29,9 @@ export function registerOfficeCoordinator(
     ? join(process.resourcesPath, 'office-coordinator')
     : resolve(app.getAppPath(), '../../packages/office-coordinator/dist')
   const entry = join(dist, 'host.mjs')
+  // The detached host can outlive a desktop update. Both versions share the same durable inbox.
+  let inbox: CoordinatorLedger | undefined
+  const panelLedger = () => (inbox ??= new CoordinatorLedger(join(home, 'coordinator.sqlite')))
   let published = false
   let worker: Promise<() => Promise<void>> | undefined,
     starting: Promise<void> | undefined,
@@ -117,8 +127,10 @@ export function registerOfficeCoordinator(
     guard(event)
     if (action === 'activity') {
       const on = await enabled()
-      const active = on ? await panel<number>('activity').catch(() => 0) : 0
-      return { enabled: on, active }
+      return {
+        enabled: on,
+        ...(on ? messageActivity(panelLedger()) : { active: 0, unread: 0, latest: 0 }),
+      }
     }
     if (action === 'state') {
       const on = await enabled()
@@ -133,6 +145,7 @@ export function registerOfficeCoordinator(
     }
     if (action === 'enable') {
       await start()
+      panelLedger()
       await writeFile(active, '1\n', { mode: 0o600 })
       return
     }
@@ -140,9 +153,25 @@ export function registerOfficeCoordinator(
       if (action === 'tasks') return []
       throw Error('Coordinator is not enabled.')
     }
+    if (action === 'tasks') return listPanelTasks(panelLedger())
+    if (action === 'messages') {
+      const { jobId, before } = z
+        .object({ jobId: z.string().min(1), before: z.number().int().positive().safe().optional() })
+        .parse(input)
+      return panelMessages(panelLedger(), jobId, before)
+    }
+    if (action === 'markMessagesRead') {
+      const { through, jobId, from } = z
+        .object({
+          through: z.number().int().positive().safe(),
+          jobId: z.string().min(1).optional(),
+          from: z.number().int().positive().safe().optional(),
+        })
+        .parse(input)
+      return markMessagesRead(panelLedger(), through, jobId, from)
+    }
     await start()
     if (action === 'gateway') return openGateway()
-    if (action === 'tasks') return panel('list')
     if (action === 'history') return panel('history', input)
     if (action === 'catalog') return panel('catalog')
     if (action === 'bind') {
@@ -189,9 +218,14 @@ export function registerOfficeCoordinator(
     throw Error('Unsupported coordinator request.')
   })
   void enabled()
-    .then((on) => (on ? start() : undefined))
+    .then((on) => {
+      if (!on) return
+      panelLedger()
+      return start()
+    })
     .catch((e) => console.error('[office-coordinator]', e.message))
   app.once('will-quit', () => {
+    inbox?.close()
     void worker?.then((stop) => stop()).catch(() => {})
   })
 }

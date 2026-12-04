@@ -111,6 +111,8 @@ import {
   isAiNetworkError,
   isAiOverloadedError,
   chatForProvider,
+  hasChatApiConnection,
+  mergeAiSettingsDraft,
   defaultAiSettings,
   activeProvider,
   resolveAiSettings,
@@ -199,7 +201,6 @@ import { uniquePathIn } from './file-name'
 import { mapBounded } from './map-bounded'
 // the shell imports it from here
 export { uniquePathIn }
-import { bareFileName } from './file-name'
 import {
   adoptLazyMediaHashes,
   forgetLazyMediaOwner,
@@ -8126,8 +8127,10 @@ export function registerAiIpc(account?: AiAccountRoute): void {
     return settings
   })
 
-  ipcMain.handle('ai:set-settings', (_event, settings: AiSettings) => {
-    saveAiSettings(settings)
+  ipcMain.handle('ai:set-settings', (_event, settings: AiSettings, original?: AiSettings) => {
+    saveAiSettings(
+      original ? mergeAiSettingsDraft(original, settings, readJson(SETTINGS_PATH(), {})) : settings,
+    )
   })
 
   ipcMain.handle('ai:stream', async (event, request: AiStreamRequest) => {
@@ -8141,7 +8144,7 @@ export function registerAiIpc(account?: AiAccountRoute): void {
     const send = (chunk: AiStreamChunk) => {
       if (!event.sender.isDestroyed()) event.sender.send('ai:stream-chunk', chunk)
     }
-    if (!config?.apiKey && !(provider === 'custom' && config?.baseUrl)) {
+    if (!hasChatApiConnection(provider, config)) {
       send({
         requestId,
         type: 'error',
@@ -8322,7 +8325,7 @@ export function registerAiIpc(account?: AiAccountRoute): void {
     const settings = resolveAiSettings(request.settings, defaultAiSettings())
     const provider = activeProvider(settings)
     const config = settings.providers[provider]
-    if (!config?.apiKey) {
+    if (!hasChatApiConnection(provider, config)) {
       return {
         ok: false,
         error: tm('errNoApiKey', { provider }),
@@ -8330,7 +8333,7 @@ export function registerAiIpc(account?: AiAccountRoute): void {
     }
     if (!config.model) return { ok: false, error: tm('errNoModel') }
     try {
-      const result = await chatForProvider(provider, config, system, user)
+      const result = await chatForProvider(provider, config, system, user, undefined, maxOutputTokensOf(settings))
       // the one-shot path reports HTTP failures as ok:false with the raw body —
       // replace capacity/rate-limit dumps with the localized "busy" message
       if (!result.ok && isAiOverloadedError(result.error)) {

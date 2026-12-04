@@ -24,7 +24,7 @@ import type {
 } from '../../shared/bot-api'
 import type { AgentSessionSummary, WorkspaceDescriptor } from '../../shared/workspace-agent-api'
 import { attachmentFileType } from '../../shared/workspace-file-types'
-import { windowFeedText } from '../../shared/wechat-observations'
+import { validWechatAccountId, windowFeedText } from '../../shared/wechat-observations'
 import { useI18n } from './locale'
 import { WorkspaceChat } from './WorkspaceChat'
 import { BotAutomations } from './BotAutomations'
@@ -44,6 +44,12 @@ const errorText = (error: unknown, zh: boolean) => {
       ? '这项内容刚有更新，请查看最新版本。'
       : 'This item changed. Review the current version.'
   if (message.includes('bot_disabled')) return zh ? '大狗 Bot 已关闭。' : 'BigDog Bot is off.'
+  if (message.includes('bot_invalid_wechat_account'))
+    return zh ? '请输入桥接工具显示的有效账号 ID。' : 'Enter a valid account ID from your bridge.'
+  if (message.includes('bot_account_not_bound') || message.includes('bot_receiver_changed'))
+    return zh
+      ? '接收端或绑定已变更，请查看当前账号列表。'
+      : 'The receiver or binding changed. Check the current account list.'
   if (message.includes('bot_workspace_changed'))
     return zh ? '工作区已切换，请重新打开 Bot。' : 'The workspace changed. Reopen the bot.'
   if (message.includes('bot_invalid_time'))
@@ -55,10 +61,14 @@ export function BotSettingsPane({ onOpen }: { onOpen: () => void }) {
   const { lang } = useI18n(),
     zh = chinese(lang)
   const api = window.bigDogBot
+  const bridgeState = zh
+    ? { online: '在线', offline: '离线', waiting: '等待首次上报' }
+    : { online: 'Online', offline: 'Offline', waiting: 'Waiting for first report' }
   const [settings, setSettings] = useState<BotSettings>()
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
-    [copied, setCopied] = useState(false)
+    [copied, setCopied] = useState<string | null>(null),
+    [accountDraft, setAccountDraft] = useState('')
   useEffect(() => {
     if (!api) return
     let active = true,
@@ -87,9 +97,38 @@ export function BotSettingsPane({ onOpen }: { onOpen: () => void }) {
     if (!api || busy) return
     setBusy(true)
     setError('')
-    setCopied(false)
+    setCopied(null)
     try {
       setSettings(await api.configure(patch))
+    } catch (e) {
+      setError(errorText(e, zh))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const copyConnection = async (accountId?: string) => {
+    if (!api || !settings?.receiverId) return
+    setError('')
+    try {
+      await api.copyConnection(
+        accountId ? { receiverId: settings.receiverId, accountId } : undefined,
+      )
+      setCopied(accountId ?? '')
+    } catch (e) {
+      setError(errorText(e, zh))
+    }
+  }
+  const changeAccount = async (accountId: string, action: 'bind' | 'unbind') => {
+    if (!api || !settings?.receiverId || busy) return
+    setBusy(true)
+    setCopied(null)
+    setError('')
+    try {
+      setSettings(await api.setWechatAccount(settings.receiverId, accountId, action))
+      if (action === 'bind') {
+        setAccountDraft('')
+        await copyConnection(accountId)
+      }
     } catch (e) {
       setError(errorText(e, zh))
     } finally {
@@ -143,10 +182,10 @@ export function BotSettingsPane({ onOpen }: { onOpen: () => void }) {
           </div>
         </div>
         <div className="bot-lab-art" aria-hidden="true">
-          <DogIllustration scene="inspect" className="bot-lab-dog" />
+          <DogIllustration scene="welcome" className="bot-lab-dog" />
         </div>
       </div>
-      <article className="bot-connection-card" data-connected={!!settings?.receiving}>
+      <article className="bot-connection-card" data-connected={!!settings?.endpoint}>
         <div className="bot-connection-head">
           <span className="bot-connector-symbol">
             <PlugConnected20Regular aria-hidden="true" />
@@ -172,15 +211,13 @@ export function BotSettingsPane({ onOpen }: { onOpen: () => void }) {
             <p className="bot-wire-status" data-failed={!!settings.receiveError}>
               <span aria-hidden="true" className="bot-signal" />
               {settings.receiveError ||
-                (settings.accounts.length
-                  ? settings.accounts.join(' · ')
-                  : settings.windowFeed
-                    ? windowFeedText(settings.windowFeed, zh)
-                    : zh
-                      ? settings.desktopWatch === false
-                        ? '接收端已就绪，可开启下方的可见会话跟踪'
-                        : '等待本机代理连接'
-                      : 'Waiting for a local bridge')}
+                (settings.endpoint
+                  ? zh
+                    ? 'Webhook 接收端已就绪'
+                    : 'Webhook receiver ready'
+                  : zh
+                    ? '正在启动接收端'
+                    : 'Starting receiver')}
             </p>
             {settings.desktopWatch !== undefined && (
               <label className="bot-watch-option">
@@ -193,25 +230,89 @@ export function BotSettingsPane({ onOpen }: { onOpen: () => void }) {
                 {zh ? '跟踪可见会话（含本机文字识别）' : 'Watch visible chats with local OCR'}
               </label>
             )}
+            {settings.windowFeed && <small>{windowFeedText(settings.windowFeed, zh)}</small>}
+            {settings.receiverId && (
+              <section
+                className="bot-bridge-accounts"
+                aria-label={zh ? '微信桥接账号' : 'WeChat bridge accounts'}
+              >
+                <h5>{zh ? '微信桥接账号' : 'WeChat bridge accounts'}</h5>
+                <p>
+                  {zh
+                    ? '用下方的本机连接凭据接入桥接后，账号会自动出现。要单独绑定，填写桥接工具显示的账号 ID，再把专用凭据粘贴到该工具。'
+                    : 'Use the local connection credentials below to register reporting accounts automatically. To bind one account, enter its ID and paste its credentials into your bridge.'}
+                </p>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    void changeAccount(accountDraft.trim(), 'bind')
+                  }}
+                >
+                  <input
+                    aria-label={zh ? '微信桥接账号 ID' : 'WeChat bridge account ID'}
+                    placeholder={zh ? '桥接账号 ID' : 'Bridge account ID'}
+                    maxLength={300}
+                    autoComplete="off"
+                    value={accountDraft}
+                    onChange={(e) => setAccountDraft(e.target.value)}
+                  />
+                  <button
+                    type="submit"
+                    className="set-btn"
+                    disabled={
+                      busy || !settings.endpoint || !validWechatAccountId(accountDraft.trim())
+                    }
+                  >
+                    {zh ? '绑定并复制凭据' : 'Bind and copy credentials'}
+                  </button>
+                </form>
+                {settings.boundAccounts.map(({ accountId, status }) => (
+                  <div
+                    className="bot-bridge-account"
+                    key={accountId}
+                    role="group"
+                    aria-label={accountId}
+                  >
+                    <span className="bot-bridge-id">{accountId}</span>
+                    <span className="bot-bridge-state" data-state={status} role="status">
+                      {bridgeState[status]}
+                    </span>
+                    <button
+                      type="button"
+                      className="set-btn"
+                      disabled={busy || !settings.endpoint}
+                      onClick={() => void copyConnection(accountId)}
+                    >
+                      {copied === accountId
+                        ? zh
+                          ? '已复制'
+                          : 'Copied'
+                        : zh
+                          ? '复制专用凭据'
+                          : 'Copy account credentials'}
+                    </button>
+                    <button
+                      type="button"
+                      className="set-btn"
+                      disabled={busy}
+                      onClick={() => void changeAccount(accountId, 'unbind')}
+                    >
+                      {zh ? '解除绑定' : 'Unbind'}
+                    </button>
+                  </div>
+                ))}
+              </section>
+            )}
             {settings.endpoint && (
               <div className="bot-endpoint">
                 <code>{settings.endpoint}</code>
-                <button
-                  type="button"
-                  className="set-btn"
-                  onClick={() =>
-                    void api
-                      ?.copyConnection()
-                      .then(() => setCopied(true))
-                      .catch((e) => setError(errorText(e, zh)))
-                  }
-                >
-                  {copied ? (
+                <button type="button" className="set-btn" onClick={() => void copyConnection()}>
+                  {copied === '' ? (
                     <Checkmark16Regular aria-hidden="true" />
                   ) : (
                     <Copy16Regular aria-hidden="true" />
                   )}
-                  {copied
+                  {copied === ''
                     ? zh
                       ? '已复制'
                       : 'Copied'
@@ -257,10 +358,12 @@ const choiceText = {
 export function BotHome({
   onClose,
   onModels,
+  onWechatSettings,
   noticeOpen,
 }: {
   onClose: () => void
   onModels: () => void
+  onWechatSettings: () => void
   noticeOpen?: number
 }) {
   const { lang } = useI18n(),
@@ -619,7 +722,15 @@ export function BotHome({
           }}
         />
       )}
-      {tab === 'wechat' && home && <BotWechatInbox key={home.id} api={api} bot={home.id} zh={zh} />}
+      {tab === 'wechat' && home && (
+        <BotWechatInbox
+          key={home.id}
+          api={api}
+          bot={home.id}
+          zh={zh}
+          onSettings={onWechatSettings}
+        />
+      )}
       {tab === 'automations' && home && (
         <BotAutomations home={home} zh={zh} busy={busy} perform={perform} />
       )}

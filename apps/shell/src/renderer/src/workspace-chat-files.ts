@@ -8,8 +8,61 @@ export type ChatReferenceFile = Pick<WorkspaceFileEntry, 'path' | 'name' | 'type
 export function referencePathKey(path: string, root = ''): string {
   let full = path.replace(/\\/g, '/')
   if (!/^(?:[a-z]:\/|\/)/i.test(full)) full = `${root.replace(/\\/g, '/')}/${full}`
+  const windows = /^(?:[a-z]:\/|\/\/)/i.test(full)
   full = full.replace(/\/\.\//g, '/').replace(/\/$/, '')
-  return /^(?:[a-z]:\/|\/\/)/i.test(full) ? full.toLowerCase() : full
+  return windows ? full.toLowerCase() : full
+}
+
+/** Keep a registered file in its physical workspace folder even after opening it in an editor. */
+export function relativeWorkspacePath(path: string, root: string): string | undefined {
+  const normalized = path.replace(/\\/g, '/').replace(/\/\.\//g, '/')
+  if (!/^(?:[a-z]:\/|\/)/i.test(normalized)) return normalized.replace(/^\.\//, '')
+  if (!root) return undefined
+  const prefix =
+    root
+      .replace(/\\/g, '/')
+      .replace(/\/\.\//g, '/')
+      .replace(/\/+$/, '') + '/'
+  const within = /^(?:[a-z]:\/|\/\/)/i.test(prefix)
+    ? normalized.toLowerCase().startsWith(prefix.toLowerCase())
+    : normalized.startsWith(prefix)
+  return within ? normalized.slice(prefix.length) : undefined
+}
+
+export function workspaceNavigationFiles(
+  files: readonly WorkspaceFileEntry[],
+  references: readonly ChatReferenceFile[],
+  root: string,
+) {
+  const seen = new Set(references.map((file) => referencePathKey(file.path, root)))
+  const local: WorkspaceFileEntry[] = [],
+    external: WorkspaceFileEntry[] = []
+  const roots = new Set<string>()
+  for (const file of files) {
+    const key = referencePathKey(file.path, root)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const relative = relativeWorkspacePath(file.path, root)
+    if (file.registered && relative === undefined) {
+      external.push(file)
+      if (file.directory) roots.add(key)
+    } else {
+      local.push(
+        relative !== undefined && relative !== file.path ? { ...file, path: relative } : file,
+      )
+    }
+  }
+  return {
+    local,
+    external: external.filter((file) => {
+      let path = referencePathKey(file.path)
+      for (let slash = path.lastIndexOf('/'); slash > 0; slash = path.lastIndexOf('/')) {
+        path = path.slice(0, slash)
+        if (roots.has(path)) return false
+      }
+      return true
+    }),
+  }
 }
 
 export function sessionReferenceFiles(paths: readonly string[]): ChatReferenceFile[] {

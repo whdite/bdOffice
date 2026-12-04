@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ManagedProject,
   ManagedSessionMeta,
@@ -6,8 +6,23 @@ import type {
   SessionView,
 } from '@genoffice/project-store'
 import './managed-sessions.css'
+import { runLimitsLabel } from './workspace-chat-strings'
 import { DogIllustration } from './DogIllustration'
 import { SessionMutationDraft, sessionMutationError, type SessionChange } from './session-mutations'
+import {
+  ChevronRight16Regular,
+  Dismiss16Regular,
+  Folder16Regular,
+  FolderOpen16Regular,
+} from '@fluentui/react-icons'
+import {
+  sessionProjectKey as projectKey,
+  sessionBranchKey as parentKey,
+  setNavigationOpen,
+  useNavigationDisclosure,
+  useNavigationSearch,
+} from './navigation-disclosure'
+import { sessionSubtreeIds, sessionTreeRows } from './session-tree'
 
 declare global {
   interface Window {
@@ -15,21 +30,7 @@ declare global {
   }
 }
 
-export function sessionTreeRows(
-  sessions: ManagedSessionMeta[],
-): Array<{ meta: ManagedSessionMeta; depth: number }> {
-  const ids = new Set(sessions.map((s) => s.id)),
-    seen = new Set<string>(),
-    rows: Array<{ meta: ManagedSessionMeta; depth: number }> = []
-  const visit = (meta: ManagedSessionMeta, depth: number) => {
-    if (seen.has(meta.id)) return
-    seen.add(meta.id)
-    rows.push({ meta, depth })
-    for (const child of sessions.filter((s) => s.parentId === meta.id)) visit(child, depth + 1)
-  }
-  for (const root of sessions.filter((s) => !s.parentId || !ids.has(s.parentId))) visit(root, 0)
-  return rows
-}
+export { sessionTreeRows } from './session-tree'
 
 export function ManagedSessionsPanel({
   lang,
@@ -53,8 +54,15 @@ export function ManagedSessionsPanel({
   const [sessions, setSessions] = useState<ManagedSessionMeta[]>([])
   const [project, setProject] = useState('')
   const [state, setState] = useState<'active' | 'archived' | 'trashed'>('active')
-  const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<string | null>(null)
+  const disclosure = useNavigationDisclosure()
+  const {
+    query,
+    filter,
+    setQuery,
+    expanded: treeOpen,
+    setExpanded,
+  } = useNavigationSearch(disclosure)
+  const [selected, setSelected] = useState<string | null>(currentSessionId ?? null)
   const [view, setView] = useState<SessionView | null>(null)
   const [name, setName] = useState(''),
     [markdown, setMarkdown] = useState('')
@@ -135,23 +143,47 @@ export function ManagedSessionsPanel({
         previous?.session.meta.id === current.session.meta.id ? { ...previous, version } : previous,
       )
   }
-  const visible = sessions.filter(
-    (s) =>
-      s.state === state &&
-      (!project || s.projectId === project) &&
-      (!query ||
-        `${s.title} ${s.summaryPreview}`.toLocaleLowerCase().includes(query.toLocaleLowerCase())),
-  )
-  const meta = sessions.find((s) => s.id === selected) ?? view?.session.meta
-  const active = meta?.state === 'active',
-    running = meta?.phase === 'running'
+  const visible = sessions.filter((s) => s.state === state && (!project || s.projectId === project))
   const currentProject = projects.find((p) => p.id === project)
   const projectLabel = (p: ManagedProject) =>
     p.id === 'default' && p.name === 'Unassigned' ? label('未分类', 'Unassigned') : p.name
+  const grouped = new Map<string, ManagedSessionMeta[]>()
+  for (const s of visible) {
+    const group = grouped.get(s.projectId) ?? []
+    group.push(s)
+    grouped.set(s.projectId, group)
+  }
+  const groups = projects
+    .filter((p) => !project || p.id === project)
+    .map((p) => {
+      const members = grouped.get(p.id) ?? []
+      const projectMatches = projectLabel(p).toLocaleLowerCase().includes(filter)
+      const matches = (s: ManagedSessionMeta) =>
+        projectMatches || (s.title + ' ' + s.summaryPreview).toLocaleLowerCase().includes(filter)
+      const rows = sessionTreeRows(
+        members,
+        (id) => treeOpen(parentKey(id)),
+        filter ? matches : undefined,
+      )
+      return { project: p, rows, count: filter ? members.filter(matches).length : members.length }
+    })
+    .filter((g) => g.rows.length)
+  const meta = visible.find((s) => s.id === selected)
+  const active = meta?.state === 'active',
+    running = meta?.phase === 'running'
+  const subtree = useMemo(() => sessionSubtreeIds(sessions, selected), [sessions, selected])
+  const validParent = (s: ManagedSessionMeta) =>
+    s.projectId === targetProject && s.state === 'active' && !subtree.has(s.id)
   const create = async (parentId?: string) => {
     const m = await api.create(parentId ? meta?.projectId : project || 'default', parentId)
     setState('active')
     setSelected(m.id)
+    setQuery('')
+    const parents = [projectKey(m.projectId)]
+    const byId = new Map(sessions.map((s) => [s.id, s]))
+    for (let id = parentId; id && !parents.includes(parentKey(id)); id = byId.get(id)?.parentId)
+      parents.push(parentKey(id))
+    setNavigationOpen(parents, true)
     if (parentId) setProject(m.projectId)
   }
   const resume = async () => {
@@ -161,24 +193,30 @@ export function ManagedSessionsPanel({
     if (result.sessionId) await onResume(result.sessionId)
     onClose()
   }
+  const classifyChanged =
+    !!meta && (targetProject !== meta.projectId || parent !== (meta.parentId ?? ''))
   return (
     <section
       className="managed-sessions"
       role="region"
-      aria-label={label('Session 管理', 'Session management')}
+      aria-label={label('会话管理', 'Session management')}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && !busy && !e.nativeEvent.isComposing) {
+          e.stopPropagation()
+          const details = (e.target as HTMLElement).closest('details[open]')
+          if (details) {
+            ;(details as HTMLDetailsElement).open = false
+            details.querySelector('summary')?.focus()
+          } else onClose()
+        }
+      }}
     >
       <header>
         <div>
-          <strong>{label('Session 管理', 'Session management')}</strong>
-          <small>
-            {label(
-              '项目可独立于文件夹；回收站始终保留，直到你手动销毁。',
-              'Projects work without folders. Recycle bin items stay until you destroy them manually.',
-            )}
-          </small>
+          <strong>{label('会话管理', 'Session management')}</strong>
         </div>
         <button onClick={onClose} aria-label={label('关闭管理', 'Close manager')}>
-          ×
+          <Dismiss16Regular aria-hidden="true" />
         </button>
       </header>
       <div className="managed-session-project">
@@ -197,50 +235,55 @@ export function ManagedSessionsPanel({
             </option>
           ))}
         </select>
-        <input
-          aria-label={label('项目名称', 'Project name')}
-          placeholder={label('项目名称', 'Project name')}
-          maxLength={160}
-          value={projectName}
-          onChange={(e) => setProjectName(e.target.value)}
-        />
-        <button
-          disabled={busy || !projectName.trim()}
-          onClick={() =>
-            void run(async () => {
-              const p = await api.createProject(projectName)
-              setProject(p.id)
-              setProjectName('')
-            })
-          }
-        >
-          {label('新建项目', 'New project')}
-        </button>
-        {project && (
-          <button
-            disabled={busy || !projectName.trim()}
-            onClick={() => void run(() => api.renameProject(project, projectName))}
-          >
-            {label('项目改名', 'Rename project')}
-          </button>
-        )}
-        {project && (
-          <button
-            disabled={busy}
-            title={currentProject?.folder}
-            onClick={() => void run(() => api.bindProjectFolder(project))}
-          >
-            {label('关联文件夹', 'Connect folder')}
-          </button>
-        )}
-        <button disabled={busy} onClick={onFolder}>
-          {label('选择文件夹工作区', 'Choose folder workspace')}
-        </button>
-        {currentProject && (
-          <small>
-            {currentProject.folder ?? label('文件由应用自动管理', 'Files managed by the app')}
-          </small>
-        )}
+        <details className="managed-project-options">
+          <summary>{label('项目设置', 'Project settings')}</summary>
+          <div className="managed-project-controls">
+            <input
+              aria-label={label('项目名称', 'Project name')}
+              placeholder={label('项目名称', 'Project name')}
+              maxLength={160}
+              value={projectName}
+              onChange={(e) => setProjectName(e.target.value)}
+            />
+            <button
+              disabled={busy || !projectName.trim()}
+              onClick={() =>
+                void run(async () => {
+                  const p = await api.createProject(projectName)
+                  setProject(p.id)
+                  setProjectName('')
+                })
+              }
+            >
+              {label('新建项目', 'New project')}
+            </button>
+            {project && (
+              <button
+                disabled={busy || !projectName.trim()}
+                onClick={() => void run(() => api.renameProject(project, projectName))}
+              >
+                {label('项目改名', 'Rename project')}
+              </button>
+            )}
+            {project && (
+              <button
+                disabled={busy}
+                title={currentProject?.folder}
+                onClick={() => void run(() => api.bindProjectFolder(project))}
+              >
+                {label('关联文件夹', 'Connect folder')}
+              </button>
+            )}
+            <button disabled={busy} onClick={onFolder}>
+              {label('选择文件夹工作区', 'Choose folder workspace')}
+            </button>
+            {currentProject && (
+              <small>
+                {currentProject.folder ?? label('文件由应用自动管理', 'Files managed by the app')}
+              </small>
+            )}
+          </div>
+        </details>
       </div>
       <div className="managed-session-toolbar">
         <select
@@ -285,7 +328,7 @@ export function ManagedSessionsPanel({
       {notice && <p role="status">{notice}</p>}
       <div className="managed-session-body" aria-busy={busy}>
         <nav aria-label={label('会话列表', 'Sessions')}>
-          {!visible.length && (
+          {!groups.length && (
             <div className="managed-session-empty">
               {!error && (
                 <div className="managed-session-empty-illustration">
@@ -302,31 +345,82 @@ export function ManagedSessionsPanel({
               </p>
             </div>
           )}
-          {sessionTreeRows(visible).map(({ meta: m, depth }) => (
-            <button
-              key={m.id}
-              className={selected === m.id ? 'selected' : ''}
-              style={{ paddingInlineStart: 12 + Math.min(depth, 8) * 14 }}
-              onClick={() => setSelected(m.id)}
-            >
-              <strong>
-                {depth > 0 ? '↳ ' : ''}
-                {m.title}
-              </strong>
-              <small>
-                {m.kind === 'file' ? label('文件 AI', 'File AI') : label('AI 大狗', 'AI BigDog')} ·{' '}
-                {m.phase === 'running' ? label('运行中', 'Running') : label('已保存', 'Saved')}
-              </small>
-              <small>
-                {projects.find((p) => p.id === m.projectId) &&
-                  projectLabel(projects.find((p) => p.id === m.projectId)!)}{' '}
-                · {new Date(m.updatedAt).toLocaleString()}
-              </small>
-            </button>
-          ))}
+          {groups.map((g) => {
+            const key = projectKey(g.project.id),
+              open = treeOpen(key)
+            return (
+              <div key={g.project.id} className="managed-tree-group">
+                <button
+                  type="button"
+                  className="ai-nav-group-heading"
+                  aria-expanded={open}
+                  onClick={() => setExpanded([key], !open)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                      e.preventDefault()
+                      setExpanded([key], e.key === 'ArrowRight')
+                    }
+                  }}
+                >
+                  <ChevronRight16Regular className="ai-nav-chevron" />
+                  {open ? <FolderOpen16Regular /> : <Folder16Regular />}
+                  <span>{projectLabel(g.project)}</span>
+                  <small>{g.count}</small>
+                </button>
+                {open &&
+                  g.rows.map(({ meta: m, depth, hasChildren }) => {
+                    const k = parentKey(m.id),
+                      expanded = treeOpen(k)
+                    return (
+                      <div
+                        key={m.id}
+                        className="managed-tree-row"
+                        style={{ paddingInlineStart: Math.min(depth, 8) * 12 }}
+                      >
+                        {hasChildren ? (
+                          <button
+                            type="button"
+                            className="ai-nav-branch"
+                            aria-expanded={expanded}
+                            aria-label={
+                              (expanded ? label('收起', 'Collapse') : label('展开', 'Expand')) +
+                              ' ' +
+                              m.title
+                            }
+                            onClick={() => setExpanded([k], !expanded)}
+                          >
+                            <ChevronRight16Regular className="ai-nav-chevron" />
+                          </button>
+                        ) : (
+                          <span className="managed-branch-spacer" />
+                        )}
+                        <button
+                          type="button"
+                          className={selected === m.id ? 'selected' : ''}
+                          aria-current={selected === m.id ? 'true' : undefined}
+                          onClick={() => setSelected(m.id)}
+                          title={m.title}
+                        >
+                          <strong>{m.title}</strong>
+                          <small>
+                            {m.kind === 'file'
+                              ? label('文件 AI', 'File AI')
+                              : label('AI 大狗', 'AI BigDog')}{' '}
+                            ·{' '}
+                            {m.phase === 'running'
+                              ? label('运行中', 'Running')
+                              : new Date(m.updatedAt).toLocaleDateString()}
+                          </small>
+                        </button>
+                      </div>
+                    )
+                  })}
+              </div>
+            )
+          })}
         </nav>
         <div className="managed-session-detail">
-          {!view || !meta ? (
+          {!view || !meta || view.session.meta.id !== meta.id ? (
             <p>
               {label(
                 '选择会话查看摘要、预算及恢复入口。',
@@ -350,7 +444,11 @@ export function ManagedSessionsPanel({
                   </button>
                 )}
                 {active && (
-                  <button disabled={busy} onClick={() => void run(resume)}>
+                  <button
+                    className="managed-primary"
+                    disabled={busy}
+                    onClick={() => void run(resume)}
+                  >
                     {label('继续会话', 'Continue session')}
                   </button>
                 )}
@@ -367,61 +465,69 @@ export function ManagedSessionsPanel({
                     {label('新建子会话', 'New child session')}
                   </button>
                 )}
-                {meta.state !== 'trashed' && (
-                  <button
-                    disabled={busy || running}
-                    onClick={() =>
-                      void run(() => changeSession({ kind: 'archive', archived: active }))
-                    }
-                  >
-                    {active ? label('归档', 'Archive') : label('取消归档', 'Unarchive')}
-                  </button>
-                )}
-                {meta.state !== 'trashed' && (
-                  <button
-                    disabled={busy || running}
-                    onClick={() => void run(() => changeSession({ kind: 'trash' }))}
-                  >
-                    {label('移至回收站', 'Move to recycle bin')}
-                  </button>
-                )}
                 {meta.state === 'trashed' && (
-                  <>
-                    <button
-                      disabled={busy}
-                      onClick={() => void run(() => changeSession({ kind: 'restore' }))}
-                    >
-                      {label('恢复', 'Restore')}
-                    </button>
-                    <button
-                      className="danger"
-                      disabled={busy}
-                      onClick={() =>
-                        void run(async () => {
-                          if (await api.destroy(meta.id)) {
-                            setSelected(null)
-                            setView(null)
-                          }
-                        })
-                      }
-                    >
-                      {label('永久销毁…', 'Destroy permanently…')}
-                    </button>
-                  </>
-                )}
-                {meta.state !== 'trashed' && (
                   <button
-                    disabled={busy || running}
-                    onClick={() =>
-                      void run(async () => {
-                        const path = await api.exportSession(meta.id)
-                        if (path) setNotice(label('已导出：', 'Exported: ') + path)
-                      })
-                    }
+                    className="managed-primary"
+                    disabled={busy}
+                    onClick={() => void run(() => changeSession({ kind: 'restore' }))}
                   >
-                    {label('导出 MD + JSON', 'Export MD + JSON')}
+                    {label('恢复', 'Restore')}
                   </button>
                 )}
+                <details className="managed-session-more" key={meta.id + meta.state}>
+                  <summary>{label('更多操作', 'More actions')}</summary>
+                  <div className="managed-secondary-actions">
+                    {meta.state !== 'trashed' && (
+                      <button
+                        disabled={busy || running}
+                        onClick={() =>
+                          void run(() => changeSession({ kind: 'archive', archived: active }))
+                        }
+                      >
+                        {active ? label('归档', 'Archive') : label('取消归档', 'Unarchive')}
+                      </button>
+                    )}
+                    {meta.state !== 'trashed' && (
+                      <button
+                        disabled={busy || running}
+                        onClick={() => void run(() => changeSession({ kind: 'trash' }))}
+                      >
+                        {label('移至回收站', 'Move to recycle bin')}
+                      </button>
+                    )}
+                    {meta.state === 'trashed' && (
+                      <>
+                        <button
+                          className="danger"
+                          disabled={busy}
+                          onClick={() =>
+                            void run(async () => {
+                              if (await api.destroy(meta.id)) {
+                                setSelected(null)
+                                setView(null)
+                              }
+                            })
+                          }
+                        >
+                          {label('永久销毁…', 'Destroy permanently…')}
+                        </button>
+                      </>
+                    )}
+                    {meta.state !== 'trashed' && (
+                      <button
+                        disabled={busy || running}
+                        onClick={() =>
+                          void run(async () => {
+                            const path = await api.exportSession(meta.id)
+                            if (path) setNotice(label('已导出：', 'Exported: ') + path)
+                          })
+                        }
+                      >
+                        {label('导出 MD + JSON', 'Export MD + JSON')}
+                      </button>
+                    )}
+                  </div>
+                </details>
               </div>
               <label>
                 {label('会话名称', 'Session name')}
@@ -433,7 +539,9 @@ export function ManagedSessionsPanel({
                 />
               </label>
               <button
-                disabled={busy || !name.trim() || meta.state === 'trashed'}
+                disabled={
+                  busy || !name.trim() || name.trim() === meta.title || meta.state === 'trashed'
+                }
                 onClick={() => void run(() => changeSession({ kind: 'rename', title: name }))}
               >
                 {label('保存名称', 'Save name')}
@@ -459,20 +567,15 @@ export function ManagedSessionsPanel({
                   {label('上级会话', 'Parent session')}
                   <select value={parent} onChange={(e) => setParent(e.target.value)}>
                     <option value="">{label('顶层会话', 'Top level')}</option>
-                    {sessions
-                      .filter(
-                        (s) =>
-                          s.id !== meta.id && s.projectId === targetProject && s.state === 'active',
-                      )
-                      .map((s) => (
-                        <option key={s.id} value={s.id}>
-                          {s.title}
-                        </option>
-                      ))}
+                    {sessions.filter(validParent).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <button
-                  disabled={busy || running || meta.state === 'trashed'}
+                  disabled={busy || running || meta.state === 'trashed' || !classifyChanged}
                   onClick={() =>
                     void run(() =>
                       changeSession({
@@ -487,10 +590,9 @@ export function ManagedSessionsPanel({
                 </button>
               </div>
               <small className="managed-session-budget">
-                {label('运行预算', 'Run budget')}: {view.session.context.budget.maxTurns}{' '}
-                {label('轮', 'turns')} · {view.session.context.budget.maxHistory}{' '}
-                {label('条上下文', 'context messages')} ·{' '}
-                {Math.round(view.session.context.budget.runTimeoutMs / 1000)}s<br />
+                {label('运行预算', 'Run budget')}: {runLimitsLabel(view.session.context.budget, zh)}{' '}
+                · {view.session.context.budget.maxHistory} {label('条上下文', 'context messages')}
+                <br />
                 {label(
                   '恢复对话上下文；可在任务记录中继续符合条件的中断任务，执行前会重新检查。',
                   'Restores conversation context. Eligible interrupted tasks can continue from task history after revalidation.',

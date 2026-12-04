@@ -834,6 +834,47 @@
 .bot-watch-option input {
   margin: 0;
 }
+.bot-bridge-accounts {
+  display: grid;
+  gap: 9px;
+  padding-block: 12px;
+  border-block: 1px solid var(--border);
+}
+.bot-bridge-accounts h5,
+.bot-bridge-accounts p {
+  margin: 0;
+}
+.bot-bridge-accounts h5 {
+  font-size: 13px;
+}
+.bot-bridge-accounts p,
+.bot-bridge-state {
+  color: var(--text-secondary);
+}
+.bot-bridge-accounts form,
+.bot-bridge-account {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.bot-bridge-accounts input {
+  flex: 1 1 160px;
+  min-width: 0;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.bot-bridge-id {
+  flex: 1 1 100px;
+  overflow-wrap: anywhere;
+}
+.bot-bridge-state[data-state='online'] {
+  color: var(--bot-ink);
+}
 .bot-endpoint {
   gap: 6px;
   justify-content: space-between;

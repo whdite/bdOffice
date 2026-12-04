@@ -437,7 +437,7 @@ export const strings = {
     setAiTestOk: '连接成功',
     setAiTestFail: '连接失败',
     setAiMaxTokens: '单次输出上限（tokens）',
-    setAiMaxTokensDesc: '思考和回复共用此预算。回复为空或被截断时可调大。',
+    setAiMaxTokensDesc: '留空跟随模型。填写正整数可限制每次回复的输出。',
     setSecAiMedia: '生图、媒体与搜索',
     setAiMediaGensparkHint: '生图与图片/视频解析使用 Genspark 账号登录。',
     setAiSearchGensparkHint:
@@ -1031,7 +1031,7 @@ export const strings = {
     setAiTestFail: 'Connection failed',
     setAiMaxTokens: 'Max output tokens',
     setAiMaxTokensDesc:
-      'Thinking and answers share this budget. Increase it if replies are empty or cut off.',
+      'Leave blank to use the model’s output limit. Enter a positive integer to cap each response.',
     setSecAiMedia: 'AI Media & Search',
     setAiMediaGensparkHint: 'Image generation and image/video analysis use your Genspark sign-in.',
     setAiSearchGensparkHint:
@@ -13915,7 +13915,7 @@ export const strings = {
     setAiTestFail: '連線失敗',
     setAiMaxTokens: '單次輸出上限（tokens）',
     setAiMaxTokensDesc:
-      '一次回合的輸出預算。推理模型會先消耗預算用於思考，預算用畢時回覆可能變成空白，遇到此情況請調高本項。',
+      '留空跟隨模型。填寫正整數可限制每次回覆的輸出。',
     setSecAiMedia: '生圖、媒體與搜尋',
     setAiMediaGensparkHint: '生圖與圖片/影片解析使用 Genspark 帳號登入。',
     setAiSearchGensparkHint:

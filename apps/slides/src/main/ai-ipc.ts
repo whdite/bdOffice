@@ -29,15 +29,14 @@ import {
   setAiUserAgent,
   setRescueFetch,
   streamForProvider,
+  hasChatApiConnection,
   type AiSettings,
   type AiStreamChunk,
   type AiStreamRequest,
   type LegacyAiSettings,
 } from '@genoffice/ai-provider'
 import {
-  abortOnDestroyed,
   fetchRemoteImage,
-  readBodyCapped,
   writeJsonAtomic,
   restrictFileToOwner,
 } from '@genoffice/electron-utils'
@@ -194,7 +193,7 @@ export function registerAiIpc(): void {
     const send = (chunk: AiStreamChunk) => {
       if (!event.sender.isDestroyed()) event.sender.send('ai:stream-chunk', chunk)
     }
-    if (!config || (provider !== 'codex' && !config.apiKey)) {
+    if (!config || (provider !== 'codex' && !hasChatApiConnection(provider, config))) {
       send({
         requestId,
         type: 'error',

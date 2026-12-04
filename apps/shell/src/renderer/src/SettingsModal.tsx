@@ -5,13 +5,13 @@ import {
   AI_CUSTOM_FONT_MIN_PX,
   DEFAULT_AI_PANEL_PREFS,
   Dropdown,
+  withAiModelSelection,
   aiPanelFontPx,
   clampAiCustomFontSize,
 } from '@genoffice/ui'
 import type { AiFontSize, AiPanelPrefs, AiPanelSide } from '@genoffice/ui'
 import {
   DEFAULT_MAX_OUTPUT_TOKENS,
-  MAX_MAX_OUTPUT_TOKENS,
   MIN_MAX_OUTPUT_TOKENS,
   clampMaxOutputTokens,
   AI_IMAGE_PROVIDERS,
@@ -19,6 +19,7 @@ import {
   resolveAiSearchSettings,
   imageConfigurationError,
   invalidApiKey,
+  hasChatApiConnection,
   imageProviderMeta,
   resolveImageSettings,
 } from '@genoffice/ai-provider/browser'
@@ -26,6 +27,10 @@ import type { AiImageProviderConfig, AiImageProviderId, AiSettings } from '@geno
 import { aiModelCopy } from './ai-model-copy'
 import { settingsCopy } from './settings-copy'
 import { ApiModelPicker } from './ApiModelPicker'
+import { sessionBudget } from '@genoffice/agent-core'
+import { runLimitsLabel } from './workspace-chat-strings'
+import { ConfiguredModels } from './settings/ConfiguredModels'
+import { AccountLimits, ModelUsagePanel } from './settings/ModelUsagePanel'
 import { useI18n } from './locale'
 import type { StringKey, TFunc } from './locale'
 import type { AiCatalogEntry, UiTheme } from '../../shared/home-api'
@@ -283,6 +288,8 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
   const [snapshot, setSnapshot] = useState<RuntimeProvidersSnapshot | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [refreshRevision, setRefreshRevision] = useState(0)
+  const [readingLimits, setReadingLimits] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -293,23 +300,28 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
         alive = false
       }
     }
-    void getRuntimeProviders()
+    setReadingLimits(page === 'accounts')
+    void getRuntimeProviders(page === 'accounts')
       .then((value) => {
-        if (alive) setSnapshot(value)
+        if (alive) { setSnapshot(value); setError(null) }
       })
       .catch((reason) => {
         if (alive) setError(accountErrorText(reason, lang))
       })
+      .finally(() => { if (alive) setReadingLimits(false) })
     return () => {
       alive = false
     }
-  }, [lang])
+  }, [lang, page, refreshRevision])
 
   const run = (key: string, action: () => Promise<RuntimeProvidersSnapshot>) => {
     setBusy(key)
     setError(null)
     void action()
-      .then(setSnapshot)
+      .then(value => {
+        setSnapshot(value)
+        if (page === 'accounts') setRefreshRevision(n => n + 1)
+      })
       .catch((reason) => setError(accountErrorText(reason, lang)))
       .finally(() => setBusy(null))
   }
@@ -386,6 +398,7 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
             </button>
           )}
         </div>
+        {provider.authenticated && provider.limits && <AccountLimits limits={provider.limits} lang={lang} />}
       </div>
     )
   }
@@ -419,6 +432,9 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
         </div>
       )}
       {page === 'accounts' && snapshot?.providers.map(runtimeCard)}
+      {page === 'accounts' && snapshot?.providers.some(p => p.authenticated) && <button type="button" className="set-btn set-limit-refresh" aria-busy={readingLimits} disabled={busy !== null || readingLimits}
+        onClick={() => setRefreshRevision(n => n + 1)}>{lang.startsWith('zh') ? '刷新订阅额度' : 'Refresh subscription limits'}</button>}
+      {page === 'accounts' && <ModelUsagePanel source="account" lang={lang} />}
       {!snapshot && !error && <div className="set-runtime-loading">{copy.busy}</div>}
       {error && (
         <div className="set-runtime-error" role="status">
@@ -436,6 +452,8 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
   const [page, setPage] = useState<'api' | 'accounts' | 'images' | 'search'>('api')
   const [catalog] = useState<AiCatalogEntry[]>(() => window.aiOffice.getAiProviders?.() ?? [])
   const [settings, setSettings] = useState<AiSettings | null>(null)
+  const [editing, setEditing] = useState<AiSettings['provider']>()
+  const editProvider = editing ?? settings?.provider
   const [dirty, setDirty] = useState(false)
   const [saved, setSaved] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -447,27 +465,39 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
   const revision = useRef(0)
   const feedbackRevision = useRef(0)
   const alive = useRef(true)
+  const hasDraft = useRef(false)
+  const original = useRef<AiSettings | undefined>(undefined)
 
   useEffect(() => {
     alive.current = true
     let current = true
-    void window.aiOffice
-      .getAiSettings?.()
-      .then((s) => {
-        if (current && s) {
-          setSettings({ ...s, imageGeneration: resolveImageSettings(s.imageGeneration, s) })
+    let reads = 0
+    const reload = async () => {
+      if (hasDraft.current) return
+      const read = ++reads
+      try {
+        const s = await window.aiOffice.getAiSettings()
+        if (current && read === reads && !hasDraft.current) {
+          const loaded = { ...s, imageGeneration: resolveImageSettings(s.imageGeneration, s) }
+          original.current = loaded
+          setSettings(loaded)
+          setLoadError(null)
         }
-      })
-      .catch((error) => {
-        if (current) setLoadError(error instanceof Error ? error.message : String(error))
-      })
+      } catch (error) {
+        if (current && read === reads) setLoadError(error instanceof Error ? error.message : String(error))
+      }
+    }
+    const off = window.aiOffice.onAiSettingsChanged?.(() => void reload())
+    void reload()
     return () => {
       alive.current = false
       current = false
+      off?.()
     }
   }, [])
 
   const touch = () => {
+    hasDraft.current = true
     revision.current++
     feedbackRevision.current++
     setDirty(true)
@@ -476,34 +506,25 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
   }
   const updateConfig = (patch: Partial<AiSettings['providers']['openai']>, userEdit = true) => {
     if (
-      !settings ||
+      !settings || !editProvider ||
       Object.entries(patch).every(
         ([key, value]) =>
-          JSON.stringify(settings.providers[settings.provider][key as keyof typeof patch]) ===
+          JSON.stringify(settings.providers[editProvider][key as keyof typeof patch]) ===
           JSON.stringify(value),
       )
     )
       return
-    setSettings((previous) =>
-      previous
-        ? {
-            ...previous,
-            providers: {
-              ...previous.providers,
-              [previous.provider]: {
-                ...previous.providers[previous.provider],
-                ...patch,
-                ...((patch.apiKey !== undefined &&
-                  patch.apiKey !== previous.providers[previous.provider].apiKey) ||
-                (patch.baseUrl !== undefined &&
-                  patch.baseUrl !== previous.providers[previous.provider].baseUrl)
-                  ? { modelCatalog: undefined }
-                  : {}),
-              },
-            },
-          }
-        : previous,
-    )
+    setSettings(previous => {
+      if (!previous) return previous
+      const original = previous.providers[editProvider]
+      const changedEndpoint = (patch.apiKey !== undefined && patch.apiKey !== original.apiKey) ||
+        (patch.baseUrl !== undefined && patch.baseUrl !== original.baseUrl)
+      const updated = { ...original, ...patch, ...(changedEndpoint ? { modelCatalog: undefined } : {}) }
+      const firstConnection = userEdit && updated.model && hasChatApiConnection(editProvider, updated) &&
+        !catalog.some(meta => previous.providers[meta.id].model && hasChatApiConnection(meta.id, previous.providers[meta.id]))
+      return { ...previous, ...(firstConnection ? { provider: editProvider } : {}),
+        providers: { ...previous.providers, [editProvider]: updated } }
+    })
     if (userEdit) touch()
   }
   const updateImageConfig = (patch: Partial<AiImageProviderConfig>, userEdit = true) => {
@@ -545,7 +566,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
   const commitMaxTokens = () => {
     if (maxTokensDraft === null || !settings) return
     setMaxTokensDraft(null)
-    const next = clampMaxOutputTokens(Number.parseInt(maxTokensDraft, 10))
+    const next = clampMaxOutputTokens(Number(maxTokensDraft))
     if (next === (settings.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS)) return
     setSettings((previous) => (previous ? { ...previous, maxOutputTokens: next } : previous))
     touch()
@@ -566,22 +587,27 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
         ? settings
         : {
             ...settings,
-            maxOutputTokens: clampMaxOutputTokens(Number.parseInt(maxTokensDraft, 10)),
+            maxOutputTokens: clampMaxOutputTokens(Number(maxTokensDraft)),
           }
     const version = revision.current
     setSaving(true)
     setFeedback(null)
     try {
-      await window.aiOffice.setAiSettings(next)
+      await window.aiOffice.setAiSettings(next, original.current)
+      const committed = await window.aiOffice.getAiSettings()
       if (alive.current && revision.current === version) {
-        setSettings(next)
+        original.current = committed
+        hasDraft.current = false
+        setSettings(committed)
         setMaxTokensDraft(null)
         setDirty(false)
         setSaved(true)
       }
     } catch (error) {
       if (alive.current && revision.current === version)
-        setFeedback({ kind: 'err', text: error instanceof Error ? error.message : copy.saveFailed })
+        setFeedback({ kind: 'err', text: error instanceof Error && error.message.includes('ai_connection_changed')
+          ? (lang.startsWith('zh') ? '该连接刚在其他窗口更新，请重新打开设置核对后再保存。' : 'This connection changed in another window. Reopen Settings before saving.')
+          : error instanceof Error ? error.message : copy.saveFailed })
     } finally {
       if (alive.current) setSaving(false)
     }
@@ -599,7 +625,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
               apiKey:
                 search.provider === 'genspark' ? '' : search.providers[search.provider].apiKey,
             })
-          : await window.aiOffice.testAiSettings(settings)
+          : await window.aiOffice.testAiSettings({ ...settings, provider: editProvider ?? settings.provider })
       if (alive.current && feedbackRevision.current === version)
         setFeedback(
           result.ok
@@ -613,8 +639,13 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
       if (alive.current) setTesting(false)
     }
   }
-  const meta = catalog.find((entry) => entry.id === settings?.provider)
-  const config = settings?.providers[settings.provider]
+  const meta = catalog.find((entry) => entry.id === editProvider)
+  const config = settings && editProvider ? settings.providers[editProvider] : undefined
+  const editConnection = (provider: AiSettings['provider']) => {
+    setEditing(provider)
+    setFeedback(null)
+    feedbackRevision.current++
+  }
   const images = settings?.imageGeneration
   const imageMeta = images && imageProviderMeta(images.provider)
   const imageConfig = images?.providers[images.provider]
@@ -744,16 +775,22 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
           </p>
         )}
         {page !== 'accounts' && !settings && !loadError && <p>{copy.loading}</p>}
-        {page === 'api' && settings && config && (
+        {page === 'api' && settings && config && editProvider && (
           <>
-            <p className="set-field-desc set-ai-note">{copy.chatHint}</p>
+            <ConfiguredModels settings={settings} editing={editProvider} lang={lang} onEdit={editConnection}
+              onDefault={pick => {
+                setSettings(previous => previous ? withAiModelSelection(previous, pick) : previous)
+                editConnection(pick.provider)
+                touch()
+              }} />
+            <ModelUsagePanel source="api" lang={lang} />
             <div className="set-field">
               <div className="set-field-text">
                 <label className="set-field-label">{t('setAiProvider')}</label>
               </div>
               <Dropdown
                 className="set-dd"
-                value={settings.provider}
+                value={editProvider}
                 ariaLabel={t('setAiProvider')}
                 options={catalog.map((entry) => ({
                   value: entry.id,
@@ -765,25 +802,13 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
                     </>
                   ),
                 }))}
-                onPick={(value) => {
-                  if (value === settings.provider) return
-                  setSettings((previous) =>
-                    previous
-                      ? {
-                          ...previous,
-                          provider: value as AiSettings['provider'],
-                          gskToolsEnabled: false,
-                        }
-                      : previous,
-                  )
-                  touch()
-                }}
+                onPick={(value) => editConnection(value as AiSettings['provider'])}
               />
             </div>
             {meta && (
               <ApiModelPicker
-                key={settings.provider}
-                provider={settings.provider}
+                key={editProvider}
+                provider={editProvider}
                 config={config}
                 meta={meta}
                 label={t('setAiModelId')}
@@ -806,17 +831,19 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
                 className="set-input"
                 type="number"
                 min={MIN_MAX_OUTPUT_TOKENS}
-                max={MAX_MAX_OUTPUT_TOKENS}
-                step={1024}
-                value={
-                  maxTokensDraft ?? String(settings.maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS)
-                }
+                step={1}
+                placeholder={lang.startsWith('zh') ? '跟随模型' : 'Model default'}
+                value={maxTokensDraft ?? (settings.maxOutputTokens ? String(settings.maxOutputTokens) : '')}
                 onChange={(event) => {
                   setMaxTokensDraft(event.target.value)
                   touch()
                 }}
                 onBlur={commitMaxTokens}
               />
+            </div>
+            <div className="set-field">
+              <div className="set-field-text"><span className="set-field-label">{lang.startsWith('zh') ? '默认任务预算' : 'Default task budget'}</span></div>
+              <span className="set-field-value">{runLimitsLabel(sessionBudget(true),lang.startsWith('zh'))}</span>
             </div>
             <div className="set-field">
               <div className="set-field-text">

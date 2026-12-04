@@ -1,4 +1,6 @@
 import type { AgentSessionBudget, AgentSessionSnapshot, AgentSessionPersistence } from './session'
+import { DEFAULT_MAX_TURNS, AGENT_RUN_TIMEOUT_MS, upgradeStoredSessionBudget } from './session'
+export { DEFAULT_MAX_TURNS, AGENT_RUN_TIMEOUT_MS } from './session'
 import {
   taskMessagePrefix,
   timedTaskTransport,
@@ -150,14 +152,10 @@ const SUMMARIZE_OUTPUT_MAX_BYTES = 8 * 1024
 const STALE_TOOL_KEEP_RECENT = 2
 const STALE_TOOL_OUTPUT_MAX = 1_000
 
-/** Unified turn budget across the suite's chat panels (apps may still override per loop) */
-export const DEFAULT_MAX_TURNS = 100
 
 /** Cap on consecutive turns whose tool input was all unusable (a turn that executes a call resets it); abort beyond it (keeps the model from burning turns on bad JSON) */
 const MAX_INPUT_PARSE_RETRIES = 3
 
-/** A run may include several model/tool turns, but must never remain busy indefinitely. */
-export const AGENT_RUN_TIMEOUT_MS = 10 * 60_000
 
 /** Three identical outcomes are enough evidence that the model is cycling rather than progressing. */
 const TOOL_LOOP_REPEAT_LIMIT = 3
@@ -780,6 +778,7 @@ export class AgentLoop<TSnapshot = unknown> {
   get budget(): AgentSessionBudget {
     const compaction = this.options.compaction
     return {
+      limitsVersion: 2,
       maxTurns: this.options.maxTurns ?? DEFAULT_MAX_TURNS,
       maxHistory: this.options.maxHistory ?? 40,
       runTimeoutMs: this.options.runTimeoutMs ?? AGENT_RUN_TIMEOUT_MS,
@@ -807,7 +806,12 @@ export class AgentLoop<TSnapshot = unknown> {
     }
   }
 
-  private applyBudget(budget: AgentSessionBudget): void {
+  private get toolTurnLimit(): number {
+    return (this.options.maxTurns ?? DEFAULT_MAX_TURNS) || Infinity
+  }
+
+  private applyBudget(stored: AgentSessionBudget): void {
+    const budget = upgradeStoredSessionBudget(stored)
     this.options.maxTurns = budget.maxTurns
     this.options.maxHistory = budget.maxHistory
     this.options.runTimeoutMs = budget.runTimeoutMs
@@ -1441,14 +1445,17 @@ export class AgentLoop<TSnapshot = unknown> {
 
   private armRunTimeout(): void {
     this.clearRunTimeout()
-    const timeoutMs = this.taskTimeLimit ?? this.options.runTimeoutMs ?? AGENT_RUN_TIMEOUT_MS
+    if (!this.running) return
+    const sessionLimit = this.options.runTimeoutMs ?? AGENT_RUN_TIMEOUT_MS
+    const taskLimit = this.taskTimeLimit ?? 0
+    const timeoutMs = sessionLimit && taskLimit ? Math.min(sessionLimit, taskLimit) : sessionLimit || taskLimit
     if (timeoutMs <= 0) return
     const remaining = timeoutMs - (Date.now() - this.runStartedAt)
     if (remaining <= 0) {
       this.expireRun()
       return
     }
-    this.runTimeout = setTimeout(() => this.expireRun(), remaining)
+    this.runTimeout = setTimeout(() => this.armRunTimeout(), Math.min(remaining, 2_147_483_647))
   }
 
   private clearRunTimeout(): void {
@@ -1730,7 +1737,7 @@ export class AgentLoop<TSnapshot = unknown> {
                 return denied('Waiting for the user; the tool was not executed.')
               this.flushStreamingText()
               if (!offeredTools.has(call.name)) return denied('Undeclared tool; not executed.')
-              if (this.finalizing || this.turns >= (this.options.maxTurns ?? DEFAULT_MAX_TURNS)) {
+              if (this.finalizing || this.turns >= this.toolTurnLimit) {
                 this.finalizing ??= 'turn-limit'
                 return denied(
                   'Tool budget exhausted or repeated tool loop stopped. Do not call more tools; summarize the actual results.',
@@ -1781,7 +1788,7 @@ export class AgentLoop<TSnapshot = unknown> {
               })
               this.turns++
               this.finalizing = this.observeToolOutcome(call, execution)
-              if (this.turns >= (this.options.maxTurns ?? DEFAULT_MAX_TURNS))
+              if (this.turns >= this.toolTurnLimit)
                 this.finalizing ??= 'turn-limit'
               this.squashStaleToolOutputs()
               this.options.events?.onTurnEnd?.()
@@ -1916,7 +1923,7 @@ export class AgentLoop<TSnapshot = unknown> {
         if (
           !this.finalizing &&
           !this.partRetryUsed &&
-          this.turns < (this.options.maxTurns ?? DEFAULT_MAX_TURNS)
+          this.turns < this.toolTurnLimit
         ) {
           this.partRetryUsed = true
           this.appendResponseCheck(
@@ -1956,7 +1963,7 @@ export class AgentLoop<TSnapshot = unknown> {
           !blocked &&
           !this.finalizing &&
           !this.saveRetryUsed &&
-          this.turns < (this.options.maxTurns ?? DEFAULT_MAX_TURNS)
+          this.turns < this.toolTurnLimit
         ) {
           this.saveRetryUsed = true
           this.appendResponseCheck(
@@ -1995,7 +2002,7 @@ export class AgentLoop<TSnapshot = unknown> {
           !this.finalizing &&
           this.deliveryRetries < 3 &&
           progress !== this.lastDeliveryIssue &&
-          this.turns < (this.options.maxTurns ?? DEFAULT_MAX_TURNS)
+          this.turns < this.toolTurnLimit
         ) {
           this.deliveryRetries++
           this.lastDeliveryIssue = progress
@@ -2034,7 +2041,7 @@ export class AgentLoop<TSnapshot = unknown> {
       if (issue) {
         if (
           this.editorVerifyRetries < 2 &&
-          this.turns < (this.options.maxTurns ?? DEFAULT_MAX_TURNS)
+          this.turns < this.toolTurnLimit
         ) {
           this.editorVerifyRetries++
           this.appendResponseCheck(issue.correction)
@@ -2056,7 +2063,7 @@ export class AgentLoop<TSnapshot = unknown> {
       // current provider turn. A verified fallback can finish at the budget.
       if (
         correction && !this.verifyRetryUsed &&
-        (typeof correction === 'string' || this.turns + 1 < (this.options.maxTurns ?? DEFAULT_MAX_TURNS))
+        (typeof correction === 'string' || this.turns + 1 < this.toolTurnLimit)
       ) {
         this.verifyRetryUsed = true
         this.recheckVerifiedFallback = typeof correction !== 'string'
@@ -2400,7 +2407,7 @@ export class AgentLoop<TSnapshot = unknown> {
       this.identicalTurns = 0
     }
 
-    if (this.turns >= (this.options.maxTurns ?? DEFAULT_MAX_TURNS)) {
+    if (this.turns >= this.toolTurnLimit) {
       // Don't throw away the context already gathered: append one no-tools turn for a partial answer
       this.finalizing = 'turn-limit'
       this.history.push({ role: 'user', text: TURN_LIMIT_NOTE })

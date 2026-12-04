@@ -33,9 +33,12 @@ export type {
   LegacyAiSettings,
 } from './types'
 export type { IpcToolReply as AiToolReply } from '@genoffice/agent-core'
+export { recordModelUsage, setModelUsageRecorder, type ModelUsageReceipt } from './model-usage'
+export { mergeAiSettingsDraft } from './settings-draft'
 export {
   MODEL_CATALOG_TTL_MS,
   chatModelOptions,
+  hasChatApiConnection,
   isModelId,
   normalizeModelIds,
   usableModelCatalog,

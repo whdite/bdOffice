@@ -11,6 +11,7 @@ import {
   maxOutputTokensOf,
   resolveAiSettings,
   streamForProvider,
+  hasChatApiConnection,
   type AiSettings,
 } from '@genoffice/ai-provider'
 import { HarnessToolRegistry } from './tool-registry'
@@ -137,7 +138,7 @@ export class DeepSeekHarnessAdapter implements HarnessAgentAdapter {
         }
         const provider = activeProvider(settings)
         const config = settings.providers[provider]
-        if (!config?.apiKey) {
+        if (!hasChatApiConnection(provider, config)) {
           queueMicrotask(() =>
             callbacks.onError('AI provider is not configured. Add an API key in Settings.'),
           )

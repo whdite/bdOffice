@@ -9,6 +9,7 @@ import {
   WECHAT_MAX_PAGE_SIZE,
   WECHAT_PAGE_SIZE,
   WECHAT_RETENTION_DAYS,
+  type WechatBridgeAccount,
   type WechatPage,
   type WechatQuery,
 } from '../../shared/wechat-observations'
@@ -98,7 +99,8 @@ export class BotStore {
       CREATE INDEX IF NOT EXISTS wechat_received ON events(bot,at DESC) WHERE source='wechat';
       CREATE TABLE IF NOT EXISTS handoffs(item TEXT PRIMARY KEY REFERENCES items(id),stamp TEXT UNIQUE NOT NULL,
         bot TEXT NOT NULL,workspace TEXT NOT NULL,session TEXT UNIQUE NOT NULL,title TEXT NOT NULL,prompt TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS accounts(bot TEXT NOT NULL,account TEXT NOT NULL,seen INTEGER NOT NULL,PRIMARY KEY(bot,account));
+      CREATE TABLE IF NOT EXISTS accounts(bot TEXT NOT NULL,account TEXT NOT NULL,seen INTEGER NOT NULL,
+        state TEXT NOT NULL DEFAULT 'reporting',credential TEXT,PRIMARY KEY(bot,account));
       CREATE TABLE IF NOT EXISTS remembered(bot TEXT NOT NULL,call TEXT NOT NULL,note TEXT NOT NULL,revision INTEGER NOT NULL,PRIMARY KEY(bot,call));
       CREATE TABLE IF NOT EXISTS rules(id TEXT PRIMARY KEY,bot TEXT NOT NULL REFERENCES bots(id),request TEXT NOT NULL,
         signature TEXT NOT NULL,record TEXT NOT NULL,removed INTEGER DEFAULT 0,UNIQUE(bot,request));
@@ -108,6 +110,22 @@ export class BotStore {
       CREATE TABLE IF NOT EXISTS files(bot TEXT NOT NULL,account TEXT NOT NULL,chat TEXT NOT NULL,source TEXT NOT NULL,
         name TEXT NOT NULL,expected TEXT,sha TEXT,bytes BLOB,PRIMARY KEY(bot,account,chat,source));
     `)
+    this.tx(() => {
+      // Older profiles kept only the last authenticated report for each account.
+      if (
+        !this.db
+          .prepare('PRAGMA table_info(accounts)')
+          .all()
+          .some((c) => c.name === 'state')
+      ) {
+        this.db.exec(`ALTER TABLE accounts ADD COLUMN state TEXT NOT NULL DEFAULT 'reporting';
+          ALTER TABLE accounts ADD COLUMN credential TEXT;
+          UPDATE accounts SET credential=lower(hex(randomblob(32)))`)
+      }
+      this.db.exec(
+        'CREATE UNIQUE INDEX IF NOT EXISTS wechat_credential ON accounts(credential) WHERE credential IS NOT NULL',
+      )
+    })
     this.notices = new BotNotices(this.db, this.now)
     if (
       !this.db
@@ -158,8 +176,16 @@ export class BotStore {
   configure(enabled: boolean, receiver: string | null, desktopWatch = false): void {
     this.tx(() => {
       const previous = this.config()
-      if (previous.receiver && previous.receiver !== receiver)
+      if (previous.receiver && previous.receiver !== receiver) {
         this.db.prepare('UPDATE config SET token=? WHERE id=1').run(randomUUID() + randomUUID())
+        this.db
+          .prepare(
+            `UPDATE accounts SET credential=lower(hex(randomblob(32))),
+          state=CASE WHEN state='reporting' THEN 'offline' ELSE state END
+          WHERE bot=? AND state!='revoked'`,
+          )
+          .run(previous.receiver)
+      }
       if (enabled && !previous.enabled) {
         for (const row of this.db.prepare('SELECT record FROM rules WHERE removed=0').all()) {
           const rule = JSON.parse(String(row.record)) as BotRule
@@ -419,9 +445,55 @@ export class BotStore {
   }
   accounts(bot: string): string[] {
     return this.db
-      .prepare('SELECT account FROM accounts WHERE bot=? AND seen>? ORDER BY account')
+      .prepare(
+        "SELECT account FROM accounts WHERE bot=? AND state='reporting' AND seen>? ORDER BY account",
+      )
       .all(bot, this.now() - WECHAT_HEARTBEAT_TTL_MS)
       .map((r) => String(r.account))
+  }
+  boundAccounts(bot: string): WechatBridgeAccount[] {
+    return this.db
+      .prepare(
+        `SELECT account AS accountId,
+      CASE WHEN state='waiting' THEN 'waiting' WHEN state='reporting' AND seen>? THEN 'online'
+      ELSE 'offline' END AS status FROM accounts WHERE bot=? AND state!='revoked' ORDER BY account`,
+      )
+      .all(this.now() - WECHAT_HEARTBEAT_TTL_MS, bot) as unknown as WechatBridgeAccount[]
+  }
+  bindAccount(bot: string, account: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO accounts(bot,account,seen,state,credential)
+      VALUES(?,?,0,'waiting',lower(hex(randomblob(32))))
+      ON CONFLICT(bot,account) DO UPDATE SET seen=0,state='waiting',credential=excluded.credential
+      WHERE accounts.state='revoked'`,
+      )
+      .run(bot, account)
+  }
+  unbindAccount(bot: string, account: string): void {
+    // Keep the opt-out so a still-running bridge with the shared token cannot re-enrol itself.
+    this.db
+      .prepare(
+        "UPDATE accounts SET state='revoked',credential=NULL,seen=0 WHERE bot=? AND account=?",
+      )
+      .run(bot, account)
+  }
+  accountAllowed(bot: string, account: string): boolean {
+    return !this.db
+      .prepare("SELECT 1 FROM accounts WHERE bot=? AND account=? AND state='revoked'")
+      .get(bot, account)
+  }
+  accountForToken(bot: string, token: string): string | undefined {
+    return this.db
+      .prepare('SELECT account FROM accounts WHERE bot=? AND credential=?')
+      .get(bot, token)?.account as string | undefined
+  }
+  accountToken(bot: string, account: string): string {
+    const token = this.db
+      .prepare('SELECT credential FROM accounts WHERE bot=? AND account=?')
+      .get(bot, account)?.credential
+    if (typeof token !== 'string') throw new Error('bot_account_not_bound')
+    return token
   }
   wechatCoverage(bot: string): { retainedCount: number; lastReceivedAt: number | null } {
     const row = this.db
@@ -488,19 +560,26 @@ export class BotStore {
     if (!online)
       return (
         Number(
-          this.db.prepare('DELETE FROM accounts WHERE bot=? AND account=?').run(bot, account)
-            .changes,
+          this.db
+            .prepare(
+              "UPDATE accounts SET state='offline' WHERE bot=? AND account=? AND state='reporting'",
+            )
+            .run(bot, account).changes,
         ) > 0
       )
     const prior = this.db
-      .prepare('SELECT seen FROM accounts WHERE bot=? AND account=?')
+      .prepare('SELECT seen,state FROM accounts WHERE bot=? AND account=?')
       .get(bot, account)
+    if (prior?.state === 'revoked') throw new Error('account_forbidden')
     this.db
       .prepare(
-        'INSERT INTO accounts VALUES(?,?,?) ON CONFLICT(bot,account) DO UPDATE SET seen=excluded.seen',
+        `INSERT INTO accounts(bot,account,seen,state,credential) VALUES(?,?,?,'reporting',lower(hex(randomblob(32))))
+        ON CONFLICT(bot,account) DO UPDATE SET seen=excluded.seen,state='reporting'`,
       )
       .run(bot, account, this.now())
-    return !prior || Number(prior.seen) <= this.now() - WECHAT_HEARTBEAT_TTL_MS
+    return (
+      prior?.state !== 'reporting' || Number(prior.seen) <= this.now() - WECHAT_HEARTBEAT_TTL_MS
+    )
   }
   item(bot: string, id: string): BotItem {
     const r = this.db.prepare('SELECT record FROM items WHERE bot=? AND id=?').get(bot, id)
@@ -546,9 +625,14 @@ export class BotStore {
     source: BotItem['source'],
     e: IncomingEvent,
     remindAt: number | null = null,
-  ): { id: string | null; duplicate: boolean } {
+  ): { id: string | null; duplicate: boolean; accountBecameOnline?: boolean } {
     this.pruneSourceBodies()
     return this.tx(() => {
+      // The bridge report and its inbox receipt must commit together, including on retries.
+      const presence =
+        source === 'wechat' && !e.observedBy && this.heartbeat(bot, e.account)
+          ? { accountBecameOnline: true }
+          : {}
       const key = [bot, source, e.account, e.chat, e.messageId]
       // Older receivers signed the event before display names and source time
       // were retained. A bridge retry after an upgrade or a rename is the same delivery.
@@ -564,7 +648,7 @@ export class BotStore {
         .get(...key)
       if (old) {
         if (old.signature !== signature) throw new Error('bot_event_conflict')
-        return { id: old.item as string | null, duplicate: true }
+        return { id: old.item as string | null, duplicate: true, ...presence }
       }
       if (remindAt !== null && (!Number.isFinite(remindAt) || remindAt <= this.now()))
         throw new Error('bot_invalid_time')
@@ -658,7 +742,7 @@ export class BotStore {
           'INSERT INTO events(bot,source,account,chat,msg,signature,body,item,at,sender) VALUES(?,?,?,?,?,?,?,?,?,?)',
         )
         .run(...key, signature, JSON.stringify(e), id, stamp, e.sender)
-      return { id, duplicate: false }
+      return { id, duplicate: false, ...presence }
     })
   }
   decide(

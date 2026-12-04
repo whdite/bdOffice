@@ -1,10 +1,13 @@
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { AgentTokenUsage } from '@genoffice/agent-core'
+import { recordModelUsage } from '@genoffice/ai-provider'
 import {
   OFFICE_RUNTIME_CAPABILITIES,
   type ModelEvent,
   type ProviderStatus,
   type RuntimeProvider,
+  type RuntimeUsageWindow,
   type RuntimeGenerateOptions,
 } from '../../shared/runtime-provider-api'
 import {
@@ -81,6 +84,45 @@ function asObject(value: unknown): JsonObject | null {
 function stringField(value: unknown, key: string): string | undefined {
   const field = asObject(value)?.[key]
   return typeof field === 'string' && field.trim() ? field : undefined
+}
+function subscriptionLimits(result: unknown): RuntimeUsageWindow[] {
+  const response = asObject(result)
+  const buckets = Object.entries(asObject(response?.rateLimitsByLimitId) ?? {}).filter(([, v]) =>
+    asObject(v),
+  )
+  if (!buckets.length) buckets.push(['', response?.rateLimits])
+  const windows: RuntimeUsageWindow[] = []
+  for (const [id, raw] of buckets) {
+    const bucket = asObject(raw)
+    for (const window of ['primary', 'secondary'] as const) {
+      const data = asObject(bucket?.[window])
+      if (
+        !data ||
+        typeof data.usedPercent !== 'number' ||
+        !Number.isFinite(data.usedPercent) ||
+        data.usedPercent < 0 ||
+        data.usedPercent > 100
+      )
+        continue
+      const minutes = data.windowDurationMins,
+        reset = data.resetsAt
+      windows.push({
+        window,
+        usedPercent: data.usedPercent,
+        ...(buckets.length > 1 ? { bucket: stringField(bucket, 'limitName') ?? id } : {}),
+        ...(typeof minutes === 'number' && Number.isSafeInteger(minutes) && minutes > 0
+          ? { durationMinutes: minutes }
+          : {}),
+        ...(typeof reset === 'number' &&
+        Number.isSafeInteger(reset) &&
+        reset > 0 &&
+        reset < 8_640_000_000_000
+          ? { resetsAt: reset * 1000 }
+          : {}),
+      })
+    }
+  }
+  return windows
 }
 
 function nestedString(value: unknown, objectKey: string, fieldKey: string): string | undefined {
@@ -240,7 +282,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
     }
   }
 
-  async status(): Promise<ProviderStatus> {
+  async status(includeLimits = false): Promise<ProviderStatus> {
     const installation = await this.installer.current()
     if (!installation) {
       return {
@@ -271,18 +313,21 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       }
     }
     try {
-      const accountResult = await (
-        await this.ensureClient(installation)
-      ).request('account/read', {
+      const client = await this.ensureClient(installation)
+      const accountResult = await client.request('account/read', {
         refreshToken: false,
       })
       const account = accountFrom(accountResult)
       const accountType = stringField(account, 'type')
       const authenticated = accountType === 'chatgpt'
+      const limits =
+        authenticated && includeLimits
+          ? await client
+              .request('account/rateLimits/read', undefined, 4000)
+              .then(subscriptionLimits, () => [])
+          : undefined
       const sandboxReady =
-        !authenticated ||
-        this.platform !== 'win32' ||
-        (await this.windowsSandboxReady(await this.ensureClient(installation)))
+        !authenticated || this.platform !== 'win32' || (await this.windowsSandboxReady(client))
       this.lastError = undefined
       this.phaseOverride = null
       return {
@@ -296,6 +341,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         version: installation.version,
         accountLabel: stringField(account, 'email'),
         plan: stringField(account, 'planType') ?? stringField(account, 'plan'),
+        ...(limits ? { limits } : {}),
         ...(!sandboxReady
           ? {
               error:
@@ -400,6 +446,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       const threadId = nestedString(thread, 'thread', 'id') ?? stringField(thread, 'threadId')
       if (!threadId) throw new Error('Codex did not create a thread.')
       let settled = false
+      const turnUsage = new Map<string, AgentTokenUsage>()
       const finish = (event: ModelEvent) => {
         if (settled) return
         settled = true
@@ -409,6 +456,21 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         if (this.active?.threadId === threadId) this.active = null
         this.generating = false
         this.cancelRequested = false
+        const usage = active.turnId ? turnUsage.get(active.turnId) : undefined
+        if (
+          usage ||
+          (event.type === 'done' &&
+            event.stopReason !== 'cancelled' &&
+            event.stopReason !== 'interrupted')
+        ) {
+          recordModelUsage({
+            source: 'account',
+            provider: this.id,
+            model: stringField(thread, 'model') ?? '',
+            usage,
+          })
+          if (usage) queue.push({ type: 'usage', usage })
+        }
         queue.end(event)
       }
       const active: ActiveGeneration = {
@@ -419,6 +481,20 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         finish,
       }
       this.active = active
+      let pendingTools = 0
+      const watchForProgress = () => {
+        clearTimeout(timer)
+        if (settled || pendingTools || !active.turnId || this.generateTimeoutMs <= 0) return
+        timer = setTimeout(() => {
+          if (this.active !== active) return
+          active.cancelled = true
+          void client
+            .request('turn/interrupt', { threadId, turnId: active.turnId }, 5_000)
+            .catch(() => {})
+          finish({ type: 'error', error: 'Codex Runtime stopped reporting progress.' })
+          void this.closeClient()
+        }, this.generateTimeoutMs)
+      }
       const calls = new Map<string, { signature: string; result: Promise<unknown> }>()
       unregisterTools = client.handleRequest('item/tool/call', async (raw) => {
         const params = asObject(raw)
@@ -456,6 +532,8 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           return failure(
             'Runtime tool request limit reached. Stop calling tools and summarize the actual results.',
           )
+        pendingTools++
+        watchForProgress()
         const result = Promise.resolve()
           .then(async () => {
             if (settled || active.cancelled) return failure('Run stopped; not executed.')
@@ -468,6 +546,10 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           .catch((error: unknown) =>
             failure(error instanceof Error ? error.message : String(error)),
           )
+          .finally(() => {
+            pendingTools--
+            watchForProgress()
+          })
         calls.set(callId, { signature, result })
         return result
       })
@@ -484,6 +566,40 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           )
           return
         }
+        if (
+          params?.threadId === threadId &&
+          (!active.turnId || params.turnId === active.turnId) &&
+          (notification.method === 'item/started' ||
+            notification.method === 'item/completed' ||
+            (notification.method.startsWith('item/reasoning/') && stringField(params, 'delta')))
+        )
+          watchForProgress()
+        if (notification.method === 'thread/tokenUsage/updated') {
+          const turnId = stringField(params, 'turnId')
+          if (
+            params?.threadId !== threadId ||
+            !turnId ||
+            (active.turnId && active.turnId !== turnId)
+          )
+            return
+          // Every generate call starts a fresh thread. Its total already includes internal tool steps.
+          const total = asObject(asObject(params.tokenUsage)?.total)
+          const input = total?.inputTokens,
+            output = total?.outputTokens
+          const usage = turnUsage.get(turnId) ?? {}
+          if (
+            (typeof input === 'number' && input > (usage.inputTokens ?? 0)) ||
+            (typeof output === 'number' && output > (usage.outputTokens ?? 0))
+          )
+            watchForProgress()
+          if (typeof input === 'number' && Number.isSafeInteger(input) && input >= 0)
+            usage.inputTokens = input
+          if (typeof output === 'number' && Number.isSafeInteger(output) && output >= 0)
+            usage.outputTokens = output
+          if (usage.inputTokens !== undefined || usage.outputTokens !== undefined)
+            turnUsage.set(turnId, usage)
+          return
+        }
         if (notification.method === 'item/agentMessage/delta') {
           const eventThreadId = stringField(params, 'threadId')
           const eventTurnId = stringField(params, 'turnId')
@@ -492,6 +608,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           if (active.cancelled) return
           const delta = stringField(params, 'delta')
           if (delta) {
+            watchForProgress()
             queue.push({ type: 'status', status: 'streaming' })
             queue.push({ type: 'text-delta', text: delta })
           }
@@ -504,6 +621,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           if (eventThreadId && eventThreadId !== threadId) return
           if (active.turnId && eventTurnId && eventTurnId !== active.turnId) return
           const statusValue = stringField(turn, 'status') ?? stringField(params, 'status')
+          active.turnId ??= eventTurnId ?? null
           if (statusValue === 'failed') {
             finish({
               type: 'error',
@@ -538,15 +656,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           .request('turn/interrupt', { threadId, turnId: active.turnId }, 5_000)
           .catch(() => {})
       }
-      timer = setTimeout(() => {
-        if (this.active !== active) return
-        active.cancelled = true
-        void client
-          .request('turn/interrupt', { threadId, turnId: active.turnId }, 5_000)
-          .catch(() => {})
-        finish({ type: 'error', error: 'Codex Runtime generation timed out.' })
-        void this.closeClient()
-      }, this.generateTimeoutMs)
+      watchForProgress()
     } catch (error) {
       unsubscribe()
       unregisterTools()
@@ -647,9 +757,11 @@ export class CodexRuntimeProvider implements RuntimeProvider {
   private async closeClient(): Promise<void> {
     await this.clientStarting?.catch(() => {})
     const client = this.client
-    this.client = null
-    this.clientRuntimePath = null
     await client?.close().catch(() => {})
+    if (this.client === client) {
+      this.client = null
+      this.clientRuntimePath = null
+    }
   }
 
   private fail(error: unknown): void {

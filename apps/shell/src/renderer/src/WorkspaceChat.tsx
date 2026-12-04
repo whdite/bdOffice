@@ -19,11 +19,16 @@ import type { AgentContextPreview } from '../../shared/workspace-agent-api'
 import { ManagedSessionsPanel } from './ManagedSessionsPanel'
 import { MemoryPanel } from './MemoryPanel'
 import { SessionDrafts } from './session-drafts'
+import { WorkspaceSessionHistory } from './WorkspaceSessionHistory'
+import { navigationKey, setNavigationOpen, useNavigationDisclosure } from './navigation-disclosure'
+import { Add16Regular, ArrowClockwise16Regular, BookOpen16Regular, ChevronRight16Regular, Dismiss16Regular, Folder16Regular, FolderOpen16Regular, PanelLeftContract16Regular, PanelLeftExpand16Regular } from '@fluentui/react-icons'
 import {
   appendFileMentions,
   matchedFileMentions,
   mergeReferenceFiles,
   referencePathKey,
+  relativeWorkspacePath,
+  workspaceNavigationFiles,
   removeFileMention,
   sessionReferenceFiles,
   type ChatReferenceFile,
@@ -398,69 +403,124 @@ function buildFileTree(entries: WorkspaceFileEntry[]): FileTreeNode[] {
 function FileTreeBranch({
   node,
   onOpen,
+  workspaceId,
+  generation,
+  disclosure,
+  zh,
   depth = 0,
 }: {
   node: FileTreeNode
   onOpen(path: string): void
+  workspaceId: string
+  generation: number
+  disclosure: ReturnType<typeof useNavigationDisclosure>
+  zh: boolean
   depth?: number
 }) {
-  const [loaded, setLoaded] = useState<WorkspaceFileEntry[] | null>(null)
-  const [loadError, setLoadError] = useState('')
-  const loading = useRef(false)
-  if (node.directory)
+  const branch = navigationKey('workspace-dir', workspaceId, referencePathKey(node.path))
+  const open = disclosure(branch, !node.lazy && depth === 0)
+  const id = useId()
+  const [result, setResult] = useState<{
+    branch: string
+    generation: number
+    entries?: WorkspaceFileEntry[]
+    error?: string
+  } | null>(null)
+  const cached = result?.branch === branch && result.generation === generation ? result : null
+  useEffect(() => {
+    if (!node.lazy || !open || cached) return
+    let alive = true
+    workspaceAgentApi()
+      .listFiles({ path: node.path, recursive: false })
+      .then((entries) => {
+        if (alive) setResult({ branch, generation, entries })
+      })
+      .catch((error) => {
+        if (alive) setResult({ branch, generation, error: String(error) })
+      })
+    return () => {
+      alive = false
+    }
+  }, [branch, generation, node.lazy, node.path, open, cached])
+  if (node.directory) {
+    const children = node.lazy
+      ? (cached?.entries ?? []).map((entry): FileTreeNode => ({
+          path: entry.path,
+          name: entry.name,
+          directory: entry.directory,
+          entry,
+          children: [],
+          lazy: entry.directory,
+        }))
+      : node.children
     return (
-      <details
-        className="workspace-chat-tree-dir"
-        open={!node.lazy && depth === 0}
-        onToggle={(event) => {
-          if (!node.lazy || !event.currentTarget.open || loaded || loading.current) return
-          loading.current = true
-          void workspaceAgentApi()
-            .listFiles({ path: node.path, recursive: false })
-            .then(setLoaded)
-            .catch((cause) => setLoadError(String(cause)))
-            .finally(() => {
-              loading.current = false
-            })
-        }}
-      >
-        <summary title={node.path}>
-          <span className="workspace-chat-tree-caret" aria-hidden="true" />
+      <details className="workspace-chat-tree-dir" open={open}>
+        <summary
+          title={node.path}
+          aria-expanded={open}
+          aria-controls={id}
+          style={{ paddingInlineStart: 8 + depth * 12 }}
+          onClick={(e) => {
+            e.preventDefault()
+            setNavigationOpen([branch], !open)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+              e.preventDefault()
+              setNavigationOpen([branch], e.key === 'ArrowRight')
+            }
+          }}
+        >
+          <ChevronRight16Regular className="ai-nav-chevron" aria-hidden="true" />
+          {open ? (
+            <FolderOpen16Regular aria-hidden="true" />
+          ) : (
+            <Folder16Regular aria-hidden="true" />
+          )}
           <span className="workspace-chat-tree-dir-name">{node.name}</span>
         </summary>
-        <div className="workspace-chat-tree-children">
-          {loadError && (
-            <div role="alert" className="workspace-chat-muted">
-              {loadError}
-            </div>
+        <div id={id} className="workspace-chat-tree-children">
+          {open && (
+            <>
+              {cached?.error ? (
+                <div className="workspace-chat-muted" role="alert">
+                  {cached.error}{' '}
+                  <button type="button" onClick={() => setResult(null)}>
+                    {zh ? '重试' : 'Retry'}
+                  </button>
+                </div>
+              ) : node.lazy && !cached ? (
+                <small className="workspace-chat-muted">{zh ? '正在读取…' : 'Loading…'}</small>
+              ) : !children.length ? (
+                <small className="workspace-chat-muted ai-nav-empty-folder">
+                  {zh ? '空文件夹' : 'Empty folder'}
+                </small>
+              ) : null}
+              {children.map((child) => (
+                <FileTreeBranch
+                  key={child.path}
+                  node={child}
+                  onOpen={onOpen}
+                  workspaceId={workspaceId}
+                  generation={generation}
+                  disclosure={disclosure}
+                  zh={zh}
+                  depth={depth + 1}
+                />
+              ))}
+            </>
           )}
-          {loaded?.map((entry) => (
-            <FileTreeBranch
-              key={entry.path}
-              node={{
-                path: entry.path,
-                name: entry.name,
-                directory: entry.directory,
-                entry,
-                children: [],
-                lazy: entry.directory,
-              }}
-              onOpen={onOpen}
-              depth={depth + 1}
-            />
-          ))}
-          {node.children.map((child) => (
-            <FileTreeBranch key={child.path} node={child} onOpen={onOpen} depth={depth + 1} />
-          ))}
         </div>
       </details>
     )
+  }
   const entry = node.entry
   if (!entry) return null
   return (
     <button
+      type="button"
       className="workspace-chat-file"
-      style={{ paddingLeft: `${8 + depth * 14}px` }}
+      style={{ paddingInlineStart: 8 + depth * 12 }}
       onClick={() => onOpen(entry.path)}
       title={entry.path}
     >
@@ -520,6 +580,15 @@ export function WorkspaceChat({
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([])
   const [sessionManagerOpen, setSessionManagerOpen] = useState(false)
   const [advancedSessions, setAdvancedSessions] = useState(false)
+  const directHistoryManager = useRef(false)
+  const [creatingSession, setCreatingSession] = useState(false)
+  const createLock = useRef(false)
+  const sessionSwitchQueue = useRef<Promise<void> | null>(null)
+  const [switchingSession, setSwitchingSession] = useState(false)
+  const actionOpener = useRef<HTMLButtonElement | null>(null)
+  const disclosure = useNavigationDisclosure()
+  const filesSection = navigationKey('workspace-files')
+  const filesRegion = useId()
   const [contextOpen, setContextOpen] = useState(false)
   const [contextPreview, setContextPreview] = useState<AgentContextPreview | null>(null)
   const [contextLoadingError, setContextLoadingError] = useState<string | null>(null)
@@ -530,7 +599,13 @@ export function WorkspaceChat({
   const memoryOpenerRef = useRef<HTMLButtonElement | null>(null)
   const zh = isChineseWorkspaceLanguage(lang)
   const agentLabel = botChat ? (zh ? '大狗 Bot' : 'BigDog Bot') : copy.agent
-  const contextLabel = botChat ? (zh ? '本轮文件' : 'Context files') : (zh ? '文件与记忆' : 'Files & memory')
+  const contextLabel = botChat
+    ? zh
+      ? '本轮文件'
+      : 'Context files'
+    : zh
+      ? '文件与记忆'
+      : 'Files & memory'
   const modelBridge = useMemo<AiModelPickerBridge>(
     () => ({
       getSettings: () => window.aiOffice.aiGetSettings(),
@@ -570,21 +645,8 @@ export function WorkspaceChat({
     () => mergeReferenceFiles(files, referenceFiles, workspace?.root),
     [files, referenceFiles, workspace?.root],
   )
-  const fileTree = useMemo(
-    () =>
-      buildFileTree(
-        files.filter(
-          (file) =>
-            !file.registered &&
-            !referenceFiles.some(
-              (reference) =>
-                referencePathKey(reference.path, workspace?.root) ===
-                referencePathKey(file.path, workspace?.root),
-            ),
-        ),
-      ),
-    [files, referenceFiles, workspace?.root],
-  )
+  const navigationFiles=useMemo(()=>workspaceNavigationFiles(files,referenceFiles,workspace?.root??''),[files,referenceFiles,workspace?.root])
+  const fileTree=useMemo(()=>buildFileTree(navigationFiles.local),[navigationFiles])
   const [dragOver, setDragOver] = useState(false)
   const filePickerRef = useRef<HTMLInputElement>(null)
   const [timeline, setTimeline] = useState(emptyTimelineState)
@@ -651,12 +713,8 @@ export function WorkspaceChat({
   )
   // A standalone Agent is the full workspace, not a chat-only popout. Keep
   // each presentation's explicit navigation choice across native reparenting.
-  const [sidebarVisibility, setSidebarVisibility] = useState({
-    docked: false,
-    window: true,
-    home: false,
-  })
-  const sidebarOpen = !botChat && sidebarVisibility[presentation]
+  const sidebarKey = navigationKey('ai-sidebar',presentation)
+  const sidebarOpen = !botChat && disclosure(sidebarKey,presentation==='window')
   const bootstrapped = useRef(false)
   const stopResize = useRef<() => void>(() => {})
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -664,6 +722,7 @@ export function WorkspaceChat({
   const fileRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileRefreshVersion = useRef(0)
   const workspaceLoadVersion = useRef(0)
+  const filesWorkspaceId=useRef<string|null>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const panelRef = useRef<HTMLElement>(null)
   const mainRef = useRef<HTMLElement>(null)
@@ -926,9 +985,13 @@ export function WorkspaceChat({
   }, [refreshFiles])
 
   const loadWorkspace = useCallback(
-    async (descriptor: WorkspaceDescriptor | null) => {
+    async (descriptor: WorkspaceDescriptor | null, preferredSession?: string) => {
       const loadVersion = ++workspaceLoadVersion.current
       const fileVersion = ++fileRefreshVersion.current
+      if (filesWorkspaceId.current !== (descriptor?.id ?? null)) {
+        filesWorkspaceId.current = descriptor?.id ?? null
+        setFiles([])
+      }
       setWorkspace(descriptor)
       if (!descriptor) {
         setFiles([])
@@ -966,8 +1029,8 @@ export function WorkspaceChat({
       setAgentContext(nextContext)
       setActiveSessionId((current) =>
         botChat?.session.id ?? drafts.restoreSelection(
-          current,
-          nextSessions.map((session) => session.id),
+          preferredSession ?? current,
+          nextSessions.filter(session => session.workspaceId === descriptor.id).map(session => session.id),
         ),
       )
     },
@@ -1076,9 +1139,17 @@ export function WorkspaceChat({
     }
   }
   const openMemoryManager = (opener: HTMLButtonElement | null) => {
+    directHistoryManager.current = false
     memoryOpenerRef.current = opener
     setContextOpen(false)
     setAdvancedSessions(false)
+    setSessionManagerOpen(true)
+  }
+  const openHistoryManager = (opener: HTMLButtonElement) => {
+    memoryOpenerRef.current = opener
+    directHistoryManager.current = true
+    setContextOpen(false)
+    setAdvancedSessions(true)
     setSessionManagerOpen(true)
   }
   const closeMemoryManager = () => {
@@ -1304,8 +1375,11 @@ export function WorkspaceChat({
         void workspaceAgentApi()
           .listSessions()
           .then((next) => {
-            if (alive && current === sequence && version === workspaceLoadVersion.current)
+            if (alive && current === sequence && version === workspaceLoadVersion.current) {
               setSessions(next)
+              setActiveSessionId(id => id && !next.some(s=>s.id===id)
+                ? next.find(s=>s.workspaceId===filesWorkspaceId.current)?.id ?? null : id)
+            }
           })
           .catch(() => {})
       }, 150)
@@ -1484,46 +1558,64 @@ export function WorkspaceChat({
   )
 
   const createSession = async () => {
+    if (!workspace || createLock.current || sessionSwitchQueue.current) return
+    createLock.current = true
+    setCreatingSession(true)
     const epoch = ++sendEpoch.current
-    setAttachedSkills([])
-    if (!workspace) return
     try {
       const session = await workspaceAgentApi().createSession(workspace.id)
       if (epoch !== sendEpoch.current) return
+      setAttachedSkills([])
       setSessions((current) => [session, ...current.filter((item) => item.id !== session.id)])
       setActiveSessionId(session.id)
       setTimeline(emptyTimelineState())
       resetDogVisual()
       setError(null)
+      return session
     } catch (cause) {
       setError(displayError(cause))
+    } finally {
+      createLock.current = false
+      setCreatingSession(false)
     }
   }
 
   const selectSession = (session: AgentSessionSummary) => {
+    const pending = sessionSwitchQueue.current
+    if (!pending && session.id === activeSessionRef.current) return
     const epoch = ++sendEpoch.current
-    setAttachedSkills([])
-    setActiveSessionId(session.id)
     setError(null)
-    if (session.workspaceId !== workspace?.id) {
-      const api = workspaceAgentApi()
-      void api
-        .resumeSession(session.id)
-        .then(async () => {
-          if (epoch !== sendEpoch.current) return
-          const descriptor = await api.getWorkspace()
-          if (epoch !== sendEpoch.current) return
-          await loadWorkspace(descriptor)
-          if (epoch === sendEpoch.current) setActiveSessionId(session.id)
-        })
-        .catch((cause) => {
-          if (epoch === sendEpoch.current) setError(displayError(cause))
-        })
+    if (!pending && session.workspaceId === workspace?.id) {
+      setAttachedSkills([])
+      setActiveSessionId(session.id)
+      return
     }
+    setSwitchingSession(true)
+    const switchTo = (pending ?? Promise.resolve())
+      .then(async () => {
+        if (epoch !== sendEpoch.current) return
+        const api = workspaceAgentApi()
+        await api.resumeSession(session.id)
+        if (epoch !== sendEpoch.current) return
+        const next = await api.getWorkspace()
+        if (epoch !== sendEpoch.current) return
+        await loadWorkspace(next, session.id)
+        if (epoch === sendEpoch.current) setAttachedSkills([])
+      })
+      .catch((cause) => {
+        if (epoch === sendEpoch.current) setError(displayError(cause))
+      })
+    sessionSwitchQueue.current = switchTo
+    void switchTo.finally(() => {
+      if (sessionSwitchQueue.current === switchTo) {
+        sessionSwitchQueue.current = null
+        setSwitchingSession(false)
+      }
+    })
   }
 
   const send = async (steer = false) => {
-    if (contextMutationLock.current) return
+    if (contextMutationLock.current || sessionSwitchQueue.current || createLock.current) return
     const epoch = ++sendEpoch.current
     const selectedSkills = [...attachedSkills]
     const draftOwner = activeSessionId
@@ -1664,17 +1756,44 @@ export function WorkspaceChat({
     }
   }
 
-  const beginSessionAction = (kind: 'rename' | 'delete', session: AgentSessionSummary) => {
+  const beginSessionAction = (
+    kind: 'rename' | 'delete',
+    session: AgentSessionSummary,
+    opener: HTMLButtonElement,
+  ) => {
     if (sessionSaveLock.current) return
+    actionOpener.current = opener
     setSessionError('')
     setSessionName(workspaceSessionTitle(session.title, lang))
     setSessionAction({ kind, session })
+  }
+  const closeSessionAction = () => {
+    setSessionAction(null)
+    requestAnimationFrame(() => {
+      const opener = actionOpener.current
+      if (opener?.isConnected) opener.focus({ preventScroll: true })
+      else
+        sidebarRef.current
+          ?.querySelector<HTMLButtonElement>('.ai-nav-disclosure')
+          ?.focus({ preventScroll: true })
+    })
   }
 
   const submitSessionAction = async () => {
     if (!sessionAction || sessionSaveLock.current) return
     if (sessionAction.kind === 'rename' && !sessionName.trim()) return
     const { session, kind } = sessionAction
+    if (
+      kind === 'delete' &&
+      sessions.find((item) => item.id === session.id)?.status === 'running'
+    ) {
+      setSessionError(
+        zh
+          ? '先停止这个会话，再移至回收站。'
+          : 'Stop this conversation before moving it to the recycle bin.',
+      )
+      return
+    }
     sessionSaveLock.current = true
     setSessionSaving(true)
     setSessionError('')
@@ -1682,21 +1801,20 @@ export function WorkspaceChat({
       if (kind === 'rename') {
         const next = await workspaceAgentApi().renameSession(session.id, sessionName.trim())
         setSessions((current) => current.map((item) => (item.id === next.id ? next : item)))
-        setSessionAction(null)
+        closeSessionAction()
         return
       }
       await workspaceAgentApi().deleteSession(session.id)
-      const wasActive = activeSessionId === session.id
-      setSessions((current) => {
-        const next = current.filter((item) => item.id !== session.id)
-        if (wasActive) setActiveSessionId(next[0]?.id ?? null)
-        return next
-      })
-      if (wasActive) {
+      const next = await workspaceAgentApi().listSessions()
+      setSessions(next)
+      if (activeSessionRef.current && !next.some((s) => s.id === activeSessionRef.current)) {
+        const neighbor = next.find((s) => s.workspaceId === workspace?.id) ?? next[0]
+        setActiveSessionId(null)
         setTimeline(emptyTimelineState())
         resetDogVisual()
+        if (neighbor) selectSession(neighbor)
       }
-      setSessionAction(null)
+      closeSessionAction()
     } catch (cause) {
       setSessionError(displayError(cause))
     } finally {
@@ -1948,7 +2066,7 @@ export function WorkspaceChat({
               onClick={(event) => openMemoryManager(event.currentTarget)}
               aria-label={isChineseWorkspaceLanguage(lang) ? '记忆管理' : 'Memory'}
             >
-              {isChineseWorkspaceLanguage(lang) ? '\u8bb0\u5fc6\u7ba1\u7406' : 'Memory'}
+              <BookOpen16Regular aria-hidden="true"/><span>{zh ? '记忆管理' : 'Memory'}</span>
             </button>
           )}
           {onPresentationChange && (
@@ -1988,7 +2106,7 @@ export function WorkspaceChat({
               aria-label={copy.hideChat}
               data-tip={copy.hideKeepsRunning}
             >
-              &#x2715;
+                <Dismiss16Regular aria-hidden="true"/>
             </button>
           )}
         </div>
@@ -2011,7 +2129,7 @@ export function WorkspaceChat({
             setAdvancedSessions(false)
           }}
           lang={lang}
-          onClose={() => setAdvancedSessions(false)}
+          onClose={() => directHistoryManager.current ? closeMemoryManager() : setAdvancedSessions(false)}
           onFolder={() => {
             setSessionManagerOpen(false)
             setAdvancedSessions(false)
@@ -2036,7 +2154,7 @@ export function WorkspaceChat({
           onKeyDown={(event) => {
             if (event.key === 'Escape' && !sessionSaving) {
               event.stopPropagation()
-              setSessionAction(null)
+              closeSessionAction()
             }
           }}
         >
@@ -2051,11 +2169,13 @@ export function WorkspaceChat({
               />
             </label>
           ) : (
-            <p>{copy.deleteSession(workspaceSessionTitle(sessionAction.session.title, lang))}</p>
+            <p>{window.managedSessions
+              ? (zh ? `将“${workspaceSessionTitle(sessionAction.session.title, lang)}”移至回收站？` : `Move “${workspaceSessionTitle(sessionAction.session.title, lang)}” to the recycle bin?`)
+              : copy.deleteSession(workspaceSessionTitle(sessionAction.session.title, lang))}</p>
           )}
           {sessionError && <p role="alert">{sessionError}</p>}
           <div className="workspace-chat-inline-actions">
-            <button type="button" disabled={sessionSaving} onClick={() => setSessionAction(null)}>
+            <button type="button" autoFocus={sessionAction.kind === 'delete'} disabled={sessionSaving} onClick={closeSessionAction}>
               {copy.cancel}
             </button>
             <button
@@ -2067,7 +2187,7 @@ export function WorkspaceChat({
                 ? copy.saving
                 : sessionAction.kind === 'rename'
                   ? copy.save
-                  : copy.delete}
+                  : window.managedSessions ? (zh?'移至回收站':'Move to recycle bin') : copy.delete}
             </button>
           </div>
         </form>
@@ -2179,106 +2299,83 @@ export function WorkspaceChat({
             id="agent-workspace-sidebar"
             hidden={!sidebarOpen}
           >
-            <div className="workspace-chat-section-head">
-              <span>{copy.sessions}</span>
-              <button
-                className="workspace-chat-small-btn"
-                onClick={() => void createSession()}
-                aria-label={copy.newSession}
-                data-tip={copy.newSession}
-              >
-                +
-              </button>
-            </div>
-            <div className="workspace-chat-session-list">
-              {sessions.length === 0 && (
-                <div className="workspace-chat-muted">{copy.noSessions}</div>
-              )}
-              {sessions.map((session) => (
-                <div
-                  className={`workspace-chat-session ${session.id === activeSessionId ? 'active' : ''}`}
-                  key={session.id}
+            <WorkspaceSessionHistory
+              sessions={sessions}
+              activeId={activeSessionId}
+              lang={lang}
+              creating={creatingSession || switchingSession}
+              busy={sessionSaving}
+              showing={sidebarOpen && !sessionManagerOpen}
+              onSelect={selectSession}
+              onCreate={createSession}
+              onAction={beginSessionAction}
+              onManage={window.managedSessions ? openHistoryManager : undefined}
+            />
+            <section className="ai-nav-section ai-nav-files">
+              <div className="workspace-chat-section-head workspace-chat-files-head ai-nav-head">
+                <button
+                  type="button"
+                  className="ai-nav-disclosure"
+                  aria-expanded={disclosure(filesSection)}
+                  aria-controls={filesRegion}
+                  onClick={() => setNavigationOpen([filesSection], !disclosure(filesSection))}
                 >
-                  <button
-                    className="workspace-chat-session-main"
-                    onClick={() => selectSession(session)}
-                  >
-                    <span className="workspace-chat-session-name">
-                      {workspaceSessionTitle(session.title, lang)}
-                    </span>
-                    <span className="workspace-chat-session-meta">
-                      {copy.messageCount(session.messageCount)}
-                    </span>
-                  </button>
-                  <button
-                    className="workspace-chat-session-menu"
-                    disabled={sessionSaving}
-                    onClick={() => beginSessionAction('rename', session)}
-                    aria-label={`${copy.rename} ${workspaceSessionTitle(session.title, lang)}`}
-                    data-tip={copy.rename}
-                  >
-                    &#x22EF;
-                  </button>
-                  <button
-                    className="workspace-chat-session-menu danger"
-                    disabled={sessionSaving}
-                    onClick={() => beginSessionAction('delete', session)}
-                    aria-label={`${copy.delete} ${workspaceSessionTitle(session.title, lang)}`}
-                    data-tip={copy.delete}
-                  >
-                    &#x2715;
-                  </button>
-                </div>
-              ))}
-            </div>
-            <div className="workspace-chat-section-head workspace-chat-files-head">
-              <span>{copy.files}</span>
-              <button
-                className="workspace-chat-small-btn"
-                onClick={() => void refreshFiles()}
-                aria-label={copy.refreshFiles}
-                data-tip={copy.refreshFiles}
-              >
-                &#x21BB;
-              </button>
-            </div>
-            <div className="workspace-chat-file-list">
-              {referenceFiles.length > 0 && (
-                <div className="workspace-chat-reference-list">
-                  <div className="workspace-chat-muted">
-                    {isChineseWorkspaceLanguage(lang) ? '本会话引用' : 'Conversation references'}
+                  <ChevronRight16Regular className="ai-nav-chevron" />
+                  <span>{zh ? '工作区文件' : 'Workspace files'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="ai-nav-icon"
+                  onClick={() => void refreshFiles()}
+                  aria-label={copy.refreshFiles}
+                  data-tip={copy.refreshFiles}
+                >
+                  <ArrowClockwise16Regular aria-hidden="true" />
+                </button>
+              </div>
+              <div className="workspace-chat-file-list" id={filesRegion} hidden={!disclosure(filesSection)}>
+                {referenceFiles.length > 0 && (
+                  <div className="workspace-chat-reference-list">
+                    <div className="workspace-chat-muted">
+                      {isChineseWorkspaceLanguage(lang) ? '本会话引用' : 'Conversation references'}
+                    </div>
+                    {referenceFiles.map((file) => (
+                      <button
+                        type="button"
+                        className="workspace-chat-file"
+                        key={file.path}
+                        title={relativeWorkspacePath(file.path, workspace.root) ?? file.path}
+                        onClick={() => void openFile(file.path)}
+                      >
+                        <span className={`workspace-chat-file-type ${file.type}`}>
+                          {workspaceFileLabel(file)}
+                        </span>
+                        <span className="workspace-chat-file-name">{file.name}</span>
+                      </button>
+                    ))}
                   </div>
-                  {referenceFiles.map((file) => (
-                    <button
-                      type="button"
-                      className="workspace-chat-file"
-                      key={file.path}
-                      title={file.path}
-                      onClick={() => void openFile(file.path)}
-                    >
-                      <span className={`workspace-chat-file-type ${file.type}`}>
-                        {workspaceFileLabel(file)}
-                      </span>
-                      <span className="workspace-chat-file-name">{file.name}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-              {files.length === 0 && referenceFiles.length === 0 && (
-                <div className="workspace-chat-muted">{copy.noFiles}</div>
-              )}
-              {fileTree.map((node) => (
-                <FileTreeBranch
-                  key={node.path}
-                  node={node}
-                  onOpen={(path) => void openFile(path)}
-                />
-              ))}
-              {files
-                .filter((entry) => entry.registered)
-                .map((entry) => (
+                )}
+                {files.length === 0 && referenceFiles.length === 0 && (
+                  <div className="workspace-chat-muted">{copy.noFiles}</div>
+                )}
+                {fileTree.map((node) => (
                   <FileTreeBranch
-                    key={`location:${entry.path}`}
+                    key={navigationKey(workspace.id, node.path)}
+                    node={node}
+                    workspaceId={workspace.id}
+                    generation={fileRefreshVersion.current}
+                    disclosure={disclosure}
+                    zh={zh}
+                    onOpen={(path) => void openFile(path)}
+                  />
+                ))}
+                {navigationFiles.external.map((entry) => (
+                  <FileTreeBranch
+                    key={navigationKey(workspace.id, 'registered', entry.path)}
+                    workspaceId={workspace.id}
+                    generation={fileRefreshVersion.current}
+                    disclosure={disclosure}
+                    zh={zh}
                     node={{
                       path: entry.path,
                       name: entry.name,
@@ -2290,7 +2387,8 @@ export function WorkspaceChat({
                     onOpen={(path) => void openFile(path)}
                   />
                 ))}
-            </div>
+              </div>
+            </section>
           </aside>
           <div
             className="workspace-chat-inner-resize workspace-chat-sidebar-resize"
@@ -2310,25 +2408,9 @@ export function WorkspaceChat({
                 data-tip={copy.toggleSidebar}
                 aria-expanded={sidebarOpen}
                 aria-controls="agent-workspace-sidebar"
-                onClick={() =>
-                  setSidebarVisibility((current) => ({
-                    ...current,
-                    [presentation]: !current[presentation],
-                  }))
-                }
+                onClick={() => setNavigationOpen([sidebarKey],!sidebarOpen)}
               >
-                <svg
-                  width="17"
-                  height="17"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  aria-hidden="true"
-                >
-                  <rect x="3" y="4" width="18" height="16" rx="2" />
-                  <path d="M9 4v16" />
-                </svg>
+                {sidebarOpen ? <PanelLeftContract16Regular aria-hidden="true"/> : <PanelLeftExpand16Regular aria-hidden="true"/>}
                 <span>
                   {presentation === 'home'
                     ? isChineseWorkspaceLanguage(lang)
@@ -2340,34 +2422,44 @@ export function WorkspaceChat({
               <div className="workspace-chat-active-title" title={activeTitle}>
                 {activeTitle}
               </div>
-              <CoordinatorInbox lang={lang} />
-              <ConversationRecords
-                lang={lang}
-                sessionId={activeSessionId}
-                revision={timeline.items
-                  .filter((item) => item.kind === 'run')
-                  .map((item) => (item.kind === 'run' ? `${item.run.id}:${item.run.state}` : ''))
-                  .join('|')}
-                undoingRunId={undoingRunId}
-                onUndo={(runId) => void undoRun(runId)}
-                onWordReview={(runId, path) => void openWordReview(runId, path)}
-                onOpen={(path, artifactId) =>
-                  artifactId && activeSessionId && window.aiOfficeTasks
-                    ? void window.aiOfficeTasks
-                        .openArtifact(activeSessionId, artifactId)
-                        .catch((cause) => setError(displayError(cause)))
-                    : void openFile(path)
-                }
-              />
-              <button
-                type="button"
-                className="workspace-chat-icon-btn"
-                onClick={() => void createSession()}
-                aria-label={copy.newSession}
-                data-tip={copy.newSession}
+              <div
+                className="workspace-chat-activity"
+                role="group"
+                aria-label={isChineseWorkspaceLanguage(lang) ? '任务与记录' : 'Tasks and records'}
               >
-                +
-              </button>
+                <CoordinatorInbox lang={lang} />
+                <ConversationRecords
+                  lang={lang}
+                  sessionId={activeSessionId}
+                  revision={timeline.items
+                    .filter((item) => item.kind === 'run')
+                    .map((item) => (item.kind === 'run' ? `${item.run.id}:${item.run.state}` : ''))
+                    .join('|')}
+                  undoingRunId={undoingRunId}
+                  onUndo={(runId) => void undoRun(runId)}
+                  onWordReview={(runId, path) => void openWordReview(runId, path)}
+                  onOpen={(path, artifactId) =>
+                    artifactId && activeSessionId && window.aiOfficeTasks
+                      ? void window.aiOfficeTasks
+                          .openArtifact(activeSessionId, artifactId)
+                          .catch((cause) => setError(displayError(cause)))
+                      : void openFile(path)
+                  }
+                />
+              </div>
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  className="workspace-chat-icon-btn ai-nav-new-session"
+                  disabled={creatingSession || switchingSession}
+                  onClick={() => void createSession()}
+                  aria-label={copy.newSession}
+                  data-tip={copy.newSession}
+                >
+                  <Add16Regular aria-hidden="true" />
+                  <span>{copy.newSession}</span>
+                </button>
+              )}
             </div>}
             <div
               className="workspace-chat-scroll"
@@ -2633,6 +2725,7 @@ export function WorkspaceChat({
                     }
                   }}
                   placeholder={copy.askPlaceholder}
+                  readOnly={switchingSession}
                   onPaste={(event) => {
                     if (event.clipboardData.files.length) {
                       event.preventDefault()
@@ -2855,6 +2948,7 @@ export function WorkspaceChat({
                         title={copy.enterHint}
                         disabled={
                           attachingFiles ||
+                          switchingSession || creatingSession ||
                           contextSaving ||
                           !input.trim() ||
                           (!activeSessionId && !workspace)

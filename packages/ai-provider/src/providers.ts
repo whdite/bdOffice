@@ -326,22 +326,15 @@ const RETIRED_MODELS: Partial<Record<AiProviderId, Record<string, string>>> = {
   },
 }
 
-/**
- * Per-turn output cap applied when the settings carry none. The historic 8192
- * was the budget a reasoning model burns on thinking before it writes any prose,
- * and too small for a large sheet DSL or long-form generation in one turn. Models
- * whose own ceiling is lower reject this and are retried at that ceiling
- * (see output-cap.ts).
- */
-export const DEFAULT_MAX_OUTPUT_TOKENS = 32768
-/** bounds accepted for AiSettings.maxOutputTokens: below the first a short answer cannot even finish, above the second one turn risks the whole context window */
-export const MIN_MAX_OUTPUT_TOKENS = 1024
-export const MAX_MAX_OUTPUT_TOKENS = 131072
+/** Zero selects the provider's output policy. Never put this sentinel in a vendor request. */
+export const DEFAULT_MAX_OUTPUT_TOKENS = 0
+export const MIN_MAX_OUTPUT_TOKENS = 1
+export const MAX_MAX_OUTPUT_TOKENS = Number.MAX_SAFE_INTEGER
 
 /** Out-of-range or non-finite input falls back to a bound / the default (a mistyped settings field must not kill AI features) */
 export function clampMaxOutputTokens(value: unknown): number {
   const n = typeof value === 'number' ? Math.floor(value) : Number.NaN
-  if (!Number.isFinite(n)) return DEFAULT_MAX_OUTPUT_TOKENS
+  if (!Number.isFinite(n) || n === 0) return DEFAULT_MAX_OUTPUT_TOKENS
   return Math.min(MAX_MAX_OUTPUT_TOKENS, Math.max(MIN_MAX_OUTPUT_TOKENS, n))
 }
 
@@ -449,6 +442,7 @@ export function resolveAiSettings(
 
   const storedProvider = cleanString(source.provider) as AiProviderId
   const provider = ADVERTISED_PROVIDER_IDS.has(storedProvider) ? storedProvider : defaults.provider
+  const maxOutputTokens = clampMaxOutputTokens(source.maxOutputTokens ?? defaults.maxOutputTokens)
   return {
     provider,
     providers,
@@ -456,12 +450,6 @@ export function resolveAiSettings(
     gskToolsEnabled: false,
     media: resolveAiMediaSettings(stored.media ?? defaults.media),
     search: resolveAiSearchSettings(stored.search ?? defaults.search),
-    // clamped on read: a hand-edited settings file with an absurd cap must not be
-    // forwarded to the endpoint verbatim
-    ...(source.maxOutputTokens !== undefined || defaults.maxOutputTokens !== undefined
-      ? {
-          maxOutputTokens: clampMaxOutputTokens(source.maxOutputTokens ?? defaults.maxOutputTokens),
-        }
-      : {}),
+    ...(maxOutputTokens > 0 ? { maxOutputTokens } : {}),
   }
 }

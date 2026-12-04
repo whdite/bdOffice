@@ -1,7 +1,7 @@
 import { ComparePanel } from './components/ComparePanel'
 import type { CompareEntry } from './editor/compare'
 import { useManagedChatOpen } from '@genoffice/ui'
-import { bytesToBase64 } from '@genoffice/ai-provider'
+import { bytesToBase64 } from '@genoffice/ai-provider/browser'
 import { assertFullContent } from './phased-content'
 import { FloatWatch } from './editor/float-watch'
 import { attachCommentUndoSync, resetCommentUndoStore } from './editor/comment-undo-sync'

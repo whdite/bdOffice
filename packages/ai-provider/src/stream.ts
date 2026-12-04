@@ -1,5 +1,6 @@
-import type { AgentMessage, AgentToolDef } from '@genoffice/agent-core'
-import { withOutputCapFallback } from './output-cap'
+import type { AgentMessage, AgentTokenUsage, AgentToolDef } from '@genoffice/agent-core'
+import { modelUsageRecordingEnabled, recordModelUsage } from './model-usage'
+import { resolveOutputCap, withOutputCapFallback } from './output-cap'
 import { streamAnthropic } from './protocols/anthropic'
 import { streamGemini } from './protocols/gemini'
 import { streamOpenAiCompatible } from './protocols/openai-compatible'
@@ -27,24 +28,51 @@ export async function streamForProvider(
   const endpoint = getProviderAdapter(provider).resolveEndpoint(config)
   const { baseUrl } = endpoint
   if (endpoint.model) config = { ...config, model: endpoint.model }
+  let usage: AgentTokenUsage | undefined
+  const metered: StreamCallbacks = {
+    ...cb,
+    onUsage(value) {
+      usage = value
+      cb.onUsage?.(value)
+    },
+  }
   const protocol: Exclude<AiProtocol, 'codex-app-server'> = endpoint.protocol
-  return withOutputCapFallback(baseUrl, config.model, maxTokens, (cap) => {
-    switch (protocol) {
-      case 'anthropic':
-        return streamAnthropic(config, system, messages, tools, cap, cb, baseUrl)
-      case 'gemini':
-        return streamGemini(config, system, messages, tools, cap, cb, baseUrl, {
-          omitTemperature: endpoint.omitTemperature,
-        })
-      case 'openai-compatible':
-        return streamOpenAiCompatible(baseUrl, config, system, messages, tools, cap, cb, {
-          omitTemperature: endpoint.omitTemperature,
-          instructionRole: endpoint.instructionRole,
-          useMaxCompletionTokens: endpoint.useMaxCompletionTokens,
-          bodyExtras: endpoint.bodyExtras,
-        })
-      case 'openai-responses':
-        return streamOpenAiResponses(baseUrl, config, system, messages, tools, cap, cb)
-    }
-  })
+  let completed = false
+  try {
+    const requested =
+      maxTokens > 0
+        ? maxTokens
+        : await resolveOutputCap(protocol, baseUrl, config, maxTokens, cb.signal)
+    await withOutputCapFallback(
+      baseUrl,
+      config.model,
+      requested,
+      (cap) => {
+        switch (protocol) {
+          case 'anthropic':
+            return streamAnthropic(config, system, messages, tools, cap, metered, baseUrl)
+          case 'gemini':
+            return streamGemini(config, system, messages, tools, cap, metered, baseUrl, {
+              omitTemperature: endpoint.omitTemperature,
+            })
+          case 'openai-compatible':
+            return streamOpenAiCompatible(baseUrl, config, system, messages, tools, cap, metered, {
+              omitTemperature: endpoint.omitTemperature,
+              instructionRole: endpoint.instructionRole,
+              useMaxCompletionTokens: endpoint.useMaxCompletionTokens,
+              requestUsage: modelUsageRecordingEnabled(),
+              bodyExtras: endpoint.bodyExtras,
+            })
+          case 'openai-responses':
+            return streamOpenAiResponses(baseUrl, config, system, messages, tools, cap, metered)
+        }
+      },
+      undefined,
+      config.apiKey,
+    )
+    completed = !cb.signal.aborted
+  } finally {
+    if (completed || usage)
+      recordModelUsage({ source: 'api', provider, model: config.model, usage })
+  }
 }

@@ -5,7 +5,7 @@ import { composeSystemPrompt, opencodeSessionHeaders } from '../providers'
 import { providerToolNames, type ProviderToolNameMap } from '../tool-names'
 import type { AiChatResponse, AiProviderConfig } from '../types'
 import { createStreamWatchdog, type StreamWatchdog } from '../watchdog'
-import { createUsageReporter } from './usage'
+import { chatResponseWithUsage, createUsageReporter } from './usage'
 import {
   jsonBodyInsteadOfSse,
   parseToolInput,
@@ -220,7 +220,7 @@ export async function streamOpenAiResponses(
         model: config.model,
         instructions: composeSystemPrompt(system),
         input: responseInput(messages, names, scope),
-        max_output_tokens: maxTokens,
+        ...(maxTokens > 0 ? { max_output_tokens: maxTokens } : {}),
         store: false,
         include: ['reasoning.encrypted_content'],
         // Optional fields in existing office schemas must remain optional.
@@ -389,6 +389,7 @@ export async function chatOpenAiResponses(
   config: AiProviderConfig,
   system: string,
   user: string,
+  maxTokens = 0,
 ): Promise<AiChatResponse> {
   const response = await aiFetch(responsesUrl(baseUrl), {
     method: 'POST',
@@ -398,6 +399,7 @@ export async function chatOpenAiResponses(
       model: config.model,
       instructions: composeSystemPrompt(system),
       input: user,
+      ...(maxTokens > 0 ? { max_output_tokens: maxTokens } : {}),
       store: false,
     }),
   })
@@ -421,7 +423,11 @@ export async function chatOpenAiResponses(
     }
   }
   const content = visibleText(body)
-  return content
-    ? { ok: true, content }
-    : { ok: false, error: 'Responses API returned no visible answer.' }
+  return chatResponseWithUsage(
+    content
+      ? { ok: true, content }
+      : { ok: false, error: 'Responses API returned no visible answer.' },
+    'openai-responses',
+    body,
+  )
 }

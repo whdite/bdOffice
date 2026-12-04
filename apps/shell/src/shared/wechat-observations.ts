@@ -6,6 +6,23 @@ export const WECHAT_PAGE_SIZE = 8
 export const WECHAT_MAX_PAGE_SIZE = 20
 export const WECHAT_EXCERPT = 800
 
+export interface WechatBridgeAccount {
+  accountId: string
+  status: 'waiting' | 'online' | 'offline'
+}
+
+/** Account IDs are round-tripped as one encoded URL path segment. */
+export function validWechatAccountId(value: string): boolean {
+  return (
+    value.length > 0 &&
+    value.length <= 300 &&
+    value === value.trim() &&
+    value !== '.' &&
+    value !== '..' &&
+    !/[\p{Cc}\p{Cs}]/u.test(value)
+  )
+}
+
 export interface WechatQuery {
   limit?: number
   account?: string
@@ -65,6 +82,7 @@ export interface WechatWindowFeedStatus {
 export interface WechatObservation {
   receiver: 'off' | 'other_workspace' | 'listening' | 'unavailable'
   onlineAccounts: string[]
+  boundAccounts: WechatBridgeAccount[]
   retainedCount: number
   lastReceivedAt: number | null
   retentionDays: number
@@ -94,18 +112,17 @@ export function windowFeedText(feed: WechatWindowFeedStatus, zh: boolean): strin
 }
 
 export function wechatCoverageText(receipt: WechatObservation, zh: boolean): string {
+  const boundCount = receipt.boundAccounts?.length ?? receipt.onlineAccounts.length
   const receiver = {
     off: ['本机微信托管已关闭', 'Local WeChat hosting is off'],
     other_workspace: ['接收端归属另一个工作区', 'The receiver belongs to another workspace'],
     unavailable: ['本机接收端暂不可用', 'Local receiver unavailable'],
-    listening: receipt.onlineAccounts.length
+    listening: boundCount
       ? [
-          `${receipt.onlineAccounts.length} 个上报账号在线`,
-          `${receipt.onlineAccounts.length} reporting accounts online`,
+          `接收端已就绪，已绑定 ${boundCount} 个桥接账号，${receipt.onlineAccounts.length} 个在线`,
+          `Receiver ready · ${boundCount} bound bridge account(s), ${receipt.onlineAccounts.length} online`,
         ]
-      : receipt.windowFeed
-        ? [windowFeedText(receipt.windowFeed, true), windowFeedText(receipt.windowFeed, false)]
-        : ['接收端已开启，等待本机代理上报', 'Receiver listening; waiting for a local bridge'],
+      : ['接收端已就绪，等待桥接账号绑定', 'Receiver ready · waiting for a bridge account'],
   }
   const desktop = {
     not_checked: ['', ''],
@@ -129,6 +146,7 @@ export function wechatCoverageText(receipt: WechatObservation, zh: boolean): str
   const i = zh ? 0 : 1
   return [
     receiver[receipt.receiver][i],
+    receipt.windowFeed && windowFeedText(receipt.windowFeed, zh),
     desktop[receipt.desktop.state][i],
     zh
       ? `本工作区近 ${receipt.retentionDays} 天已接收 ${receipt.retainedCount} 条`

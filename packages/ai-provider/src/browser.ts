@@ -1,4 +1,5 @@
 /** Browser-safe settings surface. Keep Node-backed transports out of renderer bundles. */
+export { bytesToBase64 } from './base64'
 export type {
   AiProviderConfig,
   AiProviderId,
@@ -29,6 +30,8 @@ export { invalidApiKey } from './api-key'
 export {
   MODEL_CATALOG_TTL_MS,
   chatModelOptions,
+  hasChatApiConnection,
+  rememberManualModels,
   isModelId,
   modelCatalogBaseUrl,
   normalizeModelIds,

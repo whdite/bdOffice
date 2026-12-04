@@ -27,7 +27,10 @@ export function retryBudgetExhausted(task) {
     ['usedModelTurns', 'maxModelTurns'],
   ].some(
     ([used, max]) =>
-      Number.isFinite(budget[used]) && Number.isFinite(budget[max]) && budget[used] >= budget[max],
+      Number.isFinite(budget[used]) &&
+      Number.isFinite(budget[max]) &&
+      budget[max] > 0 &&
+      budget[used] >= budget[max],
   )
 }
 export function selectTask(tasks, selectedId = '') {

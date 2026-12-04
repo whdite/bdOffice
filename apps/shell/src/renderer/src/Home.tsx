@@ -15,6 +15,7 @@ import type {
 import appIcon from './assets/app-icon.svg'
 import { DogIllustration } from './DogIllustration'
 import { WorkspaceChat } from './WorkspaceChat'
+import { navigationKey, setNavigationOpen, useNavigationOpen } from './navigation-disclosure'
 import { BotHome } from './BotHome'
 import './ai-bigdog.css'
 import { FileBadge } from './file-badge'
@@ -1048,6 +1049,8 @@ export function Home() {
   const editableAt = (path: string) => rootOf(path, roots)?.usable !== false
   const [panelDrop, setPanelDrop] = useState(false)
   const [treeState] = useState(readTreeState)
+  const folderSection=navigationKey('home-folders')
+  const showFolderTree=useNavigationOpen(folderSection)
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(treeState.expanded))
   // a root without a saved layout of its own is opened once when first seen
@@ -1563,6 +1566,7 @@ export function Home() {
   // ── Folder actions ──
 
   const startCreateFolder = (parent: string) => {
+    setNavigationOpen([folderSection],true)
     setFolderMenu(null)
     expandTo(parent)
     setCreating({ parent })
@@ -1798,7 +1802,10 @@ export function Home() {
 
   const addFolderRoot = () => {
     void window.aiOffice.addFolderRoot().then((added) => {
-      if (added) loadRoot()
+      if (added) {
+        setNavigationOpen([folderSection], true)
+        loadRoot()
+      }
     })
   }
 
@@ -1834,7 +1841,10 @@ export function Home() {
       setWorkspaceDropError('')
       void window.aiOffice
         .dropFolderRoots(paths)
-        .then(() => loadRoot())
+        .then(() => {
+          setNavigationOpen([folderSection], true)
+          return loadRoot()
+        })
         .catch((cause) => setWorkspaceDropError(String(cause)))
     },
   }
@@ -1977,9 +1987,12 @@ export function Home() {
             if (!unavailable) selectFolder(entry.path)
           }}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return
             if (e.key === 'Enter' && !unavailable) selectFolder(entry.path)
-            if (e.key === 'ArrowRight' && !isOpen) toggleExpanded(entry.path)
-            if (e.key === 'ArrowLeft' && isOpen) toggleExpanded(entry.path)
+            if (showChevron && (e.key==='ArrowRight'||e.key==='ArrowLeft')) {
+              e.preventDefault()
+              if ((e.key==='ArrowRight')!==isOpen) toggleExpanded(entry.path)
+            }
           }}
           onContextMenu={(e) => {
             e.preventDefault()
@@ -1999,7 +2012,9 @@ export function Home() {
           <button
             className="tree-chevron"
             tabIndex={-1}
-            aria-hidden="true"
+            type="button"
+            aria-label={`${isOpen ? (lang.startsWith('zh') ? '收起' : 'Collapse') : (lang.startsWith('zh') ? '展开' : 'Expand')} ${entry.name}`}
+            aria-expanded={showChevron ? isOpen : undefined}
             style={{ visibility: showChevron ? undefined : 'hidden' }}
             onClick={(e) => {
               e.stopPropagation()
@@ -2051,7 +2066,19 @@ export function Home() {
     return (
       <div className={`folder-panel${panelDrop ? ' drop-target' : ''}`} {...panelDropProps}>
         <div className="folder-panel-head">
-          <span className="folder-panel-title">{t('folders')}</span>
+          <button
+            type="button"
+            className="folder-panel-title home-folder-disclosure"
+            aria-expanded={showFolderTree}
+            aria-controls="home-folder-tree"
+            onClick={() => {
+              setFolderMenu(null)
+              setNavigationOpen([folderSection], !showFolderTree)
+            }}
+          >
+            <Chevron open={showFolderTree} />
+            {t('folders')}
+          </button>
           <div className="folder-panel-actions">
             {roots.length > 0 && (
               <button
@@ -2096,7 +2123,7 @@ export function Home() {
             )}
           </div>
         </div>
-        <ul className="tree" role="tree">
+        <ul className="tree" role="tree" id="home-folder-tree" hidden={!showFolderTree}>
           {root && !root.usable ? (
             <li className="folder-unusable">
               <p>{t('rootUnusable')}</p>
@@ -2121,7 +2148,7 @@ export function Home() {
             {workspaceDropError}
           </div>
         )}
-        {workspaceReferences.length > 0 && (
+        {showFolderTree && workspaceReferences.length > 0 && (
           <div className="home-workspace-references">
             <span className="folder-panel-title">
               {/^zh/i.test(lang) ? '已添加文件' : 'Added files'}
@@ -3159,7 +3186,15 @@ export function Home() {
         </div>
       )}
       {botMode && botEnabled ? (
-        <BotHome onClose={() => {setBotNoticeOpen(0);changeView('recent')}} noticeOpen={botNoticeOpen} onModels={() => setSettingsRequest({section:'aiModel'})}/>
+        <BotHome
+          onClose={() => {
+            setBotNoticeOpen(0)
+            changeView('recent')
+          }}
+          noticeOpen={botNoticeOpen}
+          onModels={() => setSettingsRequest({ section: 'aiModel' })}
+          onWechatSettings={() => setSettingsRequest({ section: 'experiments' })}
+        />
       ) : selectedFolder && rootOf(selectedFolder, roots)?.readable ? (
         renderFolderContent()
       ) : askMode ? null : cloudMode ? (

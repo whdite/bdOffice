@@ -5,6 +5,7 @@ import { BOT_CHANNELS } from '../../shared/bot-api'
 import type { AgentInput } from '../../shared/workspace-agent-api'
 import type { BotHost } from './host'
 import { wechatQuerySchema } from './wechat-observation'
+import { validWechatAccountId } from '../../shared/wechat-observations'
 import {
   botId as id,
   botRevision as revision,
@@ -72,7 +73,18 @@ export function registerBotIpc(
   )
   handle(BOT_CHANNELS.takeOpen, takeOpen)
   handle(BOT_CHANNELS.configure, (v) => host().configure(config.parse(v)))
-  handle(BOT_CHANNELS.copyConnection, () => clipboard.writeText(host().connection()))
+  const accountId = z.string().trim().refine(validWechatAccountId, 'bot_invalid_wechat_account')
+  const binding = z.strictObject({ receiverId: id, accountId })
+  handle(BOT_CHANNELS.setWechatAccount, (receiver, account, action) =>
+    host().setWechatAccount(
+      id.parse(receiver),
+      accountId.parse(account),
+      z.enum(['bind', 'unbind']).parse(action),
+    ),
+  )
+  handle(BOT_CHANNELS.copyConnection, (input) =>
+    clipboard.writeText(host().connection(binding.optional().parse(input))),
+  )
   ipcMain.handle(BOT_CHANNELS.attachFile, (event, b: unknown, i: unknown, s: unknown) => {
     guard(event)
     return host().attachLocal(

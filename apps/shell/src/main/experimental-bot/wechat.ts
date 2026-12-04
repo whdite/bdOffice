@@ -2,9 +2,15 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { IncomingEvent } from './store'
 import { BOT_FILE_LIMIT, sha256 } from './files'
-import { WECHAT_HEARTBEAT_TTL_MS } from '../../shared/wechat-observations'
+import { validWechatAccountId, WECHAT_HEARTBEAT_TTL_MS } from '../../shared/wechat-observations'
 
 const MAX_BODY = 128 * 1024
+const requestErrorStatus = new Map<string, number>([
+  ['account_forbidden', 403],
+  ['unknown_attachment', 404],
+  ['bot_event_conflict', 409],
+  ['event_too_large', 413],
+])
 type Fields = Record<string, unknown>
 const fields = (x: unknown): Fields =>
   x !== null && typeof x === 'object' && !Array.isArray(x) ? (x as Fields) : {}
@@ -13,8 +19,15 @@ function id(v: unknown): string {
   const s = typeof v === 'number' && Number.isSafeInteger(v) ? String(v) : v
   return typeof s === 'string' && s.length <= 300 && !/\p{Cc}/u.test(s) ? s.trim() : ''
 }
+function accountId(value: unknown): string {
+  const account = id(value)
+  if (!validWechatAccountId(account)) throw new Error('invalid_account')
+  return account
+}
 function accountOf(data: Fields): string {
-  const claims = [data.account_id, data.account_wxid, data.accountId].map(id).filter(Boolean)
+  const claims = [data.account_id, data.account_wxid, data.accountId]
+    .filter((v) => v != null && v !== '')
+    .map(accountId)
   if (new Set(claims).size > 1) throw new Error('account_mismatch')
   return claims[0] ?? ''
 }
@@ -102,7 +115,17 @@ export class WechatInput {
     token: string,
     accept: (event: IncomingEvent) => { id: string | null; duplicate: boolean },
     heartbeat: (account: string, online: boolean) => void,
-    attachment: (account: string, chat: string, source: string, bytes: Buffer) => Promise<void>,
+    attachment: (
+      account: string,
+      chat: string,
+      source: string,
+      bytes: Buffer,
+      checkAccess: () => void,
+    ) => Promise<void>,
+    access?: {
+      accountForToken(token: string): string | undefined
+      allowed(account: string): boolean
+    },
   ): Promise<number> {
     const hash = (s: string) => createHash('sha256').update(s).digest()
     const expected = hash(token)
@@ -139,6 +162,19 @@ export class WechatInput {
         })
         res.end(JSON.stringify(body))
       }
+      if (req.headers.origin !== undefined) {
+        reply(403, { ok: false })
+        return
+      }
+      if (
+        req.method === 'GET' &&
+        /^\/(?:accounts\/[^/?]+\/)?healthz(?:\?[^#]*)?$/u.test(req.url ?? '')
+      ) {
+        // The upstream bridge requires this wire identifier before sending its first heartbeat.
+        const up = this.server === server
+        reply(up ? 200 : 503, { ok: up, up, service: 'whale-girl', implementation: 'bigdogoffice' })
+        return
+      }
       if (req.method !== 'POST') {
         reply(405, { ok: false })
         return
@@ -146,31 +182,39 @@ export class WechatInput {
       // Browser origins never own the machine-local receiver credential.
       const supplied =
         req.headers['x-bot-token'] ?? req.headers.authorization?.replace(/^Bearer /u, '')
-      if (
-        req.headers.origin ||
-        typeof supplied !== 'string' ||
-        !timingSafeEqual(expected, hash(supplied))
-      ) {
+      if (typeof supplied !== 'string') {
         reply(403, { ok: false })
         return
       }
       try {
+        if (this.server !== server) throw new Error('bot_receiver_inactive')
+        const shared = timingSafeEqual(expected, hash(supplied))
+        const owner = shared ? '' : access?.accountForToken(supplied)
+        if (owner === undefined) throw new Error('account_forbidden')
+        const checkAccount = (account: string) => {
+          if (this.server !== server) throw new Error('bot_receiver_inactive')
+          if (!shared && (owner !== account || access?.accountForToken(supplied) !== owner))
+            throw new Error('account_forbidden')
+          if (access?.allowed(account) === false) throw new Error('account_forbidden')
+        }
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
         const upload = /^\/accounts\/([^/]+)\/attachments\/([^/]+)$/u.exec(url.pathname)
         if (upload) {
-          const account = id(decodeURIComponent(upload[1]!)),
+          const account = accountId(decodeURIComponent(upload[1]!)),
             source = id(decodeURIComponent(upload[2]!)),
             chat = id(url.searchParams.get('chat_id')),
             hash = url.searchParams.get('sha256')
           if (!account || !source || !chat || !hash || !/^[0-9a-f]{64}$/u.test(hash))
             throw new Error('invalid_attachment')
+          checkAccount(account)
           const bytes = await read(req, BOT_FILE_LIMIT)
           if (this.server !== server) {
             reply(503, { ok: false })
             return
           }
           if (sha256(bytes) !== hash) throw new Error('invalid_attachment_digest')
-          await attachment(account, chat, source, bytes)
+          checkAccount(account)
+          await attachment(account, chat, source, bytes, () => checkAccount(account))
           reply(200, { ok: true, status: 'available', sha256: hash })
           return
         }
@@ -181,7 +225,8 @@ export class WechatInput {
           reply(404, { ok: false })
           return
         }
-        const account = match[1] ? id(decodeURIComponent(match[1])) : ''
+        const account = match[1] ? accountId(decodeURIComponent(match[1])) : owner
+        if (account) checkAccount(account)
         const payload = JSON.parse((await read(req, MAX_BODY)).toString('utf8')) as unknown
         if (this.server !== server) {
           reply(503, { ok: false })
@@ -194,6 +239,7 @@ export class WechatInput {
             throw new Error('invalid_account')
           const identity = account || claimed,
             online = data.account_ok !== false && data.listener !== false
+          checkAccount(identity)
           heartbeat(identity, online)
           if (online) noteAccount(req.socket, identity, true)
           else bindings.delete(req.socket)
@@ -225,6 +271,7 @@ export class WechatInput {
           }
         }
         const event = inbound(payload, bound)
+        checkAccount(event.account)
         const receipt = accept(event)
         if (legacy) noteAccount(req.socket, event.account, false)
         reply(receipt.duplicate || legacy ? 200 : 202, {
@@ -234,23 +281,11 @@ export class WechatInput {
         })
       } catch (e) {
         const error = e instanceof Error ? e.message : 'invalid_event'
-        const conflict = error === 'bot_event_conflict'
         const invalid =
           e instanceof SyntaxError ||
           e instanceof URIError ||
           /^(?:invalid_|empty_event|account_mismatch)/u.test(error)
-        reply(
-          conflict
-            ? 409
-            : error === 'unknown_attachment'
-              ? 404
-              : error === 'event_too_large'
-                ? 413
-                : invalid
-                  ? 400
-                  : 503,
-          { ok: false },
-        )
+        reply(requestErrorStatus.get(error) ?? (invalid ? 400 : 503), { ok: false })
       }
     })
     server.requestTimeout = 10_000

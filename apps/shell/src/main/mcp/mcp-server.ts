@@ -44,6 +44,7 @@ export interface McpServerOptions {
    */
   toolsFactory?: () => McpToolDefinition[]
   logger?: (message: string) => void
+  onToolCall?: ((client: string, success: boolean) => void) | undefined
   /** reported to clients in the initialize handshake; defaults to the app version when wired */
   version?: string
   /** EADDRINUSE retry tuning (exposed so tests do not wait out the backoff) */
@@ -59,6 +60,7 @@ export class McpServerService {
   private readonly tools: McpToolDefinition[]
   private readonly toolsFactory?: () => McpToolDefinition[]
   private readonly logger: (message: string) => void
+  private readonly onToolCall: McpServerOptions['onToolCall']
   private readonly version: string
   private readonly authenticate?: McpServerOptions['authenticate']
   private readonly maxListenAttempts: number
@@ -82,6 +84,7 @@ export class McpServerService {
     this.toolsFactory = options.toolsFactory
     this.port = options.port
     this.logger = options.logger ?? (() => undefined)
+    this.onToolCall = options.onToolCall
     this.version = options.version ?? '0.1.0'
     this.maxListenAttempts = options.maxListenAttempts ?? 5
     this.listenRetryDelayMs = options.listenRetryDelayMs ?? LISTEN_RETRY_DELAY_MS
@@ -120,14 +123,28 @@ export class McpServerService {
         },
         (async (args: Record<string, unknown>, extra?: { _meta?: Record<string, unknown> }) => {
           const started = Date.now()
+          let success = false
           try {
             const result = await tool.handler(args ?? {}, extra?._meta)
+            const text = stringifyResult(result)
+            success = !(
+              result &&
+              typeof result === 'object' &&
+              (('ok' in result && result.ok === false) ||
+                ('isError' in result && result.isError === true))
+            )
             this.logger(`[mcp] tool ${tool.name} ok (${Date.now() - started}ms)`)
-            return { content: [{ type: 'text' as const, text: stringifyResult(result) }] }
+            return { content: [{ type: 'text' as const, text }] }
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             this.logger(`[mcp] tool ${tool.name} error (${Date.now() - started}ms): ${message}`)
             return { content: [{ type: 'text' as const, text: message }], isError: true }
+          } finally {
+            try {
+              this.onToolCall?.(server.server.getClientVersion()?.name ?? '', success)
+            } catch {
+              /* A statistics failure must not affect the tool result. */
+            }
           }
         }) as never,
       )

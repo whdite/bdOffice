@@ -2436,8 +2436,7 @@ body.workspace-chat-resizing .workspace-chat-resize-corner {
 }
 
 .workspace-chat-icon-btn,
-.workspace-chat-small-btn,
-.workspace-chat-session-menu {
+.workspace-chat-small-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2455,8 +2454,7 @@ body.workspace-chat-resizing .workspace-chat-resize-corner {
 }
 
 .workspace-chat-icon-btn:hover,
-.workspace-chat-small-btn:hover,
-.workspace-chat-session-menu:hover {
+.workspace-chat-small-btn:hover {
   background: var(--bg-hover);
   color: var(--text);
 }
@@ -2560,19 +2558,6 @@ body.workspace-chat-resizing .workspace-chat-resize-corner {
   color: var(--text);
 }
 
-.workspace-chat-tree-caret {
-  width: 0;
-  height: 0;
-  border-top: 4px solid transparent;
-  border-bottom: 4px solid transparent;
-  border-left: 5px solid currentColor;
-  transition: transform 120ms ease;
-}
-
-.workspace-chat-tree-dir[open] > summary .workspace-chat-tree-caret {
-  transform: rotate(90deg);
-}
-
 .workspace-chat-tree-dir-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2613,7 +2598,6 @@ body.workspace-chat-resizing .workspace-chat-resize-corner {
 }
 
 .workspace-chat-session-name,
-.workspace-chat-session-meta,
 .workspace-chat-file-name {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2623,23 +2607,6 @@ body.workspace-chat-resizing .workspace-chat-resize-corner {
 .workspace-chat-session-name {
   font-size: 13px;
   font-weight: 600;
-}
-
-.workspace-chat-session-meta {
-  margin-top: 3px;
-  color: var(--text-tertiary);
-  font-size: 11px;
-}
-
-.workspace-chat-session-menu {
-  width: 24px;
-  padding: 0;
-  border-radius: 5px;
-  font-size: 14px;
-}
-
-.workspace-chat-session-menu.danger:hover {
-  color: var(--danger);
 }
 
 .workspace-chat-files-head {

@@ -32,6 +32,7 @@ import {
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import {
   sessionBudget,
+  upgradeStoredSessionBudget,
   withoutCompactionPreamble,
   type AgentMessage,
   type AgentSessionBudget,
@@ -111,15 +112,16 @@ function integer(value: unknown, fallback: number, min: number, max: number): nu
 export function normalizeSessionBudget(
   value: unknown,
   kind: ManagedSessionKind,
+  stored = false,
 ): AgentSessionBudget {
   const defaults = sessionBudget(kind === 'workspace'),
     v = record(value)
   const comp = record(v.compaction)
   const maxBytes = integer(comp.maxBytes, 262144, 1024, 4 * 1024 * 1024)
-  return {
-    maxTurns: integer(v.maxTurns, defaults.maxTurns, 1, defaults.maxTurns),
+  const budget: AgentSessionBudget = {
+    maxTurns: integer(v.maxTurns, defaults.maxTurns, 0, Number.MAX_SAFE_INTEGER),
     maxHistory: integer(v.maxHistory, defaults.maxHistory, 1, defaults.maxHistory),
-    runTimeoutMs: integer(v.runTimeoutMs, defaults.runTimeoutMs, 1000, defaults.runTimeoutMs),
+    runTimeoutMs: v.runTimeoutMs === 0 ? 0 : integer(v.runTimeoutMs, defaults.runTimeoutMs, 1000, Number.MAX_SAFE_INTEGER),
     compaction:
       v.compaction === false
         ? false
@@ -129,10 +131,12 @@ export function normalizeSessionBudget(
             ...(comp.disableLlmSummary === true ? { disableLlmSummary: true } : {}),
           },
   }
+  return stored && v.limitsVersion !== 2 ? upgradeStoredSessionBudget(budget) : { ...budget, limitsVersion: 2 }
 }
 export function normalizeSessionContext(
   value: unknown,
   kind: ManagedSessionKind,
+  stored = false,
 ): AgentSessionSnapshot {
   const v = record(value)
   if (v.version !== 1 || !Array.isArray(v.messages) || v.messages.length > 2000)
@@ -187,7 +191,7 @@ export function normalizeSessionContext(
   return {
     version: 1,
     messages,
-    budget: normalizeSessionBudget(v.budget, kind),
+    budget: normalizeSessionBudget(v.budget, kind, stored),
     phase,
     updatedAt: now(),
     ...(typeof v.pendingInput === 'string'
@@ -285,7 +289,7 @@ function generatedSummary(meta: ManagedSessionMeta, ctx: AgentSessionSnapshot): 
     ...answers.slice(-3).map((m) => `- ${m.text.slice(0, 1500)}`),
     '',
     '## Budget',
-    `Tool turns: ${ctx.budget.maxTurns}; history messages: ${ctx.budget.maxHistory}; run timeout: ${ctx.budget.runTimeoutMs} ms.`,
+    `Tool turns: ${ctx.budget.maxTurns || 'unlimited'}; history messages: ${ctx.budget.maxHistory}; run timeout: ${ctx.budget.runTimeoutMs ? ctx.budget.runTimeoutMs + ' ms' : 'unlimited'}.`,
     ...(meta.source?.filePath ? ['', '## Document reference', meta.source.filePath] : []),
     '',
     'Generated locally from saved context. Editing this file makes its contents a manually maintained memory summary.',
@@ -497,7 +501,7 @@ export class ManagedSessionStore {
       ...doc,
       ...(doc.memory ? { memory: normalizeMemory(doc.memory, session) } : {}),
       meta: { ...meta },
-      context: { ...doc.context, phase: meta.phase },
+      context: { ...doc.context, phase: meta.phase, budget: upgradeStoredSessionBudget(doc.context.budget) },
     }
   }
   private writeDocument(doc: ManagedSessionDocument, markdown?: string): void {
@@ -1334,7 +1338,7 @@ export class ManagedSessionStore {
         purpose: meta.purpose === 'maintenance' ? 'maintenance' as const : meta.purpose === 'bot' ? 'bot' as const : undefined,
         title: title(String(meta.title)),
         memoryDisabled: meta.memoryDisabled === true,
-        context: normalizeSessionContext(doc.context, meta.kind as ManagedSessionKind),
+        context: normalizeSessionContext(doc.context, meta.kind as ManagedSessionKind, true),
         markdown: entry.markdown,
         transcript: normalizeTranscript(doc.transcript),
         memory:

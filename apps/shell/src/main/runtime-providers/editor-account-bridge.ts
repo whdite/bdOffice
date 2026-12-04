@@ -155,7 +155,6 @@ export class EditorAccountBridge implements AiAccountRoute {
         const finish = (error?: string) => {
           if (settled) return
           settled = true
-          clearTimeout(timeout)
           clearInterval(keepalive)
           event.sender.removeListener?.('destroyed', onDestroyed)
           for (const reply of state.replies.values())
@@ -185,11 +184,6 @@ export class EditorAccountBridge implements AiAccountRoute {
           },
         }
         const onDestroyed = () => state.cancel()
-        const timeout = setTimeout(() => {
-          finish('Account request timed out. Please try again.')
-          handle?.cancel()
-        }, 10 * 60_000)
-        timeout.unref?.()
         // While approval or an editor tool is pending the upstream may send no text.
         const keepalive = setInterval(() => send({ requestId, type: 'ping' }), 5_000)
         keepalive.unref?.()
@@ -199,6 +193,9 @@ export class EditorAccountBridge implements AiAccountRoute {
           handle = transport.stream(
             { system: request.system, messages: request.messages, tools },
             {
+              onUsage: (usage) => {
+                if (!settled) send({ requestId, type: 'usage', usage })
+              },
               onDelta: (text) => {
                 if (!settled) send({ requestId, type: 'delta', text })
               },

@@ -539,8 +539,10 @@ export interface HomeApi {
   starPromptAction(action: StarPromptAction): Promise<void>
   /** OpenAI-compatible settings (userData/ai-settings.json, shared by every editor) */
   getAiSettings(): Promise<AiSettings>
+  getLocalUsage(): Promise<import('./model-usage').LocalUsageSummary>
+  onLocalUsageChanged(handler: () => void): () => void
   /** persist AI settings; every renderer gets ai:settings-changed and re-reads */
-  setAiSettings(settings: AiSettings): Promise<void>
+  setAiSettings(settings: AiSettings, original?: AiSettings): Promise<void>
   /** ai-settings.json was rewritten by any renderer (composer model chip, another window) */
   onAiSettingsChanged(handler: () => void): () => void
   /** provider catalog with each fixed endpoint's default base URL (empty for genspark/custom) */
@@ -559,7 +561,7 @@ export interface HomeApi {
   /** one-shot round trip against the given (possibly unsaved) settings — the settings-UI connection test */
   testAiSettings(settings: AiSettings): Promise<AiChatResponse>
   /** Status of official local subscription runtimes and the Agent selection. */
-  getRuntimeProviders(): Promise<RuntimeProvidersSnapshot>
+  getRuntimeProviders(includeLimits?: boolean): Promise<RuntimeProvidersSnapshot>
   /** Install when needed, open official OAuth, then select the ready runtime. */
   connectRuntimeProvider(id: RuntimeProviderId): Promise<RuntimeProvidersSnapshot>
   /** Install or upgrade an official runtime without invoking login. */
@@ -765,6 +767,9 @@ export const HOME_CHANNELS = {
   setExcludedFolders: 'home:set-excluded-folders',
   pickExcludedFolder: 'home:pick-excluded-folder',
   getMcpStatus: 'home:get-mcp-status',
+  testAiSettings: 'home:test-ai-settings',
+  getLocalUsage: 'home:get-local-usage',
+  localUsageChanged: 'home:local-usage-changed',
   setMcpSettings: 'home:set-mcp-settings',
   getMcpLogs: 'home:get-mcp-logs',
   clearMcpLogs: 'home:clear-mcp-logs',

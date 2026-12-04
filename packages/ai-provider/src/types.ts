@@ -1,4 +1,9 @@
-import type { AgentMessage, AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
+import type {
+  AgentMessage,
+  AgentTokenUsage,
+  AgentToolCall,
+  AgentToolDef,
+} from '@genoffice/agent-core'
 
 /** `genspark` remains readable only for settings migration; every other id is a direct provider. */
 export type AiProviderId =
@@ -47,6 +52,8 @@ export interface AiModelCatalog {
   baseUrl: string
   models: string[]
   fetchedAt: number
+  /** Output ceilings explicitly advertised by the endpoint for these model IDs. */
+  outputLimits?: Record<string, number>
 }
 
 export type AiModelListErrorCode =
@@ -176,13 +183,7 @@ export interface AiSettings {
   imageGeneration?: AiImageSettings
   /** Deprecated compatibility field; cloud/Genspark tools are no longer used. */
   gskToolsEnabled?: boolean
-  /**
-   * Output-token cap for ONE model turn of agent runs (default
-   * DEFAULT_MAX_OUTPUT_TOKENS). Reasoning models bill their thinking against
-   * this same budget, so a heavy edit turn can consume all of it and close with
-   * finish_reason=length and no prose at all — raising it is the user's lever
-   * (absent = the default, so pre-existing settings files keep working).
-   */
+  /** Optional per-response output cap. An absent value or zero follows the configured model. */
   maxOutputTokens?: number | undefined
 }
 
@@ -253,6 +254,7 @@ export interface AiChatResponse {
   ok: boolean
   content?: string
   error?: string
+  usage?: AgentTokenUsage
 }
 
 export interface AiStreamRequest {

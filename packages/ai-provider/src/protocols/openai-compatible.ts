@@ -1,4 +1,4 @@
-import { createUsageReporter } from './usage'
+import { chatResponseWithUsage, createUsageReporter } from './usage'
 import type { AgentMessage, AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
 import { aiFetch } from '../fetch'
 import { httpBodyDetail } from '../http-error'
@@ -148,6 +148,7 @@ function emitOpenAiJsonMessage(
 
 /** Per-endpoint request shaping resolved from the provider registry. */
 export interface OpenAiRequestOptions {
+  requestUsage?: boolean | undefined
   omitTemperature?: boolean | undefined
   /** Instruction-message role selected for this endpoint. */
   instructionRole?: 'developer' | 'system' | undefined
@@ -156,6 +157,7 @@ export interface OpenAiRequestOptions {
   /** vendor-specific fields merged into the request body (e.g. DeepSeek's `thinking`) */
   bodyExtras?: Record<string, unknown> | undefined
 }
+const usageOptionUnsupportedUntil = new Map<string, number>()
 
 export async function streamOpenAiCompatible(
   baseUrl: string,
@@ -189,43 +191,61 @@ async function openAiCompatibleTurn(
     cb.onActivity?.()
   }
   const toolNames = providerToolNames(messages, tools)
-  const response = await aiFetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
-    signal: wd.signal,
-    headers: {
-      'Content-Type': 'application/json',
-      ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-      ...opencodeSessionHeaders(baseUrl, cb.sessionId),
-    },
-    body: JSON.stringify({
-      model: config.model,
-      ...(options.useMaxCompletionTokens
-        ? { max_completion_tokens: maxTokens }
-        : { max_tokens: maxTokens }),
-      messages: openAiMessages(
-        composeSystemPrompt(system),
-        messages,
-        modelEchoesReasoning(config.model),
-        options.instructionRole ?? 'system',
-        toolNames,
-      ),
-      ...(tools.length > 0
-        ? {
-            tools: tools.map((t) => ({
-              type: 'function',
-              function: {
-                name: toolNames.toWire(t.name),
-                description: t.description,
-                parameters: t.inputSchema,
-              },
-            })),
-          }
-        : {}),
-      ...(options.omitTemperature ? {} : { temperature: 0.3 }),
-      ...options.bodyExtras,
-      stream: true,
-    }),
-  })
+  const send = (includeUsage: boolean) =>
+    aiFetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
+      method: 'POST',
+      signal: wd.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(config.apiKey ? { Authorization: `Bearer ${config.apiKey}` } : {}),
+        ...opencodeSessionHeaders(baseUrl, cb.sessionId),
+      },
+      body: JSON.stringify({
+        model: config.model,
+        ...(maxTokens > 0 ? (options.useMaxCompletionTokens
+          ? { max_completion_tokens: maxTokens }
+          : { max_tokens: maxTokens }) : {}),
+        messages: openAiMessages(
+          composeSystemPrompt(system),
+          messages,
+          modelEchoesReasoning(config.model),
+          options.instructionRole ?? 'system',
+          toolNames,
+        ),
+        ...(tools.length > 0
+          ? {
+              tools: tools.map((t) => ({
+                type: 'function',
+                function: {
+                  name: toolNames.toWire(t.name),
+                  description: t.description,
+                  parameters: t.inputSchema,
+                },
+              })),
+            }
+          : {}),
+        ...(options.omitTemperature ? {} : { temperature: 0.3 }),
+        ...options.bodyExtras,
+        stream: true,
+        ...(includeUsage ? { stream_options: { include_usage: true } } : {}),
+      }),
+    })
+  const capabilityKey = JSON.stringify([baseUrl, config.model])
+  const requestUsage =
+    !!options.requestUsage && (usageOptionUnsupportedUntil.get(capabilityKey) ?? 0) <= Date.now()
+  let response = await send(requestUsage)
+  if (requestUsage && (response.status === 400 || response.status === 422)) {
+    const detail = httpBodyDetail(await response.text())
+    if (
+      !/stream_options|include_usage/i.test(detail) ||
+      !/unsupported|unknown|not supported|unrecognized|not allowed|extra|unexpected/i.test(detail)
+    )
+      throw new Error(`HTTP ${response.status}: ${detail}`)
+    // A validation rejection preceded generation. Older compatible endpoints can still serve the turn.
+    if (usageOptionUnsupportedUntil.size >= 128) usageOptionUnsupportedUntil.clear()
+    usageOptionUnsupportedUntil.set(capabilityKey, Date.now() + 60 * 60 * 1000)
+    response = await send(false)
+  }
   // headers arrived: ping the renderer watchdog too, or a slow first chunk could trip it
   onBytes()
   if (!response.ok || !response.body) {
@@ -368,6 +388,7 @@ export async function chatOpenAiCompatible(
   system: string,
   user: string,
   options: OpenAiRequestOptions = {},
+  maxTokens = 0,
 ): Promise<AiChatResponse> {
   const response = await aiFetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
     method: 'POST',
@@ -379,6 +400,7 @@ export async function chatOpenAiCompatible(
     },
     body: JSON.stringify({
       model: config.model,
+      ...(maxTokens > 0 ? (options.useMaxCompletionTokens ? { max_completion_tokens:maxTokens } : { max_tokens:maxTokens }) : {}),
       messages: [
         {
           role: options.instructionRole ?? 'system',
@@ -410,6 +432,9 @@ export async function chatOpenAiCompatible(
     }
   }
   const content = json.choices?.[0]?.message?.content || json.choices?.[0]?.message?.refusal
-  if (!content) return { ok: false, error: 'AI returned an empty response' }
-  return { ok: true, content }
+  return chatResponseWithUsage(
+    content ? { ok: true, content } : { ok: false, error: 'AI returned an empty response' },
+    'openai',
+    json,
+  )
 }

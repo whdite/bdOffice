@@ -1,6 +1,19 @@
 import type { AgentTokenUsage } from '@genoffice/agent-core'
+import type { AiChatResponse } from '../types'
 
 type Protocol = 'openai' | 'openai-responses' | 'anthropic' | 'gemini'
+export function chatResponseWithUsage(
+  result: AiChatResponse,
+  protocol: Protocol,
+  body: unknown,
+): AiChatResponse {
+  const reporter = createUsageReporter(protocol, (usage) => {
+    result.usage = usage
+  })
+  reporter.observe(body)
+  reporter.finish()
+  return result
+}
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
 const count = (value: unknown): number | undefined =>

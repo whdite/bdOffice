@@ -99,6 +99,7 @@ import {
   isAiNetworkError,
   isAiOverloadedError,
   chatForProvider,
+  hasChatApiConnection,
   defaultAiSettings,
   activeProvider,
   maxOutputTokensOf,
@@ -4598,7 +4599,7 @@ export function registerSheetsAiIpc(): void {
     )
     const provider = activeProvider(settings)
     const config = settings.providers[provider]
-    if (!config?.apiKey) {
+    if (!hasChatApiConnection(provider, config)) {
       return {
         ok: false,
         error: tm('errNoApiKey', { provider }),
@@ -4606,7 +4607,7 @@ export function registerSheetsAiIpc(): void {
     }
     if (provider !== 'codex' && !config.model) return { ok: false, error: tm('errNoModel') }
     try {
-      const result = await chatForProvider(provider, config, request.system, request.user)
+      const result = await chatForProvider(provider, config, request.system, request.user, undefined, maxOutputTokensOf(settings))
       // the one-shot path reports HTTP failures as ok:false with the raw body —
       // replace capacity/rate-limit dumps with the localized "busy" message
       if (!result.ok && isAiOverloadedError(result.error)) {
@@ -4633,7 +4634,7 @@ export function registerSheetsAiIpc(): void {
     const send = (chunk: AiStreamChunk) => {
       if (!event.sender.isDestroyed()) event.sender.send(IPC_CHANNELS.aiStreamChunk, chunk)
     }
-    if (!config || (provider !== 'codex' && !config.apiKey)) {
+    if (!config || (provider !== 'codex' && !hasChatApiConnection(provider, config))) {
       send({
         requestId,
         type: 'error',

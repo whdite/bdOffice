@@ -14,6 +14,7 @@ import {
 } from './display-transcript'
 import {
   sessionBudget,
+  upgradeStoredSessionBudget,
   type AgentSessionBudget,
   type AgentTaskExecution,
 } from '@genoffice/agent-core'
@@ -5604,13 +5605,31 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     return new Uint8Array(await readFile(resolve(this.runCheckpointDir(sessionId, runId), name)))
   }
 
-  private summaryRecord(record: PersistedSession, running = false): AgentSessionSummary {
+  private projectNames(): Map<string, string> {
+    return new Map(
+      this.options.managedSessions?.projects().map((project) => [project.id, project.name]),
+    )
+  }
+
+  private summaryRecord(
+    record: PersistedSession,
+    running = false,
+    projects = this.projectNames(),
+    managed = this.options.managedSessions?.findSource({
+      type: 'workspace',
+      sessionId: record.id,
+    }) ?? null,
+  ): AgentSessionSummary {
+    const projectId = managed?.projectId ?? 'workspace:' + record.workspaceId
     return {
       id: record.id,
       workspaceId: record.workspaceId,
-      title:
-        this.options.managedSessions?.findSource({ type: 'workspace', sessionId: record.id })
-          ?.title ?? record.title,
+      project: {
+        id: projectId,
+        name: projects.get(projectId) ?? this.workspaces.get(record.workspaceId)?.name ?? '',
+      },
+      ...(managed?.parentId ? { parentId: managed.parentId } : {}),
+      title: managed?.title ?? record.title,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
       status: running ? 'running' : 'idle',
@@ -8054,6 +8073,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       const record = await readJson<unknown>(this.sessionPath(sessionId), null)
       if (!isPersistedSession(record) || record.id !== sessionId)
         throw new Error('Unknown Agent Session.')
+      if (record.budget) record.budget = upgradeStoredSessionBudget(record.budget)
       const workspace = await this.workspaceForId(record.workspaceId)
       const meta = this.managedSession(record)
       if (meta) {
@@ -8214,6 +8234,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     await this.initialized
     const files = await readdir(this.sessionsDir).catch(() => [])
     const result: AgentSessionSummary[] = []
+    const projects = this.projectNames()
     // A sidebar listing needs metadata, not a live loop, document manager or
     // a second read of every *.events.json file. Hydrate only on actual use.
     for (const name of files.filter((value) => /^[0-9a-f-]{20,64}\.json$/i.test(value))) {
@@ -8226,7 +8247,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         })
         if (managed && managed.state !== 'active') continue
         if ((!workspaceId || loaded.record.workspaceId === workspaceId) && !loaded.deleted)
-          result.push(this.summary(loaded))
+          result.push(this.summaryRecord(loaded.record, loaded.running, projects, managed ?? null))
         continue
       }
       const record = await readJson<unknown>(resolve(this.sessionsDir, name), null)
@@ -8245,7 +8266,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         continue
       const managed = this.managedSession(record)
       if (managed && managed.state !== 'active') continue
-      result.push(this.summaryRecord(record))
+      result.push(this.summaryRecord(record, false, projects, managed ?? null))
     }
     return result.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
   }

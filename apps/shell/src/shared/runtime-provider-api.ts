@@ -1,5 +1,10 @@
 /** Local, vendor-owned agent runtimes that can use an existing subscription. */
-import type { AgentToolCall, AgentToolDef, ToolExecution } from '@genoffice/agent-core'
+import type {
+  AgentTokenUsage,
+  AgentToolCall,
+  AgentToolDef,
+  ToolExecution,
+} from '@genoffice/agent-core'
 export type RuntimeProviderId = 'claude' | 'codex'
 
 /** `api` keeps the existing direct API-key provider path. */
@@ -51,13 +56,22 @@ export interface ProviderStatus {
   version?: string
   accountLabel?: string
   plan?: string
+  limits?: RuntimeUsageWindow[]
   error?: string
   /** Human-readable vendor-policy boundary. Never contains credentials. */
   blockedReason?: string
   policyUrl?: string
 }
+export interface RuntimeUsageWindow {
+  bucket?: string
+  window: 'primary' | 'secondary'
+  usedPercent: number
+  durationMinutes?: number
+  resetsAt?: number
+}
 
 export type ModelEvent =
+  | { type: 'usage'; usage: AgentTokenUsage }
   | { type: 'text-delta'; text: string }
   | { type: 'tool-call'; id: string; name: string; input: Record<string, unknown> }
   | { type: 'status'; status: 'starting' | 'streaming' | 'cancelling' }
@@ -77,7 +91,7 @@ export interface RuntimeProvider {
   detect(): Promise<boolean>
   install(): Promise<void>
   login(): Promise<void>
-  status(): Promise<ProviderStatus>
+  status(includeLimits?: boolean): Promise<ProviderStatus>
   generate(prompt: string, options?: RuntimeGenerateOptions): AsyncIterable<ModelEvent>
   cancel(): Promise<void>
   /** Separate official connection for nested editor requests; credentials stay vendor-owned. */

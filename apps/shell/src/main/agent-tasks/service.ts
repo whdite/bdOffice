@@ -476,12 +476,13 @@ export class AssistantTaskService {
           const execution = this.makeExecution(lease, request, binding)
           try {
             const start = await execution.start(input, signal ?? new AbortController().signal)
+            if (!start) throw new Error('task_stopping')
             return {
               taskId: id,
               execution,
-              checkpoint: start?.checkpoint,
-              remainingMs: start?.remainingMs ?? 1,
-              memoryContext: start?.memoryContext,
+              checkpoint: start.checkpoint,
+              remainingMs: start.remainingMs,
+              memoryContext: start.memoryContext,
             }
           } catch (error) {
             this.active.delete(id)

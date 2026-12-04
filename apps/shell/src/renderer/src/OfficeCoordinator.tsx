@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { ChevronRight16Regular, MailInbox24Regular } from '@fluentui/react-icons'
+import { ActivityPanel, activityTime } from './ActivityPanel'
 import type {
   CoordinatorApi,
   CoordinatorCatalogRow,
   CoordinatorPilotReport,
   CoordinatorTaskRow,
+  MessageActivity,
 } from '../../shared/coordinator-api'
 import type { Binding } from '@bigdogoffice/office-coordinator/protocol'
 
@@ -520,41 +522,170 @@ function TaskHistory({
     </details>
   )
 }
+function TaskMessages({
+  api,
+  row,
+  zh,
+  markRead,
+}: {
+  api: CoordinatorApi
+  row: CoordinatorTaskRow
+  zh: boolean
+  markRead?: (through: number, jobId: string, from: number) => Promise<void>
+}) {
+  const [before, setBefore] = useState<number>()
+  const [page, setPage] = useState<Awaited<ReturnType<CoordinatorApi['messages']>>>()
+  const [error, setError] = useState(''),
+    [retry, setRetry] = useState(0)
+  const readIntent = useRef(row.through)
+  useEffect(() => {
+    let alive = true
+    void api
+      .messages(row.id, before)
+      .then((result) => {
+        if (!alive) return
+        setPage(result)
+        setError('')
+        const through = readIntent.current
+        readIntent.current = 0
+        const tickets = result.items.map((item) => item.ticket).filter((n) => n > 0 && n <= through)
+        if (markRead && tickets.length && !document.hidden)
+          void markRead(Math.max(...tickets), row.id, Math.min(...tickets))
+      })
+      .catch((e) => {
+        if (alive) setError(errorText(e))
+      })
+    return () => {
+      alive = false
+    }
+  }, [api, row.id, row.through, row.unread, row.version, before, markRead, retry])
+  function navigate(cursor?: number) {
+    readIntent.current = row.through
+    setPage(undefined)
+    setBefore(cursor)
+  }
+  if (error)
+    return (
+      <p role="alert">
+        {error}{' '}
+        <button type="button" onClick={() => setRetry(retry + 1)}>
+          {zh ? '重试' : 'Retry'}
+        </button>
+      </p>
+    )
+  if (!page) return <p role="status">{zh ? '正在读取消息…' : 'Loading messages…'}</p>
+  if (!page.items.length) return null
+  const unread = page.items.map((item) => item.ticket).filter((n) => n > 0)
+  return (
+    <section className="activity-recent">
+      <h4>
+        {before ? (zh ? '较早消息' : 'Earlier messages') : zh ? '最近消息' : 'Recent messages'}
+      </h4>
+      <ul>
+        {[...page.items].reverse().map((message) => (
+          <li key={message.cursor}>
+            {message.text && <p>{message.text}</p>}
+            {message.files.map((file, i) => (
+              <span className="activity-filename" key={i}>
+                {file}
+              </span>
+            ))}
+          </li>
+        ))}
+      </ul>
+      <div className="office-task-actions">
+        {page.before !== null && (
+          <button type="button" onClick={() => navigate(page.before!)}>
+            {zh ? '更早消息' : 'Earlier messages'}
+          </button>
+        )}
+        {before !== undefined && (
+          <button type="button" onClick={() => navigate()}>
+            {zh ? '返回最新' : 'Back to latest'}
+          </button>
+        )}
+        {markRead && unread.length > 0 && (
+          <button
+            type="button"
+            onClick={() => void markRead(Math.max(...unread), row.id, Math.min(...unread))}
+          >
+            {zh ? '标为已读' : 'Mark as read'}
+          </button>
+        )}
+      </div>
+    </section>
+  )
+}
+
 export function CoordinatorTasks({
   lang,
   historyOnly = false,
+  onRead,
 }: {
   lang: string
   historyOnly?: boolean
+  onRead?(activity: MessageActivity): void
 }) {
   const api = window.aiOfficeCoordinator,
     zh = lang.startsWith('zh')
   const [rows, setRows] = useState<CoordinatorTaskRow[]>([]),
     [error, setError] = useState(''),
     [working, setWorking] = useState('')
+  const [loadError, setLoadError] = useState(''),
+    [loaded, setLoaded] = useState(false)
+  const [filter, setFilter] = useState<'all' | 'unread'>('all'),
+    [expanded, setExpanded] = useState('')
+  const request = useRef<symbol | null>(null)
+  const refresh = useCallback(async () => {
+    if (!api) return
+    const version = Symbol()
+    request.current = version
+    try {
+      const result = await api.tasks()
+      if (version === request.current) {
+        setRows(result)
+        setLoaded(true)
+        setLoadError('')
+      }
+    } catch (e) {
+      if (version === request.current) setLoadError(errorText(e))
+    }
+  }, [api])
   useEffect(() => {
     if (!api) return
-    let alive = true,
-      pending = false
+    let pending = false
     const poll = async () => {
       if (pending || document.hidden) return
       pending = true
       try {
-        const r = await api.tasks()
-        if (alive) setRows(r)
-      } catch (e) {
-        if (alive) setError(errorText(e))
+        await refresh()
       } finally {
         pending = false
       }
     }
     void poll()
     const timer = setInterval(() => void poll(), 1200)
+    document.addEventListener('visibilitychange', poll)
     return () => {
-      alive = false
+      request.current = null
       clearInterval(timer)
+      document.removeEventListener('visibilitychange', poll)
     }
-  }, [api])
+  }, [api, refresh])
+  const markRead = useCallback(
+    async (through: number, jobId?: string, from?: number) => {
+      if (!api || !through || historyOnly) return
+      try {
+        const activity = await api.markMessagesRead(through, jobId, from)
+        onRead?.(activity)
+        setError('')
+        await refresh()
+      } catch (e) {
+        setError(errorText(e))
+      }
+    },
+    [api, historyOnly, onRead, refresh],
+  )
   async function control(
     row: CoordinatorTaskRow,
     input: Pick<
@@ -573,7 +704,7 @@ export function CoordinatorTasks({
         expectedRevision: row.version,
         ...input,
       })
-      setRows(await api.tasks())
+      await refresh()
       return true
     } catch (e) {
       setError(errorText(e))
@@ -582,225 +713,334 @@ export function CoordinatorTasks({
       setWorking('')
     }
   }
-  if (!rows.length && !error)
-    return historyOnly ? null : <p>{zh ? '暂无通信任务。' : 'No messaging tasks yet.'}</p>
+  if (!api || (historyOnly && !rows.length && !loadError)) return null
+  const visibleRows = rows.filter(
+    (r) => historyOnly || filter === 'all' || r.unread > 0 || r.id === expanded,
+  )
+  const through = rows.reduce((max, row) => Math.max(max, row.through), 0)
+  const stageNames: Record<string, string> = {
+    materials: 'Preparing files',
+    planning: 'Received',
+    office: 'In progress',
+    returning: 'Delivering',
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+    failed: 'Incomplete',
+  }
   return (
-    <section aria-label={zh ? '通信办公任务' : 'Messaging jobs'}>
-      {rows.map((row) => (
-        <details key={row.id} className="office-task-item" data-coordinator-task={row.id}>
-          <summary>
-            <strong>{row.title}</strong> · {row.status}
-          </summary>
-          <p>
-            {row.origin.chat}
-            {row.origin.thread ? ' / ' + row.origin.thread : ''} ·{' '}
-            {zh ? '要求版本' : 'Brief revision'} {row.revision}
-          </p>
-          {api && <TaskHistory api={api} row={row} zh={zh} />}
-          {!historyOnly &&
-            row.stage !== 'cancelled' &&
-            (row.targets.length > 1 || row.recipientRequest) && (
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault()
-                  const destinationId = String(new FormData(e.currentTarget).get('to'))
-                  void control(row, {
-                    action: 'retarget',
-                    destinationId,
-                    decisionId: row.recipientRequest?.id,
-                  })
-                }}
-              >
-                <label>
-                  {zh ? '授权收件会话' : 'Authorized recipient'}{' '}
-                  <select name="to" defaultValue={row.destination}>
-                    {row.targets.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>{' '}
-                <button disabled={!!working}>{zh ? '确认收件目标' : 'Confirm recipient'}</button>
-              </form>
-            )}
-          {row.children
-            .filter((c) => c.taskId)
-            .map((c) => (
+    <section className="activity-messages" aria-label={zh ? '通信办公任务' : 'Messaging jobs'}>
+      {historyOnly ? (
+        <h3>{zh ? '通信任务记录' : 'Messaging history'}</h3>
+      ) : (
+        <div className="activity-list-tools activity-message-filters">
+          <nav aria-label={zh ? '消息筛选' : 'Message filter'}>
+            {(['all', 'unread'] as const).map((key) => (
               <button
                 type="button"
-                key={c.taskId}
-                onClick={() =>
-                  void window.aiOfficeTasks
-                    ?.openSession(c.taskId!)
-                    .catch((e) => setError(errorText(e)))
-                }
+                key={key}
+                aria-pressed={filter === key}
+                onClick={() => {
+                  setFilter(key)
+                  setExpanded('')
+                }}
               >
-                {zh ? '查看办公过程与成果' : 'Open Office task and evidence'} · {c.state}
+                {key === 'all' ? (zh ? '全部' : 'All') : zh ? '未读' : 'Unread'}
               </button>
             ))}
-          {!historyOnly && row.question?.kind === 'approval' && (
-            <p>
-              {row.question.text}{' '}
-              <button
-                disabled={!!working}
-                onClick={() => void control(row, { action: 'allow', decisionId: row.question?.id })}
-              >
-                {zh ? '同意本次' : 'Allow once'}
-              </button>{' '}
-              {row.question.allowRound && (
+          </nav>
+          {through > 0 && (
+            <button type="button" onClick={() => void markRead(through)}>
+              {zh ? '全部标为已读' : 'Mark all as read'}
+            </button>
+          )}
+        </div>
+      )}
+      {loadError && <p role="alert">{loadError}</p>}
+      {!loaded && !loadError && <p role="status">{zh ? '正在读取消息…' : 'Loading messages…'}</p>}
+      {loaded && !loadError && !visibleRows.length && (
+        <div className="activity-empty">
+          <MailInbox24Regular aria-hidden="true" />
+          <strong>
+            {filter === 'unread'
+              ? zh
+                ? '未读消息已清空'
+                : 'You’re all caught up'
+              : zh
+                ? '暂无通信任务'
+                : 'No messaging tasks yet'}
+          </strong>
+          {filter === 'all' && (
+            <span>
+              {zh
+                ? '已绑定会话发来的任务会出现在这里。'
+                : 'Tasks from your connected conversations will appear here.'}
+            </span>
+          )}
+        </div>
+      )}
+      {visibleRows.map((row) => (
+        <details
+          key={row.id}
+          open={expanded === row.id}
+          className="office-task-item activity-message-row"
+          data-unread={!historyOnly && row.unread > 0}
+          data-coordinator-task={row.id}
+        >
+          <summary
+            onClick={(event) => {
+              event.preventDefault()
+              const opening = expanded !== row.id
+              setExpanded(opening ? row.id : '')
+            }}
+          >
+            <ChevronRight16Regular className="activity-chevron" aria-hidden="true" />
+            <div className="activity-summary-text">
+              <div className="activity-row-head">
+                <strong>{row.title}</strong>
+                <time dateTime={new Date(row.updatedAt).toISOString()}>
+                  {activityTime(row.updatedAt, lang)}
+                </time>
+              </div>
+              <div className="activity-row-meta">
+                <span className="activity-source">{row.sourceLabel}</span>
+                <span className="activity-state" data-attention={!!row.question}>
+                  {zh ? row.status.split(/[，。]/u)[0] : (stageNames[row.stage] ?? row.stage)}
+                </span>
+                {!historyOnly && row.unread > 0 && (
+                  <span className="activity-unread-label">
+                    {zh ? `${row.unread} 条未读` : `${row.unread} unread`}
+                  </span>
+                )}
+              </div>
+              {row.preview && row.preview !== row.title && expanded !== row.id && (
+                <span className="activity-preview">{row.preview}</span>
+              )}
+            </div>
+          </summary>
+          <div className="activity-message-detail">
+            {expanded === row.id && (
+              <TaskMessages
+                api={api}
+                row={row}
+                zh={zh}
+                markRead={historyOnly ? undefined : markRead}
+              />
+            )}
+            <div className="activity-detail-meta">
+              {zh ? '要求版本' : 'Brief revision'} {row.revision}
+              {row.origin.thread && <span> · {row.origin.thread}</span>}
+            </div>
+            {/[，。]/u.test(row.status) && <p>{row.status}</p>}
+            {api && <TaskHistory api={api} row={row} zh={zh} />}
+            {!historyOnly &&
+              row.stage !== 'cancelled' &&
+              (row.targets.length > 1 || row.recipientRequest) && (
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault()
+                    const destinationId = String(new FormData(e.currentTarget).get('to'))
+                    void control(row, {
+                      action: 'retarget',
+                      destinationId,
+                      decisionId: row.recipientRequest?.id,
+                    })
+                  }}
+                >
+                  <label>
+                    {zh ? '授权收件会话' : 'Authorized recipient'}{' '}
+                    <select name="to" defaultValue={row.destination}>
+                      {row.targets.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>{' '}
+                  <button disabled={!!working}>{zh ? '确认收件目标' : 'Confirm recipient'}</button>
+                </form>
+              )}
+            {row.children
+              .filter((c) => c.taskId)
+              .map((c) => (
+                <button
+                  type="button"
+                  key={c.taskId}
+                  onClick={() =>
+                    void window.aiOfficeTasks
+                      ?.openSession(c.taskId!)
+                      .catch((e) => setError(errorText(e)))
+                  }
+                >
+                  {zh ? '查看办公过程与成果' : 'Open Office task and evidence'} · {c.state}
+                </button>
+              ))}
+            {!historyOnly && row.question?.kind === 'approval' && (
+              <p>
+                {row.question.text}{' '}
                 <button
                   disabled={!!working}
                   onClick={() =>
-                    void control(row, {
-                      action: 'allow',
-                      allowRound: true,
-                      decisionId: row.question?.id,
-                    })
+                    void control(row, { action: 'allow', decisionId: row.question?.id })
                   }
                 >
-                  {zh ? '允许本轮' : 'Allow this round'}
-                </button>
-              )}
-              <button
-                disabled={!!working}
-                onClick={() => void control(row, { action: 'deny', decisionId: row.question?.id })}
-              >
-                {zh ? '拒绝' : 'Deny'}
-              </button>
-            </p>
-          )}
-          {!historyOnly && row.question?.kind === 'conflict' && (
-            <button
-              disabled={!!working}
-              onClick={() =>
-                void control(row, { action: 'reconcile', decisionId: row.question?.id })
-              }
-            >
-              {zh ? '已核对文件，继续' : 'I checked the file, continue'}
-            </button>
-          )}
-          {row.parts
-            .filter(
-              (p) =>
-                !p.supersededBy &&
-                (p.command.part.kind === 'file' ||
-                  (!p.command.part.notice &&
-                    ['unknown', 'not_applied'].includes(p.receipt?.state ?? ''))),
-            )
-            .map((p) => (
-              <p key={p.command.deliveryId}>
-                {p.command.part.artifact?.name ?? (zh ? '回复正文' : 'Reply')} ·{' '}
-                {p.receipt?.reason ?? p.receipt?.state ?? (zh ? '待投递' : 'Queued')}
-                {p.command.briefRevision !== row.revision && (
-                  <span>
-                    {' '}
-                    · {zh ? '要求版本' : 'Brief revision'} {p.command.briefRevision}
-                  </span>
-                )}
-                {!historyOnly && !p.reviewed && p.receipt?.state === 'unknown' && (
+                  {zh ? '同意本次' : 'Allow once'}
+                </button>{' '}
+                {row.question.allowRound && (
                   <button
                     disabled={!!working}
                     onClick={() =>
                       void control(row, {
-                        action: 'delivered',
-                        deliveryId: p.command.deliveryId,
-                        text: zh
-                          ? '已在收件会话核实送达'
-                          : 'Verified in the receiving conversation',
+                        action: 'allow',
+                        allowRound: true,
+                        decisionId: row.question?.id,
                       })
                     }
                   >
-                    {zh ? '已核实送达' : 'Verified delivered'}
+                    {zh ? '允许本轮' : 'Allow this round'}
                   </button>
                 )}
-                {!historyOnly &&
-                  !p.reviewed &&
-                  (p.receipt?.state === 'unknown' || p.receipt?.state === 'not_applied') &&
-                  (row.stage === 'returning' && p.command.briefRevision === row.revision ? (
-                    <button
-                      disabled={!!working}
-                      onClick={() =>
-                        void control(row, {
-                          action: 'resend',
-                          deliveryId: p.command.deliveryId,
-                          text: zh
-                            ? '已核实未送达，重新投递该项'
-                            : 'Verified missing, resend this item',
-                        })
-                      }
-                    >
-                      {zh ? '已核实未送达，补发该项' : 'Verified missing, resend'}
-                    </button>
-                  ) : (
-                    <button
-                      disabled={!!working}
-                      onClick={() =>
-                        void control(row, {
-                          action: 'undelivered',
-                          deliveryId: p.command.deliveryId,
-                          text: zh ? '已核实当时未送达' : 'Verified that it was not delivered',
-                        })
-                      }
-                    >
-                      {zh ? '登记未送达' : 'Record as undelivered'}
-                    </button>
-                  ))}
+                <button
+                  disabled={!!working}
+                  onClick={() =>
+                    void control(row, { action: 'deny', decisionId: row.question?.id })
+                  }
+                >
+                  {zh ? '拒绝' : 'Deny'}
+                </button>
               </p>
-            ))}
-          {!historyOnly && row.stage !== 'cancelled' && (
-            <form
-              onSubmit={(e) => {
-                e.preventDefault()
-                const form = e.currentTarget
-                const text = String(new FormData(form).get('note') ?? '').trim()
-                if (text)
-                  void control(row, {
-                    action: ['clarification', 'routing'].includes(row.question?.kind ?? '')
-                      ? 'answer'
-                      : 'amend',
-                    text,
-                    decisionId: row.question?.id,
-                  }).then((ok) => {
-                    if (ok) form.reset()
-                  })
-              }}
-            >
-              <label>
-                {['clarification', 'routing'].includes(row.question?.kind ?? '')
-                  ? row.question?.text
-                  : zh
-                    ? '补充要求'
-                    : 'Amend brief'}{' '}
-                <input name="note" required maxLength={32000} />
-              </label>{' '}
-              <button disabled={!!working}>{zh ? '提交' : 'Submit'}</button>
-            </form>
-          )}
-          {!historyOnly &&
-            row.stage === 'office' &&
-            ['running', 'queued', 'preparing', 'waiting_device', 'waiting_resource'].includes(
-              row.children.at(-1)?.state ?? '',
-            ) && (
-              <button disabled={!!working} onClick={() => void control(row, { action: 'pause' })}>
-                {zh ? '暂停办公处理' : 'Pause Office work'}
+            )}
+            {!historyOnly && row.question?.kind === 'conflict' && (
+              <button
+                disabled={!!working}
+                onClick={() =>
+                  void control(row, { action: 'reconcile', decisionId: row.question?.id })
+                }
+              >
+                {zh ? '已核对文件，继续' : 'I checked the file, continue'}
               </button>
             )}
-          {!historyOnly && row.stage === 'office' && row.children.at(-1)?.state === 'paused' && (
-            <button disabled={!!working} onClick={() => void control(row, { action: 'resume' })}>
-              {zh ? '继续办公处理' : 'Resume Office work'}
-            </button>
-          )}
-          {!historyOnly && row.stage === 'failed' && row.children.at(-1)?.state === 'failed' && (
-            <button disabled={!!working} onClick={() => void control(row, { action: 'retry' })}>
-              {zh ? '重试办公任务' : 'Retry Office work'}
-            </button>
-          )}
-          {!historyOnly && !['completed', 'failed', 'cancelled'].includes(row.stage) && (
-            <button disabled={!!working} onClick={() => void control(row, { action: 'cancel' })}>
-              {zh ? '取消未执行工作' : 'Cancel remaining work'}
-            </button>
-          )}
+            {row.parts
+              .filter(
+                (p) =>
+                  !p.supersededBy &&
+                  (p.command.part.kind === 'file' ||
+                    (!p.command.part.notice &&
+                      ['unknown', 'not_applied'].includes(p.receipt?.state ?? ''))),
+              )
+              .map((p) => (
+                <p key={p.command.deliveryId}>
+                  {p.command.part.artifact?.name ?? (zh ? '回复正文' : 'Reply')} ·{' '}
+                  {p.receipt?.reason ?? p.receipt?.state ?? (zh ? '待投递' : 'Queued')}
+                  {p.command.briefRevision !== row.revision && (
+                    <span>
+                      {' '}
+                      · {zh ? '要求版本' : 'Brief revision'} {p.command.briefRevision}
+                    </span>
+                  )}
+                  {!historyOnly && !p.reviewed && p.receipt?.state === 'unknown' && (
+                    <button
+                      disabled={!!working}
+                      onClick={() =>
+                        void control(row, {
+                          action: 'delivered',
+                          deliveryId: p.command.deliveryId,
+                          text: zh
+                            ? '已在收件会话核实送达'
+                            : 'Verified in the receiving conversation',
+                        })
+                      }
+                    >
+                      {zh ? '已核实送达' : 'Verified delivered'}
+                    </button>
+                  )}
+                  {!historyOnly &&
+                    !p.reviewed &&
+                    (p.receipt?.state === 'unknown' || p.receipt?.state === 'not_applied') &&
+                    (row.stage === 'returning' && p.command.briefRevision === row.revision ? (
+                      <button
+                        disabled={!!working}
+                        onClick={() =>
+                          void control(row, {
+                            action: 'resend',
+                            deliveryId: p.command.deliveryId,
+                            text: zh
+                              ? '已核实未送达，重新投递该项'
+                              : 'Verified missing, resend this item',
+                          })
+                        }
+                      >
+                        {zh ? '已核实未送达，补发该项' : 'Verified missing, resend'}
+                      </button>
+                    ) : (
+                      <button
+                        disabled={!!working}
+                        onClick={() =>
+                          void control(row, {
+                            action: 'undelivered',
+                            deliveryId: p.command.deliveryId,
+                            text: zh ? '已核实当时未送达' : 'Verified that it was not delivered',
+                          })
+                        }
+                      >
+                        {zh ? '登记未送达' : 'Record as undelivered'}
+                      </button>
+                    ))}
+                </p>
+              ))}
+            {!historyOnly && row.stage !== 'cancelled' && (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const form = e.currentTarget
+                  const text = String(new FormData(form).get('note') ?? '').trim()
+                  if (text)
+                    void control(row, {
+                      action: ['clarification', 'routing'].includes(row.question?.kind ?? '')
+                        ? 'answer'
+                        : 'amend',
+                      text,
+                      decisionId: row.question?.id,
+                    }).then((ok) => {
+                      if (ok) form.reset()
+                    })
+                }}
+              >
+                <label>
+                  {['clarification', 'routing'].includes(row.question?.kind ?? '')
+                    ? row.question?.text
+                    : zh
+                      ? '补充要求'
+                      : 'Amend brief'}{' '}
+                  <input name="note" required maxLength={32000} />
+                </label>{' '}
+                <button disabled={!!working}>{zh ? '提交' : 'Submit'}</button>
+              </form>
+            )}
+            {!historyOnly &&
+              row.stage === 'office' &&
+              ['running', 'queued', 'preparing', 'waiting_device', 'waiting_resource'].includes(
+                row.children.at(-1)?.state ?? '',
+              ) && (
+                <button disabled={!!working} onClick={() => void control(row, { action: 'pause' })}>
+                  {zh ? '暂停办公处理' : 'Pause Office work'}
+                </button>
+              )}
+            {!historyOnly && row.stage === 'office' && row.children.at(-1)?.state === 'paused' && (
+              <button disabled={!!working} onClick={() => void control(row, { action: 'resume' })}>
+                {zh ? '继续办公处理' : 'Resume Office work'}
+              </button>
+            )}
+            {!historyOnly && row.stage === 'failed' && row.children.at(-1)?.state === 'failed' && (
+              <button disabled={!!working} onClick={() => void control(row, { action: 'retry' })}>
+                {zh ? '重试办公任务' : 'Retry Office work'}
+              </button>
+            )}
+            {!historyOnly && !['completed', 'failed', 'cancelled'].includes(row.stage) && (
+              <button disabled={!!working} onClick={() => void control(row, { action: 'cancel' })}>
+                {zh ? '取消未执行工作' : 'Cancel remaining work'}
+              </button>
+            )}
+          </div>
         </details>
       ))}
       {error && <p role="alert">{error}</p>}
@@ -809,66 +1049,59 @@ export function CoordinatorTasks({
 }
 
 export function CoordinatorInbox({ lang }: { lang: string }) {
-  const zh = lang.startsWith('zh'),
-    dialog = useRef<HTMLDialogElement>(null)
-  const [enabled, setEnabled] = useState(false),
-    [active, setActive] = useState(0),
-    [open, setOpen] = useState(false)
-  useEffect(() => {
-    let alive = true
-    const read = () => {
-      if (document.hidden) return
-      void window.aiOfficeCoordinator
-        ?.activity()
-        .then((s) => {
-          if (alive) {
-            setEnabled(s.enabled)
-            setActive(s.active)
-          }
-        })
-        .catch(() => {})
-    }
-    read()
-    const timer = setInterval(read, 4000)
-    return () => {
-      alive = false
-      clearInterval(timer)
-    }
+  const api = window.aiOfficeCoordinator
+  const zh = lang.startsWith('zh')
+  const [activity, setActivity] = useState<(MessageActivity & { enabled: boolean }) | null>(null)
+  const [open, setOpen] = useState(false)
+  const readVersion = useRef<symbol | null>(null)
+  const acceptRead = useCallback((snapshot: MessageActivity) => {
+    readVersion.current = null
+    setActivity({ ...snapshot, enabled: true })
   }, [])
   useEffect(() => {
-    if (open) dialog.current?.showModal()
-  }, [open])
-  if (!enabled) return null
-  const title = zh ? '通信任务' : 'Messaging tasks'
+    if (!api) return
+    let pending = false
+    const poll = async () => {
+      if (pending || document.hidden) return
+      pending = true
+      const version = Symbol()
+      readVersion.current = version
+      try {
+        const snapshot = await api.activity()
+        if (version === readVersion.current) {
+          setActivity(snapshot)
+          if (!snapshot.enabled) setOpen(false)
+        }
+      } catch {
+        // Keep the last confirmed badge until the next successful read.
+      } finally {
+        pending = false
+      }
+    }
+    void poll()
+    const timer = setInterval(poll, 2000)
+    document.addEventListener('visibilitychange', poll)
+    window.addEventListener('focus', poll)
+    return () => {
+      readVersion.current = null
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', poll)
+      window.removeEventListener('focus', poll)
+    }
+  }, [api])
+  if (!activity?.enabled) return null
   return (
-    <>
-      <button
-        type="button"
-        className="workspace-chat-utility-btn"
-        onClick={() => setOpen(true)}
-        aria-haspopup="dialog"
-      >
-        {title}
-        {active ? ` (${active})` : ''}
-      </button>
-      {open &&
-        createPortal(
-          <dialog
-            ref={dialog}
-            className="work-records-dialog"
-            aria-label={title}
-            onClose={() => setOpen(false)}
-          >
-            <div className="work-records-header">
-              <strong>{title}</strong>
-              <button onClick={() => dialog.current?.close()}>{zh ? '关闭' : 'Close'}</button>
-            </div>
-            <div className="office-task-panel">
-              <CoordinatorTasks lang={lang} />
-            </div>
-          </dialog>,
-          document.body,
-        )}
-    </>
+    <ActivityPanel
+      kind="messages"
+      lang={lang}
+      title={zh ? '通信任务' : 'Messaging tasks'}
+      open={open}
+      setOpen={setOpen}
+      unread={activity.unread}
+      latest={activity.latest}
+      status={activity.active ? `${activity.active} ${zh ? '进行中' : 'active'}` : ''}
+    >
+      {open && <CoordinatorTasks lang={lang} onRead={acceptRead} />}
+    </ActivityPanel>
   )
 }

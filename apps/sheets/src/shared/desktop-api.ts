@@ -3125,6 +3125,7 @@ const aiProviderConfigSchema = z
         baseUrl: z.string().min(1).max(8192),
         models: z.array(z.string().min(1).max(256)).min(1).max(2000),
         fetchedAt: z.number().finite().positive(),
+        outputLimits: z.record(z.string().max(256), z.number().int().positive()).optional(),
       })
       .strict()
       .optional(),
@@ -3190,7 +3191,7 @@ export const aiSettingsInputSchema = z
     // bounds are enforced by clampMaxOutputTokens on read; the schema only
     // rejects nonsense (this object is .strict(), so an omitted key here would
     // make the whole settings save fail)
-    maxOutputTokens: z.number().int().positive().optional(),
+    maxOutputTokens: z.number().int().nonnegative().optional(),
   })
   .strict()
 

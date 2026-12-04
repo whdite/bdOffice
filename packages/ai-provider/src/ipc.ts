@@ -5,6 +5,7 @@ import {
   resolveAiSettings,
 } from './providers'
 import { chatForProvider } from './chat'
+import { hasChatApiConnection } from './model-catalog'
 import { isAiNetworkError } from './network-error'
 import { isAiOverloadedError } from './overload-error'
 import { AiCreditsError, streamForProvider } from './stream'
@@ -124,7 +125,7 @@ export function registerStandaloneAiIpc(options: StandaloneAiIpcOptions): boolea
     const send = (chunk: AiStreamChunk) => {
       if (!event.sender.isDestroyed()) event.sender.send('ai:stream-chunk', chunk)
     }
-    if (!config.apiKey) {
+    if (!hasChatApiConnection(provider, config)) {
       send({
         requestId,
         type: 'error',
@@ -243,7 +244,7 @@ export function registerStandaloneAiIpc(options: StandaloneAiIpcOptions): boolea
     const settings = normalizedSettings(request.settings)
     const provider = activeProvider(settings)
     const config = settings.providers[provider]
-    if (!config.apiKey) {
+    if (!hasChatApiConnection(provider, config)) {
       return {
         ok: false,
         error: options.noApiKeyMessage?.(provider) ?? '尚未配置所选模型服务商的 API 密钥',
@@ -258,6 +259,8 @@ export function registerStandaloneAiIpc(options: StandaloneAiIpcOptions): boolea
         config,
         String(request.system ?? ''),
         String(request.user ?? ''),
+        undefined,
+        maxOutputTokensOf(settings),
       )
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }

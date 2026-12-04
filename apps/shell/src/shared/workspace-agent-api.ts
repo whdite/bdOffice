@@ -203,6 +203,8 @@ export interface RunReviewPage {
 export interface AgentSessionSummary {
   id: string
   workspaceId: string
+  project?: { id: string; name: string }
+  parentId?: string
   title: string
   createdAt: string
   updatedAt: string

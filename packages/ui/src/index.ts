@@ -166,6 +166,7 @@ export {
 export { AiModelPicker, type AiModelPickerBridge } from './AiModelPicker'
 export {
   aiModelPickerGroups,
+  configuredApiModelGroups,
   aiModelPickerSelection,
   withAiModelSelection,
   type AiModelPickerGroup,
