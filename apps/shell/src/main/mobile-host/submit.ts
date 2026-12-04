@@ -10,44 +10,52 @@ export async function submitAssistantMessage(
   runtime: WorkspaceAgentRuntime,
   sessionId: string,
   input: AgentInput,
-  waitForCompletion = true,
-): Promise<{ taskId: string; duplicate: boolean }> {
+  waitForCompletion: boolean | 'composer' = true,
+): Promise<{ taskId: string; duplicate: boolean; executionError?: string }> {
   const question =
-    !input.images?.length &&
-    !input.instructions &&
-    tasks.store
-      .forSession(sessionId)
-      .find((item) => item.state === 'waiting_user' && item.confirmation?.kind === 'clarification')
-  if (question && question.confirmation) {
-    const receipt = tasks.answer(
-      {
-        taskId: question.id,
-        confirmationId: question.confirmation.id,
-        requestId: input.requestId ?? randomUUID(),
-        expectedRevision: question.revision,
-        answer: input.text,
-      },
-      false,
-    )
-    if (!receipt.duplicate) await runtime.recordTaskReply(sessionId, input.text)
-    tasks.start()
-    return { taskId: receipt.task.id, duplicate: receipt.duplicate }
+    input.images?.length || input.instructions
+      ? undefined
+      : tasks.store.forSession(sessionId).find(
+          (item) => item.state === 'waiting_user' && item.confirmation?.kind === 'clarification',
+        )
+  const requestId = input.requestId ?? randomUUID()
+  const receipt = question?.confirmation
+    ? tasks.answer(
+        {
+          taskId: question.id,
+          confirmationId: question.confirmation.id,
+          requestId,
+          expectedRevision: question.revision,
+          answer: input.text,
+        },
+        false,
+      )
+    : tasks.submit({
+        requestId,
+        sessionId,
+        entry: 'workspace',
+        input,
+        document: await runtime.assistantTaskDocument(sessionId, input, tasks.bootId),
+        requiredResult: explicitlyRequestsSave(input.text)
+          ? 'saved_artifact'
+          : (input.requiredResult ?? 'answer'),
+      })
+  const accepted = { taskId: receipt.task.id, duplicate: receipt.duplicate }
+  try {
+    if (question?.confirmation) {
+      try {
+        if (!receipt.duplicate) await runtime.recordTaskReply(sessionId, input.text)
+      } finally {
+        tasks.start()
+      }
+    } else if (waitForCompletion) {
+      const result = await tasks.wait(receipt.task.id)
+      if (result.state === 'failed' && !result.steps.length && result.reason)
+        throw new Error(result.reason)
+    }
+  } catch (cause) {
+    if (waitForCompletion !== 'composer') throw cause
+    return { ...accepted, executionError: cause instanceof Error ? cause.message : String(cause) }
   }
-  const document = await runtime.assistantTaskDocument(sessionId, input, tasks.bootId)
-  const receipt = tasks.submit({
-    requestId: input.requestId ?? randomUUID(),
-    sessionId,
-    entry: 'workspace',
-    input,
-    document,
-    requiredResult: explicitlyRequestsSave(input.text)
-      ? 'saved_artifact'
-      : (input.requiredResult ?? 'answer'),
-  })
-  if (waitForCompletion) {
-    const result = await tasks.wait(receipt.task.id)
-    if (result.state === 'failed' && !result.steps.length && result.reason)
-      throw new Error(result.reason)
-  }
-  return { taskId: receipt.task.id, duplicate: receipt.duplicate }
+  return accepted
 }

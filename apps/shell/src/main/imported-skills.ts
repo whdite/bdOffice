@@ -342,10 +342,14 @@ export function isKnownSkillPath(path: unknown, root: string): path is string {
 }
 
 /** `metadata:\n  version: x` in the frontmatter, the same shape skills/genoffice uses */
+function versionFromText(text: string): string {
+  const fm = parseSkillFrontmatter(text)
+  return /^\s*version:\s*['"]?([^'"\n]+)/m.exec(fm?.extra.metadata ?? '')?.[1]?.trim() ?? ''
+}
+
 export function skillVersion(path: string): string {
   try {
-    const fm = parseSkillFrontmatter(readFileSync(path, 'utf8'))
-    return /^\s*version:\s*['"]?([^'"\n]+)/m.exec(fm?.extra.metadata ?? '')?.[1]?.trim() ?? ''
+    return versionFromText(readFileSync(path, 'utf8'))
   } catch {
     return ''
   }
@@ -382,30 +386,36 @@ export async function recommendedSkills(
     const skill = describe(name, path, text)
     if (!skill) continue
     const category = parseSkillFrontmatter(text)?.extra.category?.trim() || 'other'
-    const version = skillVersion(path)
+    const version = versionFromText(text)
     const installedAt = join(skillsRoot(userDataDir), name, 'SKILL.md')
     let state: RecommendedSkill['state'] = 'missing'
+    let matchesInstalled = false
     if (existsSync(installedAt)) {
-      state = skillVersion(installedAt) === version ? 'installed' : 'outdated'
+      const installed = await readFile(installedAt, 'utf8').catch(() => '')
+      matchesInstalled = installed === text
+      state = matchesInstalled || versionFromText(installed) === version ? 'installed' : 'outdated'
     }
-    out.push({ ...skill, category, version, state })
+    out.push({ ...skill, category, version, state, matchesInstalled })
   }
-  // the frontmatter descriptions are English; locales/<uiLang>.json carries the
-  // per-language ones, so the Recommended list speaks the UI's language. 'en'
-  // has no file — the frontmatter is the English source.
-  for (const [name, description] of Object.entries(recommendedDescriptions(recommendedDir))) {
-    const skill = out.find((s) => s.name === name)
-    if (skill && typeof description === 'string' && description) skill.description = description
+  const labels = recommendedLabels(recommendedDir)
+  for (const skill of out) {
+    const label = labels[skill.name]
+    const description = typeof label === 'string' ? label : label?.description
+    if (typeof description === 'string' && description) skill.description = description
+    if (typeof label === 'object' && typeof label?.title === 'string' && label.title)
+      skill.title = label.title
   }
   return out
 }
 
-/** skill name -> localized description for the UI language, when the file exists */
-function recommendedDescriptions(recommendedDir: string): Record<string, string> {
+type CatalogLabels = Record<string, string | { title?: string; description?: string }>
+
+function recommendedLabels(recommendedDir: string): CatalogLabels {
   try {
-    return JSON.parse(
+    const labels = JSON.parse(
       readFileSync(join(recommendedDir, 'locales', `${getUiLang()}.json`), 'utf8'),
-    ) as Record<string, string>
+    )
+    return labels && typeof labels === 'object' && !Array.isArray(labels) ? labels : {}
   } catch {
     return {}
   }

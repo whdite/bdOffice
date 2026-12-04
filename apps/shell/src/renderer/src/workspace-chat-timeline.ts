@@ -94,6 +94,8 @@ export interface TimelineEventOptions {
 }
 
 export interface WorkspaceChatTimelineState {
+  contextUsage?: WorkspaceAgentEvent['contextUsage']
+  lastInputTokens?: number
   usage?: { inputTokens: number; outputTokens: number }
   items: WorkspaceChatTimelineItem[]
   activeAssistantId: string | null
@@ -509,18 +511,25 @@ export function reduceTimelineEvent(
   const next = {
     ...reduceTimelineEventBase(state, event),
     ...(state.usage ? { usage: state.usage } : {}),
+    contextUsage: state.contextUsage,
+    lastInputTokens: state.lastInputTokens,
   }
+  if (event.contextUsage && event.contextUsage.throughSequence >= (state.contextUsage?.throughSequence ?? -1))
+    next.contextUsage = event.contextUsage
   const activeRun =
     (event.type === 'agent.status' && event.status !== 'running' && event.status !== 'waiting_user') ||
     event.type === 'error'
       ? null
       : (event.runId ?? state.activeRunId)
   if (activeRun !== undefined) next.activeRunId = activeRun
-  if (event.type === 'usage.updated' && event.usage)
+  if (event.type === 'usage.updated' && event.usage) {
+    if (!event.usageSource && event.usage.inputTokens !== undefined)
+      next.lastInputTokens = event.usage.inputTokens
     next.usage = {
       inputTokens: (state.usage?.inputTokens ?? 0) + (event.usage.inputTokens ?? 0),
       outputTokens: (state.usage?.outputTokens ?? 0) + (event.usage.outputTokens ?? 0),
     }
+  }
   return options.includeDogMemes ? appendDogMeme(next, event, state.memePolicy) : next
 }
 

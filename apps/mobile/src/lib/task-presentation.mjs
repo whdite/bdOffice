@@ -18,20 +18,23 @@ export function taskResultSummaries(records = []) {
   }
   return [...byTask.values()].sort((a, b) => time(b.occurredAt) - time(a.occurredAt))
 }
-export function retryBudgetExhausted(task) {
+export function retryBudgetReason(task) {
   const budget = task?.budget
-  if (!budget) return false
+  if (!budget) return
   return [
-    ['usedAttempts', 'maxAttempts'],
-    ['usedActiveMs', 'maxActiveMs'],
-    ['usedModelTurns', 'maxModelTurns'],
-  ].some(
+    ['usedAttempts', 'maxAttempts', 'task_attempt_limit'],
+    ['usedModelTurns', 'maxModelTurns', 'task_model_turn_limit'],
+    ['usedActiveMs', 'maxActiveMs', 'task_active_time_limit'],
+  ].find(
     ([used, max]) =>
       Number.isFinite(budget[used]) &&
       Number.isFinite(budget[max]) &&
       budget[max] > 0 &&
       budget[used] >= budget[max],
-  )
+  )?.[2]
+}
+export function retryBudgetExhausted(task) {
+  return !!retryBudgetReason(task)
 }
 export function selectTask(tasks, selectedId = '') {
   const selected = tasks.find((task) => task.id === selectedId)

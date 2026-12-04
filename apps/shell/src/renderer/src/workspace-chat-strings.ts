@@ -1,5 +1,6 @@
 import type { Lang } from '@genoffice/i18n'
-import type { AgentSessionBudget } from '@genoffice/agent-core'
+import { officeTaskCopy } from '@genoffice/ui'
+import { isTaskBudgetError, type AgentSessionBudget } from '@genoffice/agent-core'
 
 export function runLimitsLabel(
   budget: Pick<AgentSessionBudget, 'maxTurns' | 'runTimeoutMs'>,
@@ -590,6 +591,8 @@ export function workspaceErrorText(value: string, lang: Lang | string | undefine
     return isChineseWorkspaceLanguage(lang)
       ? '本轮用量已达上限。已完成的步骤仍可查看；请先核对未保存修改，再继续剩余事项。'
       : 'This run reached its execution limit. Completed steps remain available; review unsaved changes before continuing the remaining work.'
+  if (isTaskBudgetError(value))
+    return officeTaskCopy(isChineseWorkspaceLanguage(lang) ? 'zh' : 'en').reason(value) ?? value
   if (value === 'task_effect_requires_review' || value === 'task_resource_requires_review')
     return isChineseWorkspaceLanguage(lang)
       ? '这项写入仍缺少确定回执。可以在原对话核对，也可以先处理其他文件。'

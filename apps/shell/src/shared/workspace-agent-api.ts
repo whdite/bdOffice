@@ -1,4 +1,4 @@
-import type { AgentImage, AgentMessage } from '@genoffice/agent-core'
+import type { AgentContextUsage, AgentImage, AgentMessage } from '@genoffice/agent-core'
 
 export type WorkspaceFileType =
   | 'docx'
@@ -236,7 +236,14 @@ export type WorkspaceAgentEventType =
   | 'agent.status'
   | 'error'
 
+export interface WorkspaceContextUsage extends AgentContextUsage {
+  sessionId: string
+  throughSequence: number
+}
+
 export interface WorkspaceAgentEvent {
+  contextUsage?: WorkspaceContextUsage
+  usageSource?: 'compaction'
   usage?: import('@genoffice/agent-core').AgentTokenUsage
   id: string
   sessionId: string
@@ -364,12 +371,15 @@ export interface WorkspaceAgentApi {
   resumeSession(sessionId: string): Promise<AgentSessionSummary>
   listSessions(workspaceId?: string): Promise<AgentSessionSummary[]>
   getSessionMessages(sessionId: string): Promise<PersistedAgentMessage[]>
+  getSessionContextUsage(sessionId: string): Promise<WorkspaceContextUsage>
   getSessionHistoryPrefix?(sessionId: string): Promise<PersistedAgentMessage[]>
   /** Read the durable Harness event log, optionally after a sequence number. */
   getSessionEvents(sessionId: string, afterSequence?: number): Promise<WorkspaceAgentEvent[]>
   renameSession(sessionId: string, title: string): Promise<AgentSessionSummary>
   deleteSession(sessionId: string): Promise<void>
   send(sessionId: string, message: AgentInput): Promise<void>
+  /** Validation errors reject. A failure after durable acceptance is returned with the receipt. */
+  sendFromComposer(sessionId: string, message: AgentInput): Promise<{ executionError?: string }>
   steer(sessionId: string, message: AgentInput): Promise<void>
   cancel(sessionId: string): Promise<void>
   /** Current global Agent approval policy, persisted in app settings. */
@@ -418,6 +428,7 @@ export const WORKSPACE_AGENT_CHANNELS = {
   resumeSession: 'workspace-agent:resume-session',
   listSessions: 'workspace-agent:list-sessions',
   sessionMessages: 'workspace-agent:session-messages',
+  sessionContextUsage: 'workspace-agent:session-context-usage',
   sessionHistoryPrefix: 'workspace-agent:session-history-prefix',
   sessionEvents: 'workspace-agent:session-events',
   renameSession: 'workspace-agent:rename-session',

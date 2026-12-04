@@ -23,6 +23,10 @@ export interface FoundSkill {
 
 /** a skill GenOffice ships as a suggestion, with where the user stands on it */
 export interface RecommendedSkill extends FoundSkill {
+  /** Optional catalog display title. Installation is always keyed by name. */
+  title?: string
+  /** The installed instructions still match the bundled file and can use its catalog labels. */
+  matchesInstalled?: boolean
   version: string
   /** the frontmatter's `category`; groups the Recommended list (office, finance, ...) */
   category: string

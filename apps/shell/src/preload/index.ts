@@ -1029,6 +1029,8 @@ const workspaceAgentApi: WorkspaceAgentApi = {
     )
     return Array.isArray(result) ? result : []
   },
+  getSessionContextUsage: (sessionId) =>
+    ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.sessionContextUsage, sessionId),
   async getSessionHistoryPrefix(sessionId) {
     if (!sessionId) throw new Error('Invalid session id.')
     const result: unknown = await ipcRenderer.invoke(
@@ -1058,6 +1060,9 @@ const workspaceAgentApi: WorkspaceAgentApi = {
   async deleteSession(sessionId) {
     if (!sessionId) throw new Error('Invalid session id.')
     await ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.deleteSession, sessionId)
+  },
+  sendFromComposer(sessionId, message) {
+    return ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.send, sessionId, message, 'composer')
   },
   async send(sessionId, message) {
     if (!sessionId) return

@@ -7,6 +7,16 @@ import type {
   ToolExecution,
 } from './types'
 
+export function isTaskBudgetError(reason: string): boolean {
+  return [
+    'task_attempt_limit',
+    'task_model_turn_limit',
+    'task_active_time_limit',
+    'budget_exhausted',
+    'task_budget_exhausted',
+  ].includes(reason)
+}
+
 /** Host-owned execution. Checkpoints contain complete message/tool pairs, never an executable queue. */
 export interface TaskStartInput {
   goal: string

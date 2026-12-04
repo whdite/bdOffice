@@ -213,7 +213,7 @@ export function AssistantTaskShelf({
         {tasks.slice(0, 8).map((task) => (
           <section className="office-task-item" key={task.id}>
             <strong>{task.title}</strong> · {copy.status(task.state)}
-            {task.reason && <p>{copy.reason(task.reason)}</p>}
+            {task.reason && <p>{copy.reason(task.reason, task.budget)}</p>}
             {task.reviewTargets?.map((path) => (
               <p key={path}>
                 {onOpenFile ? (
@@ -324,7 +324,7 @@ export function AssistantTaskShelf({
                 <span className="activity-unread-label">{zh ? '未读更新' : 'Unread update'}</span>
               )}
             </div>
-            {copy.reason(task.reason) && <p>{copy.reason(task.reason)}</p>}
+            {copy.reason(task.reason) && <p>{copy.reason(task.reason, task.budget)}</p>}
             {task.confirmation && <p>{copy.status('waiting_user')}</p>}
             <div className="office-task-actions">
               <button

@@ -31,6 +31,7 @@ import {
   pendingPredecessor,
   permissionCopy,
   retryBudgetExhausted,
+  retryBudgetReason,
   taskResultSummaries,
 } from '../../lib/task-presentation.mjs'
 import { canQueueOffline, blockCommand, deliverCommand } from '../../lib/outbox.mjs'
@@ -40,6 +41,7 @@ import {
   normalizeHistory,
   taskLabels,
   userError,
+  taskBudgetMessages,
 } from '../../lib/state.mjs'
 
 const resultLabels = {
@@ -52,6 +54,7 @@ const resultLabels = {
 }
 const taskReason = (code) =>
   ({
+    ...taskBudgetMessages,
     execution_failed: '执行未完成，可重试继续。',
     device_offline: '等待执行电脑上线。',
     user_paused: '任务已暂停，可继续执行。',
@@ -2033,7 +2036,7 @@ onUnmounted(() => {
           class="task-actions"
         >
           <template v-if="activeTask.state === 'failed' && retryBudgetExhausted(activeTask)">
-            <text>本次任务的执行额度已用尽。可准备新的请求，核对后再发送。</text>
+            <text>{{ taskReason(retryBudgetReason(activeTask)) }}</text>
             <button @click="continueTask">准备新的请求</button>
           </template>
           <text v-else-if="activeTask.reason">{{ taskReason(activeTask.reason) }}</text>

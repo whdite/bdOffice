@@ -24,8 +24,9 @@ export function CoordinatorSettings({ lang }: { lang: string }) {
   const [rooms, setRooms] = useState<CoordinatorCatalogRow[]>([]),
     [selection, setSelection] = useState('')
   const [senders, setSenders] = useState(''),
-    [busy, setBusy] = useState(false),
+    [operation, setOperation] = useState<'gateway' | 'action' | null>(null),
     [error, setError] = useState('')
+  const busy = operation !== null
   const refresh = useCallback(async () => {
     if (!api) return
     const next = await api.state()
@@ -39,8 +40,8 @@ export function CoordinatorSettings({ lang }: { lang: string }) {
     window.addEventListener('focus', focus)
     return () => window.removeEventListener('focus', focus)
   }, [opened, refresh])
-  async function act(f: () => Promise<unknown>) {
-    setBusy(true)
+  async function act(f: () => Promise<unknown>, kind: 'gateway' | 'action' = 'action') {
+    setOperation(kind)
     setError('')
     try {
       await f()
@@ -48,7 +49,7 @@ export function CoordinatorSettings({ lang }: { lang: string }) {
     } catch (e) {
       setError(errorText(e))
     } finally {
-      setBusy(false)
+      setOperation(null)
     }
   }
   if (!api) return null
@@ -82,9 +83,16 @@ export function CoordinatorSettings({ lang }: { lang: string }) {
                 <button
                   className="set-btn"
                   disabled={busy}
-                  onClick={() => void act(() => api.gateway())}
+                  aria-busy={operation === 'gateway'}
+                  onClick={() => void act(() => api.gateway(), 'gateway')}
                 >
-                  {zh ? '打开 Mingle，连接聊天账号' : 'Open Mingle and connect a chat account'}
+                  {operation === 'gateway'
+                    ? zh
+                      ? '正在准备本机通信网关…'
+                      : 'Preparing the local chat gateway…'
+                    : zh
+                      ? '打开 Mingle，连接聊天账号'
+                      : 'Open Mingle and connect a chat account'}
                 </button>
                 <button className="set-btn" disabled={busy} onClick={() => void act(refresh)}>
                   {zh ? '刷新会话' : 'Refresh conversations'}

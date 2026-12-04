@@ -4,6 +4,7 @@ export { DEFAULT_MAX_TURNS, AGENT_RUN_TIMEOUT_MS } from './session'
 import {
   taskMessagePrefix,
   timedTaskTransport,
+  isTaskBudgetError,
   type AgentTaskExecution,
   type TaskExecutionEnd,
   type TaskToolPermit,
@@ -67,7 +68,7 @@ export interface AgentLoopEvents<TSnapshot> {
   /** a turn requested tools and they ran; the loop is going back to the model */
   onTurnEnd?(): void
   /** Tokens billed for a model call, including conversation summaries. */
-  onUsage?(usage: AgentTokenUsage): void
+  onUsage?(usage: AgentTokenUsage, source?: 'compaction'): void
   onDone?(result: AgentRunResult): void
   onError?(error: string): void
 }
@@ -80,6 +81,13 @@ export interface CompactionOptions {
   keepRecentBytes?: number
   /** Disable LLM summarization and use only the mechanical digest (for tests/offline) */
   disableLlmSummary?: boolean
+}
+
+/** Same estimate and soft threshold the history compactor uses. */
+export interface AgentContextUsage {
+  messageCount: number
+  historyBytes: number
+  compactAtBytes?: number
 }
 
 export interface AgentLoopOptions<TSnapshot = unknown> {
@@ -874,6 +882,14 @@ export class AgentLoop<TSnapshot = unknown> {
     return durableMessages(this.history)
   }
 
+  get contextUsage(): AgentContextUsage {
+    return {
+      messageCount: this.history.length,
+      historyBytes: historySize(this.history),
+      ...(this.compactionEnabled() ? { compactAtBytes: this.compactBudget().maxBytes } : {}),
+    }
+  }
+
   /**
    * Seed the conversation with restored history (e.g. transcript reloaded from
    * disk when a document reopens), so follow-up instructions keep their context.
@@ -1175,7 +1191,7 @@ export class AgentLoop<TSnapshot = unknown> {
     } catch {
       // A provider may throw while being cancelled; the original failure wins.
     }
-    if (detail === 'task_budget_exhausted') {
+    if (isTaskBudgetError(detail)) {
       // The host's durable budget may stop the extra no-tools finalizing turn.
       // Its verified operations are still real. Keep complete message/tool
       // pairs for the next user request instead of erasing the whole run.
@@ -1245,7 +1261,7 @@ export class AgentLoop<TSnapshot = unknown> {
     if (usage) {
       this.turnUsage = usage
       this.mergeRunUsage()
-      this.options.events?.onUsage?.(usage)
+      this.options.events?.onUsage?.(usage, 'compaction')
     }
     if (!summary) summary = mechanicalDigest(dropped)
     this.history = [
@@ -1466,6 +1482,10 @@ export class AgentLoop<TSnapshot = unknown> {
   /** Hard stop independent of provider keepalives and tool activity. */
   private expireRun(): void {
     if (!this.running) return
+    if (this.activeTask) {
+      this.failRun(new Error('task_active_time_limit'))
+      return
+    }
     this.discardStreamingText()
     const error =
       this.options.runTimeoutError?.() ??

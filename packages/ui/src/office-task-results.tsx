@@ -76,6 +76,9 @@ export function officeTaskCopy(lang: string) {
       'The requested result has not passed verification.',
     ],
     budget_exhausted: ['任务用量已达上限。', 'The task reached its execution limit.'],
+    task_attempt_limit: ['上次执行已用尽当时允许的尝试次数。', 'The task used all attempts allowed at the time.'],
+    task_model_turn_limit: ['任务已达到设定的模型调用轮数。', 'The task reached its configured model turn limit.'],
+    task_active_time_limit: ['任务已达到设定的累计执行时长。', 'The task reached its configured active time limit.'],
     task_budget_exhausted: ['任务用量已达上限。', 'The task reached its execution limit.'],
     fresh_confirmation_required: [
       '恢复后需要重新确认操作。',
@@ -88,7 +91,13 @@ export function officeTaskCopy(lang: string) {
   }
   return {
     status: (state: string) => states[state]?.[zh ? 0 : 1] ?? (zh ? '需要处理' : 'Needs attention'),
-    reason: (reason: string | undefined) => (reason ? reasons[reason]?.[zh ? 0 : 1] : undefined),
+    reason: (reason: string | undefined, budget?: { usedAttempts: number; maxAttempts: number }) => {
+      const message = reason ? reasons[reason]?.[zh ? 0 : 1] : undefined
+      if (reason !== 'task_attempt_limit' || !budget) return message
+      return zh
+        ? `${message} 当前执行尝试 ${budget.usedAttempts}/${budget.maxAttempts} 次。`
+        : `${message} This task has used ${budget.usedAttempts} of ${budget.maxAttempts} attempts.`
+    },
     tasks: zh ? '任务和成果' : 'Tasks and results',
     localTasks: zh ? '本机任务' : 'Local tasks',
     before: zh ? '修改前' : 'Before',

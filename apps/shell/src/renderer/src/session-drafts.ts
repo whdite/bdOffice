@@ -1,6 +1,12 @@
+interface SendingDraft {
+  owner: string | null
+  text: string
+}
+
 /** A draft belongs to one conversation, including before the first Session exists. */
 export class SessionDrafts {
   private readonly drafts = new Map<string, string>()
+  private readonly sending = new Map<string | null, SendingDraft>()
   constructor(
     private readonly storage?: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> &
       Partial<Pick<Storage, 'key' | 'length'>>,
@@ -17,6 +23,7 @@ export class SessionDrafts {
     return this.drafts.get(key)!
   }
   write(id: string | null, text: string): void {
+    this.sending.delete(id)
     const key = id ?? 'pending'
     this.drafts.set(key, text)
     try {
@@ -27,6 +34,12 @@ export class SessionDrafts {
     }
   }
   adoptPending(id: string): void {
+    const sending = this.sending.get(null)
+    if (sending && !this.read(id)) {
+      this.sending.delete(null)
+      sending.owner = id
+      this.sending.set(id, sending)
+    }
     const pending = this.read(null)
     if (pending && !this.read(id)) {
       this.write(id, pending)
@@ -39,9 +52,18 @@ export class SessionDrafts {
     // must not become its owner merely because the app restarted.
     return this.read(null) ? null : (sessionIds[0] ?? null)
   }
-  clearSent(id: string | null, sent: string): void {
-    // A slow IPC completion must not erase text typed after Send.
-    if (this.read(id) === sent) this.write(id, '')
+  takeForSend(owner: string | null): SendingDraft | undefined {
+    const text = this.read(owner)
+    if (!text.trim()) return
+    this.write(owner, '')
+    const draft = { owner, text }
+    this.sending.set(owner, draft)
+    return draft
+  }
+  finishSend(draft: SendingDraft, accepted: boolean): void {
+    if (this.sending.get(draft.owner) !== draft) return
+    this.sending.delete(draft.owner)
+    if (!accepted) this.write(draft.owner, draft.text)
   }
   retain(sessionIds: string[]): void {
     const keep = new Set(['pending', ...sessionIds])

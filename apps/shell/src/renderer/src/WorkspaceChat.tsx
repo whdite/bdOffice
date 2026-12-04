@@ -4,6 +4,7 @@ import { ConversationContextPanel } from './ConversationContextPanel'
 import { RunReviewCard } from './RunReviewCard'
 import { AssistantTaskShelf } from './AssistantTaskShelf'
 import { CoordinatorInbox } from './OfficeCoordinator'
+import { WorkspaceContextCounter } from './WorkspaceContextUsage'
 import { ConversationRecords } from './ConversationRecords'
 import { WorkspaceToolSteps } from './WorkspaceToolSteps'
 import {
@@ -686,6 +687,7 @@ export function WorkspaceChat({
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [running, setRunning] = useState(false)
+  const [preparingSend, setPreparingSend] = useState(false)
   const [approvalMode, setApprovalMode] = useState<AgentApprovalMode>('per-action')
   const [approvalModeSaving, setApprovalModeSaving] = useState(false)
   const [approvalModeReady, setApprovalModeReady] = useState(false)
@@ -1339,7 +1341,6 @@ export function WorkspaceChat({
       displayError,
       scheduleFilesRefresh,
       refreshAgentContext,
-      workspace?.id,
     ],
   )
 
@@ -1454,8 +1455,9 @@ export function WorkspaceChat({
       api.getSessionMessages(activeSessionId),
       api.getSessionEvents(activeSessionId).catch(() => [] as WorkspaceAgentEvent[]),
       api.getSessionHistoryPrefix?.(activeSessionId) ?? Promise.resolve([]),
+      api.getSessionContextUsage?.(activeSessionId).catch(() => undefined),
     ])
-      .then(([history, persistedEvents, importedHistory]) => {
+      .then(([history, persistedEvents, importedHistory, contextUsage]) => {
         if (!alive) return
         historyReady = true
         const buffered = pendingEvents.splice(0)
@@ -1486,11 +1488,13 @@ export function WorkspaceChat({
             })
           : replayTimelineEvents(
               importedHistory.length ? importedTimeline : timelineStateFromHistory(history),
-              buffered,
+              [...persistedEvents.filter((event) => event.type === 'usage.updated'), ...buffered],
               {
                 includeDogMemes: true,
               },
             )
+        if (contextUsage && contextUsage.throughSequence >= (nextTimeline.contextUsage?.throughSequence ?? -1))
+          nextTimeline.contextUsage = contextUsage
         setTimeline(nextTimeline)
         if (!hasConversationEvents && persistedEvents.length === 0 && buffered.length === 0)
           applyDogVisual(dogVisualForTimeline(nextTimeline))
@@ -1615,13 +1619,17 @@ export function WorkspaceChat({
   }
 
   const send = async (steer = false) => {
-    if (contextMutationLock.current || sessionSwitchQueue.current || createLock.current) return
+    if (preparingSend || contextMutationLock.current || sessionSwitchQueue.current || createLock.current) return
+    const draft = drafts.takeForSend(activeSessionId)
+    if (!draft) return
+    refreshDraft((revision) => revision + 1)
+    setMentionRange(null)
+    setPreparingSend(true)
+    let dispatched = false
+    let accepted = false
     const epoch = ++sendEpoch.current
     const selectedSkills = [...attachedSkills]
-    const draftOwner = activeSessionId
-    const sentDraft = input
-    const text = input.trim()
-    if (!text) return
+    const text = draft.text.trim()
     followStream.current = true
     // Acknowledge the user's instruction immediately, before the async context
     // lookup and IPC round-trip begin.
@@ -1660,11 +1668,10 @@ export function WorkspaceChat({
       if (epoch !== sendEpoch.current) return
       const api = workspaceAgentApi()
       const context = botChat ? null : api.prepareContext ? await api.prepareContext() : await refreshAgentContext()
-      setAgentContext(context)
       if (epoch !== sendEpoch.current) return
+      setAgentContext(context)
       if (context?.documentContextError) throw new Error(context.documentContextError)
       const references = buildAgentReferences(text, mentionFiles, context, lang)
-      setMentionRange(null)
       setError(null)
       const message = {
         requestId: crypto.randomUUID(),
@@ -1673,17 +1680,25 @@ export function WorkspaceChat({
         ...(references.length ? { references } : {}),
         ...(instructions ? { instructions } : {}),
       }
+      dispatched = true
+      setPreparingSend(false)
       if (botChat && !steer) await window.bigDogBot!.send(botChat.botId, sessionId, message)
-      else if (steer) await workspaceAgentApi().steer(sessionId, message)
-      else await workspaceAgentApi().send(sessionId, message)
-      drafts.clearSent(draftOwner, sentDraft)
-      drafts.clearSent(sessionId, sentDraft)
-      refreshDraft((revision) => revision + 1)
+      else if (steer) await api.steer(sessionId, message)
+      else {
+        const receipt = await api.sendFromComposer(sessionId, message)
+        accepted = true
+        if (receipt?.executionError) throw new Error(receipt.executionError)
+      }
+      accepted = true
     } catch (cause) {
       if (epoch !== sendEpoch.current) return
       setRunning(false)
       setDogEvent('error')
       setError(displayError(cause))
+    } finally {
+      if (!dispatched) setPreparingSend(false)
+      drafts.finishSend(draft, accepted)
+      if (!accepted) refreshDraft((revision) => revision + 1)
     }
   }
 
@@ -2887,10 +2902,21 @@ export function WorkspaceChat({
                     </span>
                   )}
                 </div>
-                {presentation === 'home' && (
-                  <div className="ai-bigdog-model-actions">
-                    <AiModelPicker bridge={modelBridge} lang={lang} />
-                    {timeline.usage && <AiUsageChip usage={timeline.usage} session lang={lang} />}
+                <div className="ai-bigdog-model-actions">
+                  {presentation === 'home' && <AiModelPicker bridge={modelBridge} lang={lang} />}
+                  {timeline.usage && <AiUsageChip usage={timeline.usage} session lang={lang} />}
+                  {!activeSessionId ? (
+                    <WorkspaceContextCounter usage={{ historyBytes: 0, messageCount: 0 }} lang={lang} />
+                  ) : (
+                    timeline.contextUsage?.sessionId === activeSessionId && (
+                      <WorkspaceContextCounter
+                        usage={timeline.contextUsage}
+                        lastInputTokens={timeline.lastInputTokens}
+                        lang={lang}
+                      />
+                    )
+                  )}
+                  {presentation === 'home' && (
                     <AiSkillsMenu
                       lang={lang}
                       listSkills={async () =>
@@ -2911,8 +2937,8 @@ export function WorkspaceChat({
                         if (!running && !contextMutationLock.current) filePickerRef.current?.click()
                       }}
                     />
-                  </div>
-                )}
+                  )}
+                </div>
                 {attachedSkills.length > 0 && (
                   <AiSkillChips
                     names={attachedSkills}
@@ -2948,6 +2974,7 @@ export function WorkspaceChat({
                         title={copy.enterHint}
                         disabled={
                           attachingFiles ||
+                          preparingSend ||
                           switchingSession || creatingSession ||
                           contextSaving ||
                           !input.trim() ||

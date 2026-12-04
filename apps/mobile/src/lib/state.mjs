@@ -114,7 +114,14 @@ export function normalizeHost(value) {
   return `${match[1].toLowerCase()}://${host}${match[3] ? ':' + match[3] : ''}`
 }
 
+export const taskBudgetMessages = {
+  task_attempt_limit: '上次执行已用尽当时允许的尝试次数。',
+  task_model_turn_limit: '任务已达到设定的模型调用轮数。',
+  task_active_time_limit: '任务已达到设定的累计执行时长。',
+}
+
 const errorText = {
+  ...taskBudgetMessages,
   task_budget_exhausted: '本次任务的执行额度已用尽。请保留记录，并在输入框发起新的请求。',
   task_cannot_resume: '任务状态已变化，请刷新后查看可用操作。',
   stale_task_revision: '任务已在其他设备更新，请刷新后重试。',

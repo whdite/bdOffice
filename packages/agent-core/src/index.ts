@@ -102,6 +102,7 @@ export {
   withoutCompactionPreamble,
 } from './loop'
 export type {
+  AgentContextUsage,
   AgentLoopEvents,
   AgentLoopOptions,
   AgentRunResult,
@@ -130,7 +131,7 @@ export type {
   AgentSessionPhase,
   AgentSessionPersistence,
 } from './session'
-export { taskMessagePrefix } from './task-execution'
+export { isTaskBudgetError, taskMessagePrefix } from './task-execution'
 export type {
   AgentTaskExecution,
   TaskStartInput,

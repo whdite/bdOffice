@@ -609,6 +609,8 @@ const FILE_ASSOCIATIONS = [
   },
 ]
 
+const coordinatorResources = { from: '../../packages/office-coordinator/dist', to: 'office-coordinator' }
+
 const config = {
   appId: 'com.genoffice.app',
   productName: '大狗Office',
@@ -624,7 +626,6 @@ const config = {
   // Keep the SDK, platform metadata and its generated bridge together outside ASAR.
   asarUnpack: ['**/*.node', '**/node_modules/@trycua/**', '**/node_modules/@ubjs/**'],
   extraResources: [
-    { from: '../../packages/office-coordinator/dist', to: 'office-coordinator' },
     { from: '../../packages/computer-use/CUA-LICENSE.txt', to: 'licenses/CUA-LICENSE.txt' },
     { from: '../../packages/computer-use/MPL-2.0.txt', to: 'licenses/MPL-2.0.txt' },
     { from: '../../packages/computer-use/THIRD_PARTY.md', to: 'licenses/COMPUTER-USE-NOTICES.md' },
@@ -777,6 +778,7 @@ const config = {
     },
     notarize: true,
     extraResources: [
+      coordinatorResources,
       {
         from: '../sheets/native/xlsx-engine/target/release/xlsx-sidecar',
         to: 'native/xlsx-sidecar',
@@ -798,6 +800,8 @@ const config = {
     ],
     fileAssociations: FILE_ASSOCIATIONS.filter((a) => !WIN_OPEN_WITH_ONLY_EXTS.has(a.ext)),
     extraResources: [
+      // NSIS otherwise extracts and then copies every gateway dependency individually.
+      { ...coordinatorResources, filter: ['**/*', '!mingle{,/**/*}'] },
       {
         from: WIN_SIDECAR,
         to: 'native/xlsx-sidecar.exe',
@@ -863,6 +867,7 @@ const config = {
     // compares case-sensitively, so the taskbar shows an unlinked window.
     syncDesktopName: true,
     extraResources: [
+      coordinatorResources,
       {
         from: LINUX_SIDECAR,
         to: 'native/xlsx-sidecar',
@@ -965,6 +970,15 @@ const config = {
         )
       }
       assertLinuxSidecarArch(sidecar, linuxArm64)
+    }
+  },
+  afterPack: async (context) => {
+    if (context.electronPlatformName === 'win32') {
+      const packRuntime = require('../../integrations/mingle/pack-runtime.cjs')
+      await packRuntime(
+        join(__dirname, coordinatorResources.from, 'mingle'),
+        join(context.appOutDir, 'resources', coordinatorResources.to),
+      )
     }
   },
   dmg: {

@@ -39,11 +39,20 @@ function resourceDomain(tool: string): string {
 }
 const LEASE_MS = 30_000
 const MAX_CHECKPOINT_BYTES = 4 * 1024 * 1024
+const DEFAULT_TASK_ATTEMPTS = 12
 const MAX_REQUEST_BYTES = 36 * 1024 * 1024
 const MAX_MEDIA_BYTES = 18 * 1024 * 1024
 const MEDIA_PREFIX = 'task-media:'
 const QUEUE_STATES = new Set(['queued', 'waiting_device', 'waiting_resource', 'interrupted'])
 const ACTIVE_STATES = new Set(['preparing', 'running', 'verifying', 'pausing', 'cancelling'])
+/** A running lease is entitled to finish its last attempt. Only admission counts attempts. */
+function budgetStopReason(budget: AssistantTaskBudget, claimingAttempt: boolean) {
+  if (claimingAttempt && budget.usedAttempts >= budget.maxAttempts) return 'task_attempt_limit'
+  if (limitReached(budget.usedModelTurns, budget.maxModelTurns)) return 'task_model_turn_limit'
+  if (limitReached(budget.usedActiveMs, budget.maxActiveMs)) return 'task_active_time_limit'
+  return undefined
+}
+
 export const taskHash = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex')
 export const taskId = (value: unknown): string => {
@@ -458,8 +467,8 @@ export class AssistantTaskStore {
       if (![maxActiveMs, maxModelTurns].every((n) => Number.isSafeInteger(n) && n >= 0))
         throw new Error('invalid_task_budget')
       const budget: AssistantTaskBudget = {
-        limitsVersion: 2,
-        maxAttempts: 3,
+        limitsVersion: 3,
+        maxAttempts: DEFAULT_TASK_ATTEMPTS,
         maxActiveMs,
         maxModelTurns,
         usedAttempts: 0,
@@ -547,12 +556,9 @@ export class AssistantTaskStore {
         return null
       }
       const budget = this.readBudget(row)
-      if (
-        budget.usedAttempts >= budget.maxAttempts ||
-        limitReached(budget.usedModelTurns, budget.maxModelTurns) ||
-        limitReached(budget.usedActiveMs, budget.maxActiveMs)
-      ) {
-        this.notice(id, this.transition(id, 'failed', 'budget_exhausted'), 'task_blocked')
+      const stopReason = budgetStopReason(budget, true)
+      if (stopReason) {
+        this.notice(id, this.transition(id, 'failed', stopReason), 'task_blocked')
         this.release(id)
         return null
       }
@@ -609,16 +615,17 @@ export class AssistantTaskStore {
   }
   private readBudget(row: Row): AssistantTaskBudget {
     const budget = parse<AssistantTaskBudget>(row.budget_json)
-    if (budget.limitsVersion === 2 || row.state === 'completed' || row.state === 'cancelled')
+    if (budget.limitsVersion === 3 || row.state === 'completed' || row.state === 'cancelled')
       return budget
-    const request = parse<AssistantTaskRequest>(row.goal_json)
-    if (
-      legacyDefaultLimits(budget.maxModelTurns, budget.maxActiveMs, request.entry === 'workspace')
-    ) {
-      budget.maxModelTurns = 0
-      budget.maxActiveMs = 0
+    if (budget.limitsVersion !== 2) {
+      const request = parse<AssistantTaskRequest>(row.goal_json)
+      if (legacyDefaultLimits(budget.maxModelTurns, budget.maxActiveMs, request.entry === 'workspace')) {
+        budget.maxModelTurns = 0
+        budget.maxActiveMs = 0
+      }
     }
-    return { ...budget, limitsVersion: 2 }
+    if (budget.maxAttempts === 3) budget.maxAttempts = DEFAULT_TASK_ATTEMPTS
+    return { ...budget, limitsVersion: 3 }
   }
   private account(row: Row): { budget: AssistantTaskBudget; plan: Plan } {
     const budget = this.readBudget(row),
@@ -887,11 +894,8 @@ export class AssistantTaskStore {
           .get(lease.taskId, lease.epoch)
       )
         throw new Error('task_step_unavailable')
-      if (
-        limitReached(budget.usedModelTurns, budget.maxModelTurns) ||
-        limitReached(budget.usedActiveMs, budget.maxActiveMs)
-      )
-        throw new Error('task_budget_exhausted')
+      const stopReason = budgetStopReason(budget, false)
+      if (stopReason) throw new Error(stopReason)
       const id = randomUUID()
       budget.usedModelTurns++
       budget.unreportedModelCalls++
@@ -1005,12 +1009,9 @@ export class AssistantTaskStore {
     return this.tx(() => {
       const row = this.lease(lease),
         { budget, plan } = this.account(row)
-      if (
-        row.state !== 'running' ||
-        row.pending_control ||
-        limitReached(budget.usedActiveMs, budget.maxActiveMs)
-      )
-        throw new Error('task_stopping')
+      if (row.state !== 'running' || row.pending_control) throw new Error('task_stopping')
+      if (limitReached(budget.usedActiveMs, budget.maxActiveMs))
+        throw new Error('task_active_time_limit')
       if (this.executingWrite(lease.taskId)) throw new Error('task_step_in_progress')
       if (input.label === 'generate_image') {
         const previous = this.reusableGeneration(lease.taskId, input.digest)
@@ -1323,6 +1324,13 @@ export class AssistantTaskStore {
       const row = this.lease(lease, true),
         { budget, plan } = this.account(row),
         id = lease.taskId
+      // A heartbeat can stop the executor before its own time-limit timer fires.
+      if (
+        result.state === 'cancelled' &&
+        !row.pending_control &&
+        limitReached(budget.usedActiveMs, budget.maxActiveMs)
+      )
+        result = { state: 'failed', reason: 'task_active_time_limit' }
       this.db
         .prepare(
           "UPDATE task_steps SET state='superseded',effect_state='not_applied' WHERE task_id=? AND (state='prepared' OR (state='executing' AND recovery='repeat_read'))",
@@ -1635,13 +1643,8 @@ export class AssistantTaskStore {
     })
   }
   private resumeBlocker(row: Row): string | undefined {
-    const budget = this.readBudget(row)
-    if (
-      budget.usedAttempts >= budget.maxAttempts ||
-      limitReached(budget.usedModelTurns, budget.maxModelTurns) ||
-      limitReached(budget.usedActiveMs, budget.maxActiveMs)
-    )
-      return 'task_budget_exhausted'
+    const stopReason = budgetStopReason(this.readBudget(row), true)
+    if (stopReason) return stopReason
     const later = this.db
       .prepare(
         "SELECT 1 FROM tasks WHERE session_id=? AND id<>? AND created_at>? AND json_extract(budget_json,'$.usedModelTurns')>0 LIMIT 1",
@@ -1774,6 +1777,15 @@ export class AssistantTaskStore {
   get(id: string): AssistantTaskView {
     const row = this.row(id),
       request = parse<AssistantTaskRequest>(row.goal_json)
+    let reason = row.reason_code ? String(row.reason_code) : undefined
+    if (reason === 'budget_exhausted' || reason === 'task_budget_exhausted') {
+      // Explain the historical stop using the budget in force at the time.
+      const recorded = parse<AssistantTaskBudget>(row.budget_json)
+      reason =
+        budgetStopReason(recorded, reason === 'budget_exhausted') ??
+        budgetStopReason(recorded, true) ??
+        reason
+    }
     const pending = this.db
       .prepare(
         "SELECT id,kind,revision,question_json FROM task_confirmations WHERE task_id=? AND state='pending' ORDER BY rowid DESC LIMIT 1",
@@ -1789,7 +1801,7 @@ export class AssistantTaskStore {
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
       budget: this.readBudget(row),
-      ...(row.reason_code ? { reason: String(row.reason_code) } : {}),
+      ...(reason ? { reason } : {}),
       ...(row.pending_control ? { pendingControl: row.pending_control as 'pause' | 'cancel' } : {}),
       ...(['outcome_unknown', 'task_context_changed', 'task_unsaved_context_unavailable'].includes(
         String(row.reason_code),

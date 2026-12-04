@@ -40,7 +40,7 @@ export interface AssistantTaskRequest {
   requiredResult: 'answer' | 'editor_change' | 'saved_artifact'
 }
 export interface AssistantTaskBudget {
-  limitsVersion?: 2
+  limitsVersion?: 2 | 3
   maxAttempts: number
   maxActiveMs: number
   maxModelTurns: number

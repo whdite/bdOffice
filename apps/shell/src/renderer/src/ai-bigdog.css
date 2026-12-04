@@ -578,6 +578,19 @@
   gap: 8px;
   min-width: 0;
 }
+.workspace-context-usage {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  max-width: 100%;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.workspace-context-usage > span {
+  white-space: nowrap;
+}
 .ai-bigdog-chat .workspace-chat-composer-actions > .ai-skill-chips {
   grid-column: 1 / -1;
 }

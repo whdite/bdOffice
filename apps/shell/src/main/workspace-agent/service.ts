@@ -5742,6 +5742,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         : {}),
       ...(stepId ? { stepId } : {}),
     }
+    if (session.loop && (event.type === 'agent.status' || event.type === 'error'))
+      value.contextUsage = {
+        ...session.loop.contextUsage,
+        sessionId: session.record.id,
+        throughSequence: sequence,
+      }
     session.nextEventSequence = sequence
     session.eventLog.append(value)
     applyDisplayEvent(session.record.display, value)
@@ -7906,8 +7912,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           .filter(Boolean)
           .join('\n'),
       events: {
-        onUsage: (usage) => {
-          if (!runtime.deleted) this.emit(runtime, { type: 'usage.updated', usage })
+        onUsage: (usage, source) => {
+          if (!runtime.deleted)
+            this.emit(runtime, { type: 'usage.updated', usage, ...(source && { usageSource: source }) })
         },
         onTurnStart: () => {
           runtime.turnNumber += 1
@@ -8305,6 +8312,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           ? [{ role: message.role, text: message.text.slice(0, 100_000) } as PersistedAgentMessage]
           : [],
       )
+  }
+
+  async getSessionContextUsage(sessionId: string) {
+    const runtime = await this.runtimeFor(sessionId)
+    return { ...runtime.loop.contextUsage, sessionId, throughSequence: runtime.eventLog.lastSequence }
   }
 
   async getSessionMessages(sessionId: string): Promise<PersistedAgentMessage[]> {

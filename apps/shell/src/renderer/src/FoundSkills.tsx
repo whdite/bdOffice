@@ -1,13 +1,31 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
-import type { CSSProperties, ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
+import {
+  ArrowUpload16Regular,
+  BookOpen16Regular,
+  Briefcase20Regular,
+  Calculator20Regular,
+  Checkmark16Regular,
+  DataBarVertical20Regular,
+  Dismiss20Regular,
+  Document20Regular,
+  Filter16Regular,
+  FolderOpen16Regular,
+  HatGraduation20Regular,
+  Megaphone20Regular,
+  People20Regular,
+  PuzzlePiece20Regular,
+  Scales20Regular,
+  Search16Regular,
+} from '@fluentui/react-icons'
 import { Markdown } from '@genoffice/ui'
 import '@genoffice/ui/markdown.css'
 import { useModalFocus } from './use-modal-focus'
-import { useSlidingIndicator } from './settings-fx'
 import { useI18n, type StringKey, type TFunc } from './locale'
 import { settingsCopy } from './settings-copy'
 import type { FoundSkill, RecommendedSkill } from '../../shared/found-skill'
+import './settings-skills.css'
 
 /**
  * The skills the user installed into GenOffice.
@@ -29,30 +47,33 @@ export function FoundSkills({ t }: { t: TFunc }) {
   const [recommended, setRecommended] = useState<RecommendedSkill[]>([])
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<Notice | null>(null)
-  const [tab, setTab] = useState<Category | 'all' | null>(null)
+  const [category, setCategory] = useState<Category | 'all'>('all')
   const [section, setSection] = useState<Section | null>(null)
-  const tabsBox = useRef<HTMLDivElement | null>(null)
-  const tabsPill = useSlidingIndicator(tabsBox, '.set-intg-seg.active', section)
+  const [query, setQuery] = useState('')
+  const libraryId = useId()
 
   const load = useCallback(async () => {
     setLoadError(false)
     try {
+      let catalogUnavailable = false
       // the method itself is checked, not just the bridge: a preload from before
       // this feature was added goes on answering with a partial object
       const [found, offered] = await Promise.all([
         api()?.listSkills?.(),
         Promise.resolve()
           .then(() => api()?.listRecommendedSkills?.())
-          .catch(() => undefined),
+          .catch(() => {
+            catalogUnavailable = true
+            return undefined
+          }),
       ])
       if (!found) throw new Error('skills_unavailable')
-      if (found) setSkills(found)
+      setSkills(found)
+      setLoadError(catalogUnavailable)
       if (offered) setRecommended(offered)
       // decided once from the first complete answer: with nothing installed the
       // catalog is the useful screen, and installing from it must not flip the view
-      if (found) {
-        setSection((cur) => cur ?? (found.length === 0 && offered?.length ? 'recommended' : 'mine'))
-      }
+      setSection((cur) => cur ?? (found.length === 0 && offered?.length ? 'recommended' : 'mine'))
     } catch {
       setLoadError(true)
     }
@@ -62,14 +83,15 @@ export function FoundSkills({ t }: { t: TFunc }) {
     void load()
   }, [load])
 
-  const doImport = async (run: (() => Promise<FoundSkill | null>) | undefined) => {
+  const doImport = async (run: (() => Promise<FoundSkill | null>) | undefined, title?: string) => {
     if (lock.current || !run) return
     lock.current = true
     setBusy(true)
+    setNotice(null)
     try {
       const skill = await run()
       if (!skill) return
-      setNotice({ kind: 'done', name: skill.name })
+      setNotice({ kind: 'done', name: title || skill.name })
       await load()
     } catch (e) {
       setNotice({ kind: 'failed', reason: e instanceof Error ? e.message : String(e) })
@@ -79,14 +101,15 @@ export function FoundSkills({ t }: { t: TFunc }) {
     }
   }
 
-  const doRemove = async (skill: FoundSkill) => {
-    if (lock.current || !window.confirm(t('intgSkillsRemoveConfirm', { name: skill.name }))) return
+  const doRemove = async (skill: FoundSkill, title: string) => {
+    if (lock.current || !window.confirm(t('intgSkillsRemoveConfirm', { name: title }))) return
     lock.current = true
     setBusy(true)
+    setNotice(null)
     try {
       if (!api()?.removeSkill) throw new Error(copy.loadFailed)
       await api().removeSkill!(skill.name)
-      setNotice({ kind: 'removed', name: skill.name })
+      setNotice({ kind: 'removed', name: title })
       await load()
     } catch (e) {
       setNotice({ kind: 'failed', reason: e instanceof Error ? e.message : String(e) })
@@ -97,7 +120,10 @@ export function FoundSkills({ t }: { t: TFunc }) {
   }
 
   const doInstall = (skill: RecommendedSkill) =>
-    doImport(() => api()?.installRecommendedSkill?.(skill.name) ?? Promise.resolve(null))
+    doImport(
+      () => api()?.installRecommendedSkill?.(skill.name) ?? Promise.resolve(null),
+      skill.title,
+    )
 
   const loadNotice = (
     <div className="set-field-desc" role={loadError ? 'alert' : 'status'}>
@@ -117,51 +143,104 @@ export function FoundSkills({ t }: { t: TFunc }) {
       </>
     )
 
-  const categories = CATEGORY_ORDER.filter((c) => recommended.some((s) => categoryOf(s) === c))
-  // 'all' sits ahead of the real categories and is the landing view: the point
-  // of the catalog is to browse everything, not to guess a category first
-  const current: Category | 'all' =
-    tab === 'all' || (tab !== null && categories.includes(tab)) ? (tab as Category | 'all') : 'all'
-  const shown: Section = section ?? 'mine'
+  const categories = CATEGORY_ORDER.filter((c) =>
+    recommended.some((skill) => categoryOf(skill) === c),
+  )
+  const hasCatalog = recommended.length > 0
+  const shown = hasCatalog ? (section ?? 'mine') : 'mine'
+  const currentCategory = category !== 'all' && categories.includes(category) ? category : 'all'
+  const catalog = new Map(recommended.map((skill) => [skill.name, skill]))
+  const source = shown === 'recommended' ? recommended : skills
+  const needle = query.trim().toLocaleLowerCase()
+  const rows = source.flatMap((skill) => {
+    const offered = catalog.get(skill.name)
+    const presentation = shown === 'recommended' || offered?.matchesInstalled ? offered : undefined
+    if (
+      shown === 'recommended' &&
+      currentCategory !== 'all' &&
+      offered &&
+      categoryOf(offered) !== currentCategory
+    )
+      return []
+    const title = presentation?.title || skill.name
+    const description = presentation?.description ?? skill.description
+    if (
+      needle &&
+      ![title, skill.name, description].some((v) => v.toLocaleLowerCase().includes(needle))
+    )
+      return []
+    return [
+      {
+        skill,
+        offered,
+        title,
+        description,
+        category: presentation ? categoryOf(presentation) : ('other' as Category),
+      },
+    ]
+  })
+  function selectSection(next: Section) {
+    if (next !== shown) setQuery('')
+    setSection(next)
+  }
+  const tabId = (s: Section) => libraryId + '-' + s
   const sectionTab = (s: Section, label: string) => (
     <button
       key={s}
       type="button"
       role="tab"
+      id={tabId(s)}
+      tabIndex={s === shown ? 0 : -1}
       aria-selected={s === shown}
+      aria-controls={libraryId + '-panel'}
       className={s === shown ? 'set-intg-seg active' : 'set-intg-seg'}
-      onClick={() => setSection(s)}
+      onClick={() => selectSection(s)}
+      onKeyDown={(event) => {
+        if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return
+        event.preventDefault()
+        const next =
+          event.key === 'Home'
+            ? 'mine'
+            : event.key === 'End'
+              ? 'recommended'
+              : s === 'mine'
+                ? 'recommended'
+                : 'mine'
+        selectSection(next)
+        document.getElementById(tabId(next))?.focus()
+      }}
     >
       {label}
     </button>
   )
+  const feedback = busy
+    ? copy.working
+    : notice?.kind === 'failed'
+      ? t('intgSkillsImportFailed', { reason: notice.reason })
+      : notice
+        ? t(notice.kind === 'done' ? 'intgSkillsImportDone' : 'intgSkillsRemoved', {
+            name: notice.name,
+          })
+        : ''
+  const feedbackNode = feedback && (
+    <p className="skill-library-notice" role={notice?.kind === 'failed' ? 'alert' : 'status'}>
+      {busy && <span className="set-ai-spin" aria-hidden="true" />}
+      {feedback}
+    </p>
+  )
 
   return (
-    <>
-      <h3 className="set-pane-title">{t('setSecSkills')}</h3>
-      {loadError && loadNotice}
-      {busy && (
-        <p className="set-field-desc" role="status">
-          <span className="set-ai-spin" aria-hidden="true" />
-          {copy.working}
-        </p>
-      )}
-      <div className="set-field-desc set-intg-lead">{t('intgSkillsDesc')}</div>
-
-      <div className="set-intg-head">
-        {categories.length > 0 ? (
-          <div ref={tabsBox} className="set-intg-tabs set-intg-sections" role="tablist">
-            <span ref={tabsPill} className="fx-indicator" aria-hidden="true" />
-            {sectionTab('mine', `${t('intgSkillsMine')} (${skills.length})`)}
-            {sectionTab('recommended', t('intgSkillsRecommended'))}
-          </div>
-        ) : (
-          <div className="set-field-label">{t('intgSkillsMine')}</div>
-        )}
-        <div className="set-intg-actions">
+    <section className="skill-library" aria-labelledby={libraryId + '-title'}>
+      <header className="skill-library-header">
+        <h3 className="set-pane-title" id={libraryId + '-title'}>
+          {t('setSecSkills')}
+        </h3>
+        <div className="skill-library-actions">
           <button
+            type="button"
             className="set-btn"
             disabled={busy}
+            title={t('intgSkillsImportZipTitle')}
             onClick={() =>
               void doImport(
                 () =>
@@ -169,11 +248,14 @@ export function FoundSkills({ t }: { t: TFunc }) {
               )
             }
           >
+            <ArrowUpload16Regular aria-hidden="true" />
             {t('intgSkillsImportZip')}
           </button>
           <button
+            type="button"
             className="set-btn"
             disabled={busy}
+            title={t('intgSkillsImportFolderTitle')}
             onClick={() =>
               void doImport(
                 () =>
@@ -182,98 +264,125 @@ export function FoundSkills({ t }: { t: TFunc }) {
               )
             }
           >
+            <FolderOpen16Regular aria-hidden="true" />
             {t('intgSkillsImportFolder')}
           </button>
         </div>
-      </div>
+      </header>
+      <p className="skill-library-intro">{t('intgSkillsDesc')}</p>
+      {loadError && loadNotice}
 
-      {notice && (
-        <div
-          className={
-            notice.kind === 'failed'
-              ? 'set-field-desc set-intg-warn'
-              : 'set-field-desc set-intg-notice'
-          }
-        >
-          {notice.kind === 'failed'
-            ? t('intgSkillsImportFailed', { reason: notice.reason })
-            : notice.kind === 'done'
-              ? t('intgSkillsImportDone', { name: notice.name })
-              : t('intgSkillsRemoved', { name: notice.name })}
+      {hasCatalog ? (
+        <div className="skill-library-sections" role="tablist" aria-label={t('setSecSkills')}>
+          {sectionTab('mine', `${t('intgSkillsMine')} (${skills.length})`)}
+          {sectionTab('recommended', t('intgSkillsRecommended'))}
         </div>
+      ) : (
+        <h4 className="skill-library-single-title">
+          {t('intgSkillsMine')} ({skills.length})
+        </h4>
       )}
 
-      {shown === 'mine' && skills.length === 0 && (
-        <div className="set-field-desc set-intg-lead">{t('intgSkillsEmpty')}</div>
-      )}
-
-      {shown === 'mine' && skills.length > 0 && (
-        <div className="set-skill-grid">
-          {skills.map((skill, i) => (
-            <SkillRow
-              key={skill.path}
-              index={i}
-              t={t}
-              skill={skill}
-              action={
-                <button className="set-btn" disabled={busy} onClick={() => void doRemove(skill)}>
-                  {t('intgSkillsRemove')}
-                </button>
-              }
-            />
-          ))}
-        </div>
-      )}
-
-      {shown === 'recommended' && categories.length > 0 && (
-        <div className="set-skill-browse">
-          <div
-            className="set-intg-tabs set-skill-chips"
-            role="tablist"
-            aria-label={t('intgSkillsRecommended')}
-          >
-            {(['all', ...categories] as const).map((c) => (
-              <button
-                key={c}
-                type="button"
-                role="tab"
-                aria-selected={c === current}
-                className={c === current ? 'set-intg-tab active' : 'set-intg-tab'}
-                onClick={() => setTab(c)}
-              >
-                {c === 'all' ? t('intgSkillsCatAll') : t(CATEGORY_LABELS[c])}
-              </button>
-            ))}
+      <div
+        id={libraryId + '-panel'}
+        role={hasCatalog ? 'tabpanel' : undefined}
+        aria-labelledby={hasCatalog ? tabId(shown) : undefined}
+      >
+        {source.length > 0 && (
+          <div className="skill-library-tools">
+            <label className="skill-library-search">
+              <Search16Regular aria-hidden="true" />
+              <input
+                type="search"
+                aria-label={t('intgSkillsSearch')}
+                placeholder={t('intgSkillsSearch')}
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            {shown === 'recommended' && (
+              <label className="skill-library-category" title={t('filterAria')}>
+                <Filter16Regular aria-hidden="true" />
+                <select
+                  aria-label={t('filterAria')}
+                  value={currentCategory}
+                  onChange={(event) => setCategory(event.target.value as Category | 'all')}
+                >
+                  <option value="all">{t('intgSkillsCatAll')}</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>
+                      {t(CATEGORY_LABELS[c])}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
           </div>
-          <div role="tabpanel" className="set-skill-grid">
-            {(current === 'all'
-              ? recommended
-              : recommended.filter((s) => categoryOf(s) === current)
-            ).map((skill, i) => (
+        )}
+        {feedbackNode}
+        {rows.length ? (
+          <div className="set-skill-grid">
+            {rows.map(({ skill, offered, title, description, category: group }) => (
               <SkillRow
                 key={skill.path}
-                index={i}
                 t={t}
                 skill={skill}
+                title={title}
+                description={description}
+                category={group}
+                categoryLabel={
+                  shown === 'recommended' && currentCategory === 'all'
+                    ? t(CATEGORY_LABELS[group])
+                    : undefined
+                }
+                feedback={feedbackNode}
                 action={
-                  skill.state === 'installed' ? (
-                    <span className="set-intg-state">{t('intgSkillsInstalledTag')}</span>
-                  ) : (
+                  shown === 'mine' ? (
                     <button
-                      className="set-btn"
+                      type="button"
+                      className="set-btn skill-remove"
                       disabled={busy}
-                      onClick={() => void doInstall(skill)}
+                      onClick={() => void doRemove(skill, title)}
                     >
-                      {skill.state === 'outdated' ? t('intgSkillsUpdate') : t('intgSkillsInstall')}
+                      {t('intgSkillsRemove')}
                     </button>
+                  ) : (
+                    offered &&
+                    (offered.state === 'installed' ? (
+                      <span className="skill-installed">
+                        <Checkmark16Regular aria-hidden="true" />
+                        {t('intgSkillsInstalledTag')}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="set-btn skill-install"
+                        disabled={busy}
+                        onClick={() => void doInstall(offered)}
+                      >
+                        {offered.state === 'outdated'
+                          ? t('intgSkillsUpdate')
+                          : t('intgSkillsInstall')}
+                      </button>
+                    ))
                   )
                 }
               />
             ))}
           </div>
-        </div>
-      )}
-    </>
+        ) : (
+          <div className="skill-library-empty" role="status">
+            <PuzzlePiece20Regular aria-hidden="true" />
+            <p>{source.length ? t('cloudNoResults') : t('intgSkillsEmpty')}</p>
+            {needle && (
+              <button type="button" className="set-btn" onClick={() => setQuery('')}>
+                {t('searchClear')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -309,46 +418,79 @@ function categoryOf(s: RecommendedSkill): Category {
     : 'other'
 }
 
-/** One skill, with its instructions behind a disclosure fetched on open. */
+const CATEGORY_ICONS = {
+  office: Document20Regular,
+  business: Briefcase20Regular,
+  data: DataBarVertical20Regular,
+  finance: Calculator20Regular,
+  hr: People20Regular,
+  legal: Scales20Regular,
+  marketing: Megaphone20Regular,
+  education: HatGraduation20Regular,
+  other: PuzzlePiece20Regular,
+} satisfies Record<Category, typeof Document20Regular>
+
+function SkillIcon({ category }: { category: Category }) {
+  const Icon = CATEGORY_ICONS[category]
+  return (
+    <span className="set-skill-icon" data-category={category} aria-hidden="true">
+      <Icon />
+    </span>
+  )
+}
+
 function SkillRow({
   t,
   skill,
+  title,
+  description,
+  category,
+  categoryLabel,
+  feedback,
   action,
-  index = 0,
 }: {
   t: TFunc
   skill: FoundSkill
+  title: string
+  description: string
+  category: Category
+  categoryLabel?: string
+  feedback: ReactNode
   action?: ReactNode
-  index?: number
 }) {
   const [body, setBody] = useState<string | null>(null)
   const [reading, setReading] = useState(false)
+  const [readError, setReadError] = useState(false)
   const [open, setOpen] = useState(false)
 
   const show = async () => {
     setOpen(true)
     if (body !== null || reading) return
     setReading(true)
+    setReadError(false)
     try {
-      setBody((await api()?.skillBody?.(skill.path)) ?? '')
+      const text = await api()?.skillBody?.(skill.path)
+      if (typeof text !== 'string') throw new Error('skill_body_unavailable')
+      setBody(text)
     } catch {
-      setBody('')
+      setReadError(true)
     } finally {
       setReading(false)
     }
   }
 
   return (
-    <div className="set-skill-card" style={{ '--i': index } as CSSProperties}>
+    <article className="set-skill-card">
       <div className="set-skill-head">
-        <span className="set-skill-icon" aria-hidden="true">
-          {skill.name.slice(0, 1).toUpperCase()}
-        </span>
+        <SkillIcon category={category} />
         <div className="set-skill-text">
-          <div className="set-skill-name">{skill.name}</div>
-          <div className="set-skill-desc">{skill.description}</div>
+          <h4 className="set-skill-name" title={title}>
+            {title}
+          </h4>
+          {categoryLabel && <span className="set-skill-category">{categoryLabel}</span>}
         </div>
       </div>
+      {description && <p className="set-skill-desc">{description}</p>}
       <div className="set-skill-foot">
         <button
           type="button"
@@ -356,6 +498,7 @@ function SkillRow({
           aria-haspopup="dialog"
           onClick={() => void show()}
         >
+          <BookOpen16Regular aria-hidden="true" />
           {t('intgSkillsRead')}
         </button>
         {action && <div className="set-skill-action">{action}</div>}
@@ -364,12 +507,18 @@ function SkillRow({
         <SkillDetail
           t={t}
           skill={skill}
+          title={title}
+          description={description}
+          category={category}
           body={body}
+          readError={readError}
+          retry={() => void show()}
+          feedback={feedback}
           action={action}
           onClose={() => setOpen(false)}
         />
       )}
-    </div>
+    </article>
   )
 }
 
@@ -382,21 +531,35 @@ export function skillInstructions(body: string): string {
 function SkillDetail({
   t,
   skill,
+  title,
+  description,
+  category,
   body,
+  readError,
+  retry,
+  feedback,
   action,
   onClose,
 }: {
   t: TFunc
   skill: FoundSkill
+  title: string
+  description: string
+  category: Category
   /** null while the instructions are loading */
   body: string | null
+  readError: boolean
+  retry(): void
+  feedback: ReactNode
   action?: ReactNode
   onClose: () => void
 }) {
   const cardRef = useRef<HTMLDivElement>(null)
   const closeRef = useRef<HTMLButtonElement>(null)
   const titleId = useId()
+  const labels = settingsCopy(useI18n().lang)
   const [copied, setCopied] = useState(false)
+  const [copyError, setCopyError] = useState(false)
   useModalFocus(cardRef, closeRef, onClose)
   const text = body === null ? null : skillInstructions(body)
 
@@ -406,28 +569,35 @@ function SkillDetail({
     return () => clearTimeout(timer)
   }, [copied])
 
-  const copy = () => {
+  const copy = async () => {
     if (!text) return
-    void navigator.clipboard?.writeText(text).then(() => setCopied(true))
+    setCopyError(false)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopied(true)
+    } catch {
+      setCopyError(true)
+    }
   }
 
   return createPortal(
-    <div className="modal-overlay" onClick={onClose}>
+    <div className="modal-overlay skill-detail-overlay" onClick={onClose}>
       <div
         ref={cardRef}
-        className="modal skill-detail"
+        className="skill-detail"
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="skill-detail-head">
-          <span className="set-skill-icon" aria-hidden="true">
-            {skill.name.slice(0, 1).toUpperCase()}
-          </span>
-          <h3 id={titleId} className="skill-detail-title">
-            {skill.name}
-          </h3>
+        <header className="skill-detail-head">
+          <SkillIcon category={category} />
+          <div className="skill-detail-identity">
+            <h3 id={titleId} className="skill-detail-title">
+              {title}
+            </h3>
+            {skill.name !== title && <code>{skill.name}</code>}
+          </div>
           <button
             ref={closeRef}
             type="button"
@@ -435,26 +605,26 @@ function SkillDetail({
             onClick={onClose}
             aria-label={t('skillDetailClose')}
           >
-            <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-              <path
-                d="M2 2l10 10M12 2L2 12"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-            </svg>
+            <Dismiss20Regular aria-hidden="true" />
           </button>
-        </div>
-        {skill.description && <p className="skill-detail-desc">{skill.description}</p>}
+        </header>
         <div
           className="skill-detail-body"
           // a scroll region keyboard users can reach and scroll
           tabIndex={0}
           role="region"
           aria-labelledby={titleId}
-          aria-busy={text === null}
+          aria-busy={text === null && !readError}
         >
-          {text ? (
+          {description && <p className="skill-detail-desc">{description}</p>}
+          {readError ? (
+            <p className="skill-library-notice" role="alert">
+              {labels.loadFailed}{' '}
+              <button type="button" className="set-btn" onClick={retry}>
+                {labels.retry}
+              </button>
+            </p>
+          ) : text ? (
             <Markdown text={text} />
           ) : (
             <span className="skill-detail-empty">
@@ -462,13 +632,18 @@ function SkillDetail({
             </span>
           )}
         </div>
-        <div className="modal-buttons skill-detail-foot">
-          <button type="button" className="set-btn" disabled={!text} onClick={copy}>
+        <footer className="skill-detail-foot">
+          {feedback}
+          {copyError && (
+            <p className="skill-library-notice" role="alert">
+              {labels.copyFailed}
+            </p>
+          )}
+          <button type="button" className="set-btn" disabled={!text} onClick={() => void copy()}>
             {copied ? t('loginCopied') : t('skillDetailCopy')}
           </button>
-          <span className="skill-detail-spacer" />
           {action && <div className="set-skill-action">{action}</div>}
-        </div>
+        </footer>
       </div>
     </div>,
     document.body,

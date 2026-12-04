@@ -7466,6 +7466,11 @@ function registerWorkspaceAgentIpc(): void {
     if (typeof sessionId !== 'string') throw new Error('Invalid session id.')
     return runtime().getSessionMessages(sessionId)
   })
+  ipcMain.handle(WORKSPACE_AGENT_CHANNELS.sessionContextUsage, (event, sessionId: unknown) => {
+    guard(event)
+    if (typeof sessionId !== 'string') throw new Error('Invalid session id.')
+    return runtime().getSessionContextUsage(sessionId)
+  })
   ipcMain.handle(WORKSPACE_AGENT_CHANNELS.sessionHistoryPrefix, (event, sessionId: unknown) => {
     guard(event)
     if (typeof sessionId !== 'string') throw new Error('Invalid session id.')
@@ -7499,7 +7504,7 @@ function registerWorkspaceAgentIpc(): void {
   })
   ipcMain.handle(
     WORKSPACE_AGENT_CHANNELS.send,
-    async (event, sessionId: unknown, value: unknown) => {
+    async (event, sessionId: unknown, value: unknown, mode?: unknown) => {
       guard(event)
       if (typeof sessionId !== 'string') throw new Error('Invalid session id.')
       const input = parseAgentInput(value)
@@ -7507,6 +7512,8 @@ function registerWorkspaceAgentIpc(): void {
       // createSession() and its useEffect subscription, so events are buffered
       // until the explicit subscribe call marks this entry ready.
       await ensureWorkspaceSubscription(event.sender, sessionId)
+      if (mode === 'composer')
+        return submitAssistantMessage(getAssistantTaskService(), runtime(), sessionId, input, 'composer')
       await submit(sessionId, input)
     },
   )

@@ -16,6 +16,7 @@ import { localCall } from '@bigdogoffice/office-coordinator/ipc'
 import { bindingSchema, digest } from '@bigdogoffice/office-coordinator/protocol'
 import { COORDINATOR_CHANNEL } from '../shared/coordinator-api'
 import { startDelegateMcp, type DelegateDependencies } from './mcp/delegated-tasks'
+import { resolveMingleRuntime } from './mingle-runtime'
 
 const delay = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
 export function registerOfficeCoordinator(
@@ -107,8 +108,7 @@ export function registerOfficeCoordinator(
       }
       let url = await runtime()
       if (!url) {
-        const cli = join(dist, 'mingle', 'dist', 'cli', 'main.js')
-        await access(cli)
+        const cli = join(await resolveMingleRuntime(dist, home), 'dist', 'cli', 'main.js')
         launch(cli, ['start', '--no-open', '--port', '0'], {
           MINGLE_HOME: mingleHome,
           BIGDOG_GATEWAY_ENTRY: join(dist, 'gateway.mjs'),

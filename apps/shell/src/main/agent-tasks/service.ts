@@ -1,7 +1,7 @@
 import { extname, isAbsolute } from 'node:path'
 import { saveWitness } from '@genoffice/electron-utils/save-witness'
 import { randomUUID } from 'node:crypto'
-import { isRoundWordEdit, sessionBudget } from '@genoffice/agent-core'
+import { isRoundWordEdit, isTaskBudgetError, sessionBudget } from '@genoffice/agent-core'
 import type {
   AgentSessionSnapshot,
   AgentTaskExecution,
@@ -496,7 +496,9 @@ export class AssistantTaskService {
           current.state === 'paused' ||
           current.state === 'interrupted'
         )
-          throw new Error('task_stopping')
+          throw new Error(
+            current.reason && isTaskBudgetError(current.reason) ? current.reason : 'task_stopping',
+          )
         await sleep(90)
       }
       const current = this.store.get(id)
