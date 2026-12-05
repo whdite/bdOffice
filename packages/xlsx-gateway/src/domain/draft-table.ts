@@ -44,7 +44,7 @@ export function draftTableLayout(
       .filter((value) => value != null && !(typeof value === 'string' && value.startsWith('=')))
       .map((value) =>
         [...String(value).slice(0, 64)].reduce(
-          (px, ch) => px + (/[^\x00-\x7F]/.test(ch) ? 14 : 8),
+          (px, ch) => px + (ch.codePointAt(0)! > 0x7f ? 14 : 8),
           0,
         ),
       )

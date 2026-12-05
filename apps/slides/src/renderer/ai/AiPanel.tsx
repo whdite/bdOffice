@@ -79,7 +79,6 @@ import {
   type AiTokenUsageView,
 } from '@genoffice/ui'
 
-import { showToast } from '../components/toast-bus'
 import sendEnterOn from '../assets/send-enter-on.png'
 import sendEnterOff from '../assets/send-enter-off.png'
 import sendStop from '../assets/send-stop.png'
