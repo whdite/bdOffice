@@ -79,6 +79,7 @@ import {
   hfReferenceTags,
   hfReferenceType,
   injectIntoSectPr,
+  readSections,
 } from './section'
 import {
   CUSTOM_XML_REL_TYPE,
@@ -1480,8 +1481,34 @@ export async function saveDocx(
   const hfParts: Array<{ path: string; xml: string }> = []
   const hfRefTags: string[] = []
   const hfOverrides: string[] = []
-  /** header-part rels rewritten for a picture watermark (path -> xml) */
+  /** Relationships of new/edited header and footer parts. */
   const hfRelsOut = new Map<string, string>()
+  const hfRelsPath = (path: string) => path.replace(/([^/]+)$/, '_rels/$1.rels')
+  const hfPartPath = (id: string | undefined) => {
+    const target = id ? relTargets.get(id) : undefined
+    return target ? resolveRelationshipTargetPath(docPath, target) : null
+  }
+  // Some exporters explicitly reference one physical part for different page
+  // variants. Preserve same-variant links and implicit inheritance, but give
+  // independently edited variants their own part.
+  const variantsByPath = new Map<string, Set<string>>()
+  const variantKey = (kind: 'header' | 'footer', variant: string) => kind + ':' + variant
+  for (const section of readSections(parsed)) {
+    for (const kind of ['header', 'footer'] as const) {
+      const refs = kind === 'header' ? section.headerRefs : section.footerRefs
+      for (const [variant, id] of Object.entries(refs)) {
+        const path = hfPartPath(id)
+        if (!path) continue
+        const groups = variantsByPath.get(path) ?? new Set<string>()
+        groups.add(variantKey(kind, variant))
+        variantsByPath.set(path, groups)
+      }
+    }
+  }
+  const splitHf = new Map<string, { path: string; id: string }>()
+  const splitKey = (path: string, kind: 'header' | 'footer', variant: string) =>
+    JSON.stringify([path, kind, variant])
+  const packagePartUri = (path: string) => path.split('/').map(encodeURIComponent).join('/')
   // the page box the watermark is fitted to must be the one this save writes
   const savedSectPr = options.section
     ? applySectionSettings(options.trailingSectPr ?? trailingSectPr, options.section)
@@ -1561,7 +1588,7 @@ export async function saveDocx(
     }
     const linked = resolvePictureLinkTokens(xml, () => '') !== xml
     if (!linked && !xml.includes(NEW_PICTURE_TOKEN_PREFIX)) return xml
-    const relsPath = partPath.replace(/([^/]+)$/, '_rels/$1.rels')
+    const relsPath = hfRelsPath(partPath)
     let relsXml =
       hfRelsOut.get(relsPath) ??
       (await zip.file(relsPath)?.async('string')) ??
@@ -1570,13 +1597,17 @@ export async function saveDocx(
     relsXml = relsXml.replace(/<Relationships\b([^>]*)\/>/, '<Relationships$1></Relationships>')
     const rIds = new Map<string, string>()
     const docPrIds = new Map<string, number>()
+    const partFolder = partPath.slice(0, partPath.lastIndexOf('/') + 1)
     const relate = (key: string, mediaPath: string): string => {
       let rId = rIds.get(key)
       if (rId === undefined) {
         rId = nextFreeRelId(relsXml)
+        const target = mediaPath.startsWith(partFolder)
+          ? mediaPath.slice(partFolder.length)
+          : '/' + mediaPath
         relsXml = relsXml.replace(
           '</Relationships>',
-          `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${mediaPath.replace(/^word\//, '')}"/></Relationships>`,
+          `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${packagePartUri(target)}"/></Relationships>`,
         )
         rIds.set(key, rId)
       }
@@ -1634,13 +1665,13 @@ export async function saveDocx(
     return headerFooterPartXml(kind, hf, undefined, base, options.pageCount)
   }
   const planHeaderFooter = async (
+    sectPr: string,
     kind: 'header' | 'footer',
     hf: HeaderFooter | undefined,
     hfType: 'default' | 'first' | 'even' = 'default',
-  ) => {
+  ): Promise<string | undefined> => {
     if (hf === undefined) return
-    const refs = hfReferenceTags(trailingSectPr, kind)
-    // non-schema w:type="odd" and untyped references count as default (mirrors parse)
+    const refs = hfReferenceTags(sectPr, kind)
     const existing =
       refs.find((r) => hfReferenceType(r) === hfType) ??
       (hfType === 'default'
@@ -1649,46 +1680,65 @@ export async function saveDocx(
         : undefined)
     const rId = existing ? hfReferenceRId(existing) : undefined
     const target = rId ? relTargets.get(rId) : undefined
-    if (target) {
-      const path = resolveRelationshipTargetPath(docPath, target)
-      if (!path) return
-      const file = zip.file(path)
-      const originalXml = hfOriginalXml(hf, file ? await file.async('string') : null)
-      const partXml = await resolveHfNewPictures(path, editedHfPartXml(kind, hf, originalXml), hf)
-      hfParts.push({ path, xml: partXml })
-    } else {
-      let n = 1
-      while (
-        zip.file(`word/${kind}${n}.xml`) ||
-        hfParts.some((p) => p.path === `word/${kind}${n}.xml`)
-      )
-        n++
-      const filename = `${kind}${n}.xml`
-      const partXml = await resolveHfNewPictures(
-        `word/${filename}`,
-        headerFooterPartXml(kind, hf, undefined, null, options.pageCount),
-        hf,
-      )
-      const newRId = `rId${nextRelNum++}`
-      newRels.push({ rId: newRId, type: HF_REL_TYPE[kind], target: filename, external: false })
-      hfParts.push({ path: `word/${filename}`, xml: partXml })
-      hfRefTags.push(`<w:${kind}Reference w:type="${hfType}" r:id="${newRId}"/>`)
-      hfOverrides.push(
-        `<Override PartName="/word/${filename}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`,
-      )
+    const path = hfPartPath(rId)
+    if (target && !path) return
+    const previousXml = path ? ((await zip.file(path)?.async('string')) ?? null) : null
+    const xml = editedHfPartXml(kind, hf, hfOriginalXml(hf, previousXml))
+    const shared = path && (variantsByPath.get(path)?.size ?? 0) > 1
+    if (path && !shared) {
+      hfParts.push({ path, xml: await resolveHfNewPictures(path, xml, hf) })
+      return
     }
+    const key = path && splitKey(path, kind, hfType)
+    const already = key ? splitHf.get(key) : undefined
+    if (already) {
+      const pending = hfParts.find((part) => part.path === already.path)!
+      pending.xml = await resolveHfNewPictures(already.path, xml, hf)
+      return
+    }
+    // Keep the copy beside its source so every existing relative relationship
+    // (pictures, fields, etc.) continues to resolve.
+    const folder = path ? path.slice(0, path.lastIndexOf('/') + 1) : 'word/'
+    let n = 1
+    let partPath = folder + kind + n + '.xml'
+    while (zip.file(partPath) || hfParts.some((part) => part.path === partPath)) {
+      partPath = folder + kind + ++n + '.xml'
+    }
+    if (path) {
+      const rels = await zip.file(hfRelsPath(path))?.async('string')
+      if (rels !== undefined) hfRelsOut.set(hfRelsPath(partPath), rels)
+    }
+    hfParts.push({ path: partPath, xml: await resolveHfNewPictures(partPath, xml, hf) })
+    const id = `rId${nextRelNum++}`
+    const partName = '/' + packagePartUri(partPath)
+    const docFolder = docPath.slice(0, docPath.lastIndexOf('/') + 1)
+    const relTarget =
+      folder === docFolder ? partName.slice(partName.lastIndexOf('/') + 1) : partName
+    newRels.push({ rId: id, type: HF_REL_TYPE[kind], target: relTarget, external: false })
+    hfOverrides.push(
+      `<Override PartName="${partName}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${kind}+xml"/>`,
+    )
+    if (key) {
+      splitHf.set(key, { path: partPath, id })
+      return
+    }
+    return `<w:${kind}Reference w:type="${hfType}" r:id="${id}"/>`
   }
   // Header text edits keep each part's own watermark. Apply a pending watermark
   // separately, after all section references and text edits have landed.
-  await planHeaderFooter('header', options.header)
-  await planHeaderFooter('footer', options.footer)
-  await planHeaderFooter('header', options.headerFirst, 'first')
-  await planHeaderFooter('footer', options.footerFirst, 'first')
-  await planHeaderFooter('header', options.headerEven, 'even')
-  await planHeaderFooter('footer', options.footerEven, 'even')
+  for (const [kind, hf, variant] of [
+    ['header', options.header, 'default'],
+    ['footer', options.footer, 'default'],
+    ['header', options.headerFirst, 'first'],
+    ['footer', options.footerFirst, 'first'],
+    ['header', options.headerEven, 'even'],
+    ['footer', options.footerEven, 'even'],
+  ] as const) {
+    const tag = await planHeaderFooter(trailingSectPr, kind, hf, variant)
+    if (tag) hfRefTags.push(tag)
+  }
 
-  // ---- Per-section header/footer (non-last sections): with a reference, rewrite the
-  // part; without one, create a part + inject the reference ----
+  // Per-section header/footer (non-last sections) use the same save planner.
   const sectionRefTags = new Map<number, string[]>()
   const unlinkSectionHf = (xml: string, docxIndex: number): string => {
     let out = xml
@@ -1702,51 +1752,10 @@ export async function saveDocx(
     const block = parsed.blocks.find((b) => b.docxIndex === edit.lastBlockIndex)
     const sectPr =
       block?.originalXml?.match(/<w:sectPr[^>]*\/>|<w:sectPr[\s\S]*?<\/w:sectPr>/)?.[0] ?? ''
-    const refs = hfReferenceTags(sectPr, edit.kind)
-    const variant = edit.variant ?? 'default'
-    // non-schema w:type="odd" and untyped references count as default (mirrors parse)
-    const existing =
-      refs.find((r) => hfReferenceType(r) === variant) ??
-      (variant === 'default'
-        ? (refs.find((r) => hfReferenceType(r) === 'odd') ??
-          refs.find((r) => hfReferenceType(r) === undefined))
-        : undefined)
-    const rId = existing ? hfReferenceRId(existing) : undefined
-    const target = rId ? relTargets.get(rId) : undefined
-    if (target) {
-      const path = resolveRelationshipTargetPath(docPath, target)
-      if (!path) continue
-      const file = zip.file(path)
-      const originalXml = hfOriginalXml(edit.hf, file ? await file.async('string') : null)
-      hfParts.push({
-        path,
-        xml: await resolveHfNewPictures(
-          path,
-          editedHfPartXml(edit.kind, edit.hf, originalXml),
-          edit.hf,
-        ),
-      })
-    } else {
-      let n = 1
-      while (
-        zip.file(`word/${edit.kind}${n}.xml`) ||
-        hfParts.some((p) => p.path === `word/${edit.kind}${n}.xml`)
-      )
-        n++
-      const filename = `${edit.kind}${n}.xml`
-      const partXml = await resolveHfNewPictures(
-        `word/${filename}`,
-        headerFooterPartXml(edit.kind, edit.hf, undefined, null, options.pageCount),
-        edit.hf,
-      )
-      const newRId = `rId${nextRelNum++}`
-      newRels.push({ rId: newRId, type: HF_REL_TYPE[edit.kind], target: filename, external: false })
-      hfParts.push({ path: `word/${filename}`, xml: partXml })
-      hfOverrides.push(
-        `<Override PartName="/word/${filename}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${edit.kind}+xml"/>`,
-      )
+    const tag = await planHeaderFooter(sectPr, edit.kind, edit.hf, edit.variant)
+    if (tag) {
       const tags = sectionRefTags.get(edit.lastBlockIndex) ?? []
-      tags.push(`<w:${edit.kind}Reference w:type="${variant}" r:id="${newRId}"/>`)
+      tags.push(tag)
       sectionRefTags.set(edit.lastBlockIndex, tags)
     }
   }
@@ -2490,6 +2499,32 @@ export async function saveDocx(
     newDocumentXml = newDocumentXml.replace(
       /(<w:sectPr(?:\s[^>]*)?>)(?!<w:headerReference|<w:footerReference)/g,
       `$1${hfRefTags.join('')}`,
+    )
+  }
+
+  // Keep every explicitly linked reference of the edited variant together,
+  // leaving the other variants and any historical section properties intact.
+  if (splitHf.size > 0) {
+    newDocumentXml = newDocumentXml.replace(
+      /<w:sectPr\b[^>]*\/>|<w:sectPr\b[^>]*>[\s\S]*?<\/w:sectPr>/g,
+      (sectionXml) => {
+        const history = sectionXml.indexOf('<w:sectPrChange')
+        let current = history < 0 ? sectionXml : sectionXml.slice(0, history)
+        for (const kind of ['header', 'footer'] as const) {
+          for (const ref of hfReferenceTags(current, kind)) {
+            const path = hfPartPath(hfReferenceRId(ref))
+            const type = hfReferenceType(ref)
+            const variant = type === 'first' || type === 'even' ? type : 'default'
+            const copy = path ? splitHf.get(splitKey(path, kind, variant)) : undefined
+            if (copy)
+              current = current.replace(
+                ref,
+                ref.replace(/r:id\s*=\s*(["'])[^"']*\1/, 'r:id="' + copy.id + '"'),
+              )
+          }
+        }
+        return current + (history < 0 ? '' : sectionXml.slice(history))
+      },
     )
   }
 
@@ -3321,24 +3356,27 @@ function headerFooterPartXml(
   const root = kind === 'header' ? 'w:hdr' : 'w:ftr'
   const textRun = (t: string) =>
     t ? `<w:r><w:t xml:space="preserve">${escapeXmlText(t)}</w:t></w:r>` : ''
-  const pageField =
-    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
-    '<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>' +
-    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
-    `<w:r><w:t>${escapeXmlText(hf.fieldResults?.page || '1')}</w:t></w:r>` +
-    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
-  const numPagesField =
-    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
-    '<w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>' +
-    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
-    `<w:r><w:t>${Math.max(1, Math.round(pageCount))}</w:t></w:r>` +
-    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
-  const sectionPagesField =
-    '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
-    '<w:r><w:instrText xml:space="preserve"> SECTIONPAGES </w:instrText></w:r>' +
-    '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
-    `<w:r><w:t>${Math.max(1, Math.round(hf.fieldResults?.sectionPages ?? 1))}</w:t></w:r>` +
-    '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+  const fieldValues = {
+    PAGE: hf.fieldResults?.page || '1',
+    NUMPAGES: String(Math.max(1, Math.round(pageCount))),
+    SECTIONPAGES: String(Math.max(1, Math.round(hf.fieldResults?.sectionPages ?? 1))),
+  }
+  const numberField = (instruction: keyof typeof fieldValues, source?: Run) => {
+    const value = fieldValues[instruction]
+    const result = source ? inlineRunsXml([{ ...source, text: value }]) : textRun(value)
+    return (
+      '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+      '<w:r><w:instrText xml:space="preserve"> ' +
+      instruction +
+      ' </w:instrText></w:r>' +
+      '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' +
+      result +
+      '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+    )
+  }
+  const pageField = numberField('PAGE')
+  const numPagesField = numberField('NUMPAGES')
+  const sectionPagesField = numberField('SECTIONPAGES')
   const totalMarksRe = new RegExp(`([${TOTAL_PAGES_MARK}${SECTION_PAGES_MARK}])`)
   let content: string
   /** edited layout-table cells of the n-th top-level w:tbl (in part order), to patch into its bytes */
@@ -3367,19 +3405,19 @@ function headerFooterPartXml(
           // SECTIONPAGES and NUMPAGES split alike: a mark between two segments is its field
           run.text.split(totalMarksRe).forEach((seg, k) => {
             if (k % 2 === 1) {
-              runs += seg === SECTION_PAGES_MARK ? sectionPagesField : numPagesField
+              runs += numberField(seg === SECTION_PAGES_MARK ? 'SECTIONPAGES' : 'NUMPAGES', run)
               return
             }
             if (seg.includes(PAGE_MARK)) {
               seg.split(PAGE_MARK).forEach((piece, j) => {
-                if (j > 0) runs += pageField
+                if (j > 0) runs += numberField('PAGE', run)
                 if (piece) runs += inlineRunsXml([{ ...run, text: piece }])
               })
             } else if (!pageEmitted && seg.includes('#')) {
               const [before, ...rest] = seg.split('#')
               runs +=
                 inlineRunsXml(before ? [{ ...run, text: before }] : []) +
-                pageField +
+                numberField('PAGE', run) +
                 inlineRunsXml(rest.join('#') ? [{ ...run, text: rest.join('#') }] : [])
               pageEmitted = true
             } else if (seg) {

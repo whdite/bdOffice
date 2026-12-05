@@ -19,6 +19,7 @@ import { executeOps, opNames } from './ops'
 import { clipExcerpt, repliesOf, resolveCommentAnchor } from './comment-ops'
 import { redactTextBetween } from './redact-view'
 import { insertPictureAtSelection } from '../editor/insert-picture'
+import { hfSlot, parseHfUpdate, type HfAlignment } from '../editor/hf-text'
 import {
   DEFAULT_TEXT_WIDTH_TWIPS,
   layoutAuditNote,
@@ -631,15 +632,20 @@ export const AGENT_TOOLS: AgentToolDef[] = [
   {
     name: 'set_header_footer',
     description:
-      'Set the page header or footer text (the current contents are listed in the message context). Plain text; \\n separates lines; the tokens {PAGE} and {NUMPAGES} become live page-number fields; an empty string clears the text. ' +
-      'Per-line alignment/styling of the existing header/footer is preserved; images in it are untouched. view "first"/"even" writes the different-first-page / even-page variant (enabling that setting if needed).',
+      'Set the page header/footer text or paragraph alignment. Plain text uses \\n between lines; {PAGE}, {NUMPAGES} and {SECTIONPAGES} are live fields. Omit text for an alignment-only change. ' +
+      'For outside page numbers, align the default footer right and the even footer left. Writing the first/even view enables that variant. Read back the affected part before completion.',
     inputSchema: {
       type: 'object',
       properties: {
         kind: { type: 'string', enum: ['header', 'footer'] },
         text: {
           type: 'string',
-          description: 'new text; \\n between lines; may contain {PAGE} / {NUMPAGES}; "" clears',
+          description: 'optional new text; \\n between lines; live field tokens; "" clears',
+        },
+        align: {
+          type: 'string',
+          enum: ['left', 'center', 'right'],
+          description: 'optional paragraph alignment; omitted preserves existing alignment',
         },
         view: {
           type: 'string',
@@ -647,7 +653,7 @@ export const AGENT_TOOLS: AgentToolDef[] = [
           description: 'which variant to write (default when omitted)',
         },
       },
-      required: ['kind', 'text'],
+      required: ['kind'],
     },
   },
   PAGE_SETUP_TOOL,
@@ -691,7 +697,12 @@ export const AGENT_TOOLS: AgentToolDef[] = [
 export interface AiHeaderFooterAccess {
   read(): AiHfState
   /** returns an error message, or null on success */
-  set(kind: 'header' | 'footer', view: 'default' | 'first' | 'even', text: string): string | null
+  set(
+    kind: 'header' | 'footer',
+    view: 'default' | 'first' | 'even',
+    text: string | undefined,
+    align?: HfAlignment,
+  ): string | null
 }
 
 /**
@@ -1456,31 +1467,40 @@ function executeSyncTool(
   notes?: AiNotesAccess,
 ): ToolExecution {
   switch (call.name) {
-    case 'get_document_context':
+    case 'get_document_context': {
+      const hfState = hf?.read()
       return {
         // the still-valid frozen scope keeps the reported selection consistent
         // with what scope:'selection' and cursor-relative inserts will act on
         output: [
-          buildDocumentContext(editor, scope ?? undefined, hf?.read()),
+          buildDocumentContext(editor, scope ?? undefined, hfState),
           ...(pageSetup ? pageSetupContextLines(pageSetup.list()) : []),
           ...(extras?.watermark
             ? [`Watermark: ${extras.watermark.current() ?? '(none or picture)'}`]
             : []),
         ].join('\n'),
         mutated: false,
-        ...(hf
+        ...(hfState
           ? {
               wordPart: {
-                observed: Object.fromEntries(
-                  Object.entries(hf.read())
-                    .filter(([key]) => /^(header|footer)(First|Even)?$/.test(key))
-                    .map(([key, value]) => [key, JSON.stringify(value)]),
-                ),
+                observed: {
+                  ...Object.fromEntries(
+                    Object.entries(hfState)
+                      .filter(([key]) => /^(header|footer)(First|Even)?$/.test(key))
+                      .map(([key, value]) => [key, JSON.stringify(value)]),
+                  ),
+                  ...Object.fromEntries(
+                    Object.entries(hfState.alignments ?? {})
+                      .filter(([key]) => hfState[key as keyof typeof hfState] !== null)
+                      .map(([key, value]) => [key + '.align', JSON.stringify(value)]),
+                  ),
+                },
               },
             }
           : {}),
         summary: t('aiSumReadDocContext'),
       }
+    }
 
     case 'generate_mindmap': {
       const summary = t('aiSumMindMap')
@@ -2072,22 +2092,19 @@ function executeSyncTool(
       if (view !== 'default' && view !== 'first' && view !== 'even') {
         return fail(summaryOf(), 'view must be "default", "first" or "even"')
       }
-      if (typeof call.input.text !== 'string') return fail(summaryOf(), 'text must be a string')
-      // a doubly escaped newline arrives as the two characters backslash-n; a footer must not show it literally
-      const text = call.input.text.includes('\n')
-        ? call.input.text
-        : call.input.text.replace(/\\n/g, '\n')
-      if (text.length > 2000) {
-        return fail(summaryOf(), 'text is too long for a header/footer (2000 characters max)')
-      }
-      const error = hf.set(kind, view, text)
+      const update = parseHfUpdate(call.input)
+      if (!update.ok) return fail(summaryOf(), update.error)
+      const { text, align } = update
+      const error = hf.set(kind, view, text, align)
       if (error) return fail(summaryOf(), error)
+      const slot = hfSlot(kind, view)
+      const actual = hf.read().alignments?.[slot]
       return {
-        output: `Updated the ${kind}${view !== 'default' ? ` (${view}-page variant)` : ''}.`,
+        output: `Updated the ${kind}${view !== 'default' ? ` (${view}-page variant)` : ''}.${align ? ` Current alignment: ${actual ?? 'unavailable'}.` : ''}`,
         wordPart: {
           expected: {
-            [kind + (view === 'first' ? 'First' : view === 'even' ? 'Even' : '')]:
-              JSON.stringify(text),
+            ...(text !== undefined ? { [slot]: JSON.stringify(text) } : {}),
+            ...(align !== undefined ? { [slot + '.align']: JSON.stringify(align) } : {}),
           },
         },
         effect: 'applied',

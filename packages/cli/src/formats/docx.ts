@@ -51,6 +51,7 @@ import {
 import type { FloatSpec } from '../../../../apps/docs/src/renderer/ai/floating-ops'
 import type { AiNotesAccess, NoteKind } from '../../../../apps/docs/src/renderer/ai/note-ops'
 import type { AiCommentsAccess } from '../../../../apps/docs/src/renderer/ai/tools'
+import type { HfAlignment, HfAlignments } from '../../../../apps/docs/src/renderer/editor/hf-text'
 import { ensureDom } from '../dom'
 import type { PathContext } from '../fs'
 import type { BatchMode } from '../batch'
@@ -1510,6 +1511,7 @@ export interface HeaderFooterSectionState {
   footerFirst: string | null
   headerEven: string | null
   footerEven: string | null
+  alignments: HfAlignments
 }
 
 export interface HeaderFooterState {
@@ -1522,6 +1524,7 @@ export interface HeaderFooterState {
   titlePg: boolean
   evenOddHf: boolean
   multiSection: boolean
+  alignments: HfAlignments
   /**
    * Per-section text, indexed the way set_header_footer{section} addresses sections
    * (0-based, the order `docs read --sections` lists). An edit that targeted one
@@ -1641,6 +1644,9 @@ export function headerFooterState(doc: OpenDocument): HeaderFooterState {
     titlePg: side.titlePg,
     evenOddHf: side.evenOddHf,
     multiSection: sections.length > 1,
+    alignments: doc.mods.hfText.hfAlignments(
+      (kind, variant) => side.hf[slotOf(kind, variant)] ?? null,
+    ),
     sections: sections.map((section, index) => ({
       index,
       firstBlock: section.firstBlockIndex,
@@ -1651,6 +1657,9 @@ export function headerFooterState(doc: OpenDocument): HeaderFooterState {
       footerFirst: section.titlePg ? sectionHfText(doc, sections, index, 'footer', 'first') : null,
       headerEven: side.evenOddHf ? sectionHfText(doc, sections, index, 'header', 'even') : null,
       footerEven: side.evenOddHf ? sectionHfText(doc, sections, index, 'footer', 'even') : null,
+      alignments: doc.mods.hfText.hfAlignments((kind, variant) =>
+        resolveSectionHf(doc, sections, index, kind, variant),
+      ),
     })),
     watermark: watermarkState(doc),
   }
@@ -1659,12 +1668,20 @@ export function headerFooterState(doc: OpenDocument): HeaderFooterState {
 /** The default variant is written to the trailing section's part, as the app does for single-section documents. */
 function headerFooterAccess(doc: OpenDocument): {
   read(): HeaderFooterState
-  set(kind: 'header' | 'footer', view: HfView, text: string): string | null
+  set(
+    kind: 'header' | 'footer',
+    view: HfView,
+    text: string | undefined,
+    align?: HfAlignment,
+  ): string | null
 } {
   const { side } = doc
   return {
     read: () => headerFooterState(doc),
-    set: (kind, view, text) => {
+    set: (kind, view, text, align) => {
+      const slot = slotOf(kind, view)
+      const next = doc.mods.hfText.applyHfUpdate(side.hf[slot] ?? null, text, align)
+      if (!next) return `the ${view} ${kind} has no editable text paragraphs to align`
       if (view === 'first' && !side.titlePg) {
         side.titlePg = true
         side.titlePgDirty = true
@@ -1673,8 +1690,7 @@ function headerFooterAccess(doc: OpenDocument): {
         side.evenOddHf = true
         side.evenOddHfDirty = true
       }
-      const slot = slotOf(kind, view)
-      side.hf[slot] = doc.mods.hfText.applyHfText(side.hf[slot] ?? null, text)
+      side.hf[slot] = next
       side.hfDirty.add(slot)
       return null
     },
@@ -1696,11 +1712,8 @@ function setSectionHeaderFooter(
   const view = op.view === undefined ? 'default' : op.view
   if (view !== 'default' && view !== 'first' && view !== 'even')
     return { error: 'view must be "default", "first" or "even"' }
-  if (typeof op.text !== 'string') return { error: 'text must be a string' }
-  // a doubly escaped newline arrives as the two characters backslash-n
-  const text = op.text.includes('\n') ? op.text : op.text.replace(/\\n/g, '\n')
-  if (text.length > 2000)
-    return { error: 'text is too long for a header/footer (2000 characters max)' }
+  const update = doc.mods.hfText.parseHfUpdate(op)
+  if (!update.ok) return { error: update.error }
   const sections = readSections(doc.parsed)
   if (sections.length === 0) return { error: 'the document has no sections yet' }
   const section = op.section
@@ -1723,14 +1736,12 @@ function setSectionHeaderFooter(
       error:
         'set_header_footer{section} addresses the saved sections; apply the section break in its own `genoffice docs apply` first, then edit the header/footer',
     }
-  if (view === 'even' && !side.evenOddHf) {
-    side.evenOddHf = true
-    side.evenOddHfDirty = true
-  }
-  const next = doc.mods.hfText.applyHfText(
+  const next = doc.mods.hfText.applyHfUpdate(
     resolveSectionHf(doc, sections, section, kind, view),
-    text,
+    update.text,
+    update.align,
   )
+  if (!next) return { error: `the ${view} ${kind} has no editable text paragraphs to align` }
   const slot = slotOf(kind, view)
   if (section === sections.length - 1) {
     if (view === 'first' && !sections[section]!.titlePg) {
@@ -1753,6 +1764,10 @@ function setSectionHeaderFooter(
       variant: view,
       hf: next,
     })
+  }
+  if (view === 'even' && !side.evenOddHf) {
+    side.evenOddHf = true
+    side.evenOddHfDirty = true
   }
   const where = sections.length > 1 ? ` of section ${section} (0-based)` : ''
   return {

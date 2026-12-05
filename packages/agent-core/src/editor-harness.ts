@@ -23,7 +23,7 @@ export const EDITOR_ROUTES: Record<EditorHarnessKind, EditorRoute> = {
   },
   docs: {
     read: ['get_document_context', 'read_blocks'],
-    write: ['apply_ops', 'replace_blocks', 'insert_content', 'write_document'],
+    write: ['apply_ops', 'replace_blocks', 'insert_content', 'write_document', 'set_header_footer'],
     verify: ['read_blocks', 'get_document_context', 'read_comments', 'read_revisions'],
     guide:
       'Use the Word skill’s tool guide for local edits, selection and structure. Read back the affected Word part.',

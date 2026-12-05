@@ -217,7 +217,7 @@ import {
   renumber,
   type AiNotesAccess,
 } from './ai/note-ops'
-import { applyHfText, hfBlankPara, hfEditText } from './editor/hf-text'
+import { applyHfUpdate, hfAlignments, hfBlankPara, hfEditText } from './editor/hf-text'
 import {
   insertHfField,
   liveHfFieldOf,
@@ -1561,7 +1561,7 @@ export function App() {
 
   /** the AI header/footer tool edits the strip the matching edge area shows */
   const commitHf = (kind: 'header' | 'footer', next: HeaderFooter, viewOverride?: HfView) => {
-    commitHfAt(
+    return commitHfAt(
       kind === 'header' ? 0 : lastSectionIdx,
       kind,
       viewOverride ?? (kind === 'header' ? headerAreaView : footerAreaView),
@@ -3623,13 +3623,20 @@ export function App() {
           if (!matches) return { ok: false, loading: true }
           const round = command.data as WordRoundReview | undefined
           if (
-            !round || typeof round.runId !== 'string' ||
+            !round ||
+            typeof round.runId !== 'string' ||
             !Number.isFinite(Date.parse(round.completedAt)) ||
-            !Array.isArray(round.changes) || round.changes.length > 100
-          ) return { ok: false, error: 'Invalid Word revision record.' }
+            !Array.isArray(round.changes) ||
+            round.changes.length > 100
+          )
+            return { ok: false, error: 'Invalid Word revision record.' }
           const entries: CompareEntry[] = round.changes.map((change) => ({
-            kind: change.before === undefined && change.after !== undefined ? 'added'
-              : change.before !== undefined && change.after === undefined ? 'removed' : 'changed',
+            kind:
+              change.before === undefined && change.after !== undefined
+                ? 'added'
+                : change.before !== undefined && change.after === undefined
+                  ? 'removed'
+                  : 'changed',
             left: change.before,
             right: change.after,
             location: change.location,
@@ -3647,7 +3654,8 @@ export function App() {
           if (!result || 'needsPassword' in result || !mayReplace())
             return { ok: false, error: 'The reverted Word version could not be loaded.' }
           const outcome = await loadFileImpl(fileCtxRef.current, result, mayReplace)
-          if (outcome !== 'ok') return { ok: false, error: 'The reverted Word version could not be loaded.' }
+          if (outcome !== 'ok')
+            return { ok: false, error: 'The reverted Word version could not be loaded.' }
           setCompareResult(null)
           return { ok: true }
         }
@@ -10634,11 +10642,15 @@ export function App() {
           titlePg: ctx.titlePg,
           evenOddHf: ctx.evenOddHf,
           multiSection: ctx.multiHf,
+          alignments: hfAlignments((kind, view) => ctx.valueOf(kind, view)),
         }
       },
-      set: (kind, view, text) => {
+      set: (kind, view, text, align) => {
         const ctx = aiHfCtxRef.current
         if (ctx.locked) return 'the document is read-only; headers/footers cannot be edited'
+        const next = applyHfUpdate(ctx.valueOf(kind, view), text, align)
+        if (!next) return `the ${view} ${kind} has no editable text paragraphs to align`
+        if (!ctx.commit(kind, next, view)) return `the ${view} ${kind} could not be edited`
         if (view === 'first' && !ctx.titlePg) {
           setTitlePg(true)
           setTitlePgDirty(true)
@@ -10649,8 +10661,6 @@ export function App() {
           setEvenOddHfDirty(true)
           ctx.evenOddHf = true
         }
-        const next = applyHfText(ctx.valueOf(kind, view), text)
-        ctx.commit(kind, next, view)
         ctx.overlay.set(`${kind}:${view}`, next)
         return null
       },

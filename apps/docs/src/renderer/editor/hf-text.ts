@@ -13,6 +13,7 @@ import {
   type HeaderFooter,
   type HfImage,
   type HfParagraph,
+  type ParaAlign,
   type Run,
   type StyleInfo,
 } from '@genoffice/docx-engine'
@@ -20,6 +21,16 @@ import {
 export const PAGE_TOKEN = '{PAGE}'
 export const TOTAL_TOKEN = '{NUMPAGES}'
 export const SECTION_TOKEN = '{SECTIONPAGES}'
+
+export type HfKind = 'header' | 'footer'
+export type HfVariant = 'default' | 'first' | 'even'
+export type HfSlot = `${HfKind}${'' | 'First' | 'Even'}`
+export type HfAlignment = 'left' | 'center' | 'right'
+export type HfAlignments = Partial<Record<HfSlot, ParaAlign | 'mixed' | null>>
+
+export function hfSlot(kind: HfKind, view: HfVariant): HfSlot {
+  return view === 'default' ? kind : view === 'first' ? `${kind}First` : `${kind}Even`
+}
 
 /** effective paragraphs: rich paras when present, else the legacy single line */
 export function hfParasOf(value: HeaderFooter, images?: HfImage[] | null): HfParagraph[] {
@@ -106,6 +117,72 @@ export function hfEditText(value: HeaderFooter): string {
     .replaceAll(PAGE_MARK, PAGE_TOKEN)
     .replaceAll(TOTAL_PAGES_MARK, TOTAL_TOKEN)
     .replaceAll(SECTION_PAGES_MARK, SECTION_TOKEN)
+}
+
+function isFlowText(para: HfParagraph): boolean {
+  return !para.cells && !para.boxAnchored && para.runs.some((run) => !run.del && run.text !== '')
+}
+
+/** Read the same editable paragraphs that an alignment write will change. */
+export function hfTextAlignment(value: HeaderFooter | null): ParaAlign | 'mixed' | null {
+  const alignments = new Set(
+    value
+      ? hfParasOf(value)
+          .filter(isFlowText)
+          .map((para) => para.align ?? 'left')
+      : [],
+  )
+  return alignments.size > 1 ? 'mixed' : (alignments.values().next().value ?? null)
+}
+
+export function hfAlignments(
+  valueOf: (kind: HfKind, view: HfVariant) => HeaderFooter | null,
+): HfAlignments {
+  const result: HfAlignments = {}
+  for (const kind of ['header', 'footer'] as const) {
+    for (const view of ['default', 'first', 'even'] as const)
+      result[hfSlot(kind, view)] = hfTextAlignment(valueOf(kind, view))
+  }
+  return result
+}
+
+/** Align existing rich paragraphs without reconstructing their text or fields. */
+export function applyHfAlignment(value: HeaderFooter, align: HfAlignment): HeaderFooter | null {
+  const paras = hfParasOf(value)
+  if (!paras.some(isFlowText)) return null
+  const { keepContent: _keepContent, pictureOnly: _pictureOnly, ...part } = value
+  return {
+    ...part,
+    paras: paras.map((para) => (isFlowText(para) ? { ...para, align } : para)),
+  }
+}
+
+export function applyHfUpdate(
+  value: HeaderFooter | null,
+  text: string | undefined,
+  align?: HfAlignment,
+): HeaderFooter | null {
+  const updated = text === undefined ? value : applyHfText(value, text)
+  return updated && align ? applyHfAlignment(updated, align) : updated
+}
+
+/** Validate both the live editor and explicit-section CLI operations before mutation. */
+export function parseHfUpdate(
+  input: Record<string, unknown>,
+):
+  | { ok: true; text: string | undefined; align: HfAlignment | undefined }
+  | { ok: false; error: string } {
+  const { text: raw, align } = input
+  if (raw !== undefined && typeof raw !== 'string')
+    return { ok: false, error: 'text must be a string' }
+  if (align !== undefined && align !== 'left' && align !== 'center' && align !== 'right')
+    return { ok: false, error: 'align must be "left", "center" or "right"' }
+  if (raw === undefined && align === undefined)
+    return { ok: false, error: 'provide text, align, or both' }
+  const text = raw?.includes('\n') ? raw : raw?.replace(/\\n/g, '\n')
+  if (text !== undefined && text.length > 2000)
+    return { ok: false, error: 'text is too long for a header/footer (2000 characters max)' }
+  return { ok: true, text, align }
 }
 
 /**

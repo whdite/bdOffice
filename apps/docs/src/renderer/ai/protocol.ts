@@ -15,6 +15,7 @@ import { formatGeneratedWord } from './generated-layout'
 import type { WordLayout } from '@genoffice/agent-core'
 export { formatGeneratedWord } from './generated-layout'
 import { wordTableCell, wordTableModel } from '../editor/new-table'
+import type { HfAlignments, HfSlot } from '../editor/hf-text'
 import { equationBlockJson, inlineEquationNodeJson } from '../editor/equation'
 import { inheritFrom, inheritTableFormatting, sameBlockRole } from './inherit-formatting'
 import { TRACK_AUTHOR, TRACK_IGNORE, type RevisionRange } from '../editor/revisions'
@@ -170,9 +171,9 @@ export const AGENT_SYSTEM_PROMPT = [
   '- insert_footnote / insert_endnote put a superscript reference mark into a block (after afterText, else at its end) and store the note text; read_notes lists notes with ids and anchored blocks; edit_note changes the text of one in place (findReplace inside the note, id kept); delete_note removes one with its mark. Notes are not document blocks — never reach them via block indexes or rewrite a block just to change its note.',
   '',
   '# Headers & footers',
-  '- The message context lists the current header/footer text. Change them with set_header_footer: plain text, \\n between lines; the tokens {PAGE} and {NUMPAGES} become live page-number fields (e.g. text "{PAGE} / {NUMPAGES}" renders as "3 / 12"); an empty string clears the text.',
-  '- view "first" / "even" writes the different-first-page or even-page variant and switches the corresponding Word setting on automatically; omit view for the normal header/footer.',
-  '- Existing per-line alignment and styling are preserved; logos and images in the part are untouched. Headers/footers are not document blocks — never try to reach them via block indexes.',
+  '- The message context lists header/footer text and paragraph alignment. Use set_header_footer with text or align. {PAGE}, {NUMPAGES} and {SECTIONPAGES} are live fields; an empty string clears text. Omit text for an alignment-only change.',
+  '- For outside page numbers, set the default footer to align:"right" and the even footer to align:"left". The "first" and "even" views enable their Word settings automatically.',
+  '- Preserve unrelated styling, fields, logos and images. Headers/footers are not body blocks. Read get_document_context after an edit and check the affected variant before saving.',
   '',
   '# Answer citations',
   '- When an answer draws on specific parts of the document, cite them as markdown links: [heading text or a short label](docnav://block/N), where N is a block index from the current block list. The user can click these to jump to the passage.',
@@ -653,23 +654,25 @@ export interface AiHfState {
   titlePg: boolean
   evenOddHf: boolean
   multiSection: boolean
+  alignments?: HfAlignments
 }
 
 function hfContextLines(hf: AiHfState): string[] {
-  const fmt = (v: string) => (v ? `"${clip(v.replace(/\n/g, '\\n'), 160)}"` : '(empty)')
+  const fmt = (slot: HfSlot) => {
+    const v = hf[slot],
+      align = hf.alignments?.[slot]
+    const text = v ? `"${clip(v.replace(/\n/g, '\\n'), 160)}"` : '(empty)'
+    return align ? `${text} [alignment: ${align}]` : text
+  }
   const lines = [
     'Headers & footers ({PAGE}/{NUMPAGES} are live page-number fields; change with set_header_footer):',
-    `- header: ${fmt(hf.header)} | footer: ${fmt(hf.footer)}`,
+    `- header: ${fmt('header')} | footer: ${fmt('footer')}`,
   ]
   if (hf.titlePg) {
-    lines.push(
-      `- first-page variant: header ${fmt(hf.headerFirst ?? '')} | footer ${fmt(hf.footerFirst ?? '')}`,
-    )
+    lines.push(`- first-page variant: header ${fmt('headerFirst')} | footer ${fmt('footerFirst')}`)
   }
   if (hf.evenOddHf) {
-    lines.push(
-      `- even-page variant: header ${fmt(hf.headerEven ?? '')} | footer ${fmt(hf.footerEven ?? '')}`,
-    )
+    lines.push(`- even-page variant: header ${fmt('headerEven')} | footer ${fmt('footerEven')}`)
   }
   if (hf.multiSection) {
     lines.push(
