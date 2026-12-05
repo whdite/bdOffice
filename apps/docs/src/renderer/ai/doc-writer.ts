@@ -22,6 +22,7 @@ export interface DocWriteSpec {
   plan: string
   title?: string | undefined
   context?: string | undefined
+  useDraftAppearance?: boolean | undefined
   /** the user's own request, verbatim */
   instruction: string
 }
@@ -73,9 +74,12 @@ export function buildDocWriterRequest(
   const instruction = original.trim()
     ? `${presets ? '\n\n' + presets.slice(0, 24_000) : ''}\n\n## The user's request\n${original.slice(0, 8000)}`
     : ''
+  const structure = spec.useDraftAppearance
+    ? '\n\nFor a complete new draft, use h1 for the title where appropriate, h2/h3 for sections, and paragraphs for prose. The default appearance fills unspecified formatting.'
+    : ''
   return {
     system: WRITER_SYSTEM + langDirective,
-    user: `## Plan\n${spec.title ? `Title: ${spec.title}\n` : ''}${spec.plan.slice(0, 6000)}${context}${instruction}\n\nWrite the content now.`,
+    user: `## Plan\n${spec.title ? `Title: ${spec.title}\n` : ''}${spec.plan.slice(0, 6000)}${context}${instruction}${structure}\n\nWrite the content now.`,
   }
 }
 

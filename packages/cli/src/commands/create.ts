@@ -28,7 +28,7 @@ import {
   fillFromHtml,
   saveDocument,
 } from '../formats/docx'
-import { wordLayout } from '@genoffice/agent-core'
+import { deliveryInstruction, hasOfficeTemplate, wordLayout } from '@genoffice/agent-core'
 import { markdownToDocx } from '../formats/markdown'
 import { runWorkbookDsl } from '../formats/xlsx-dsl'
 import { columnLabel } from '@genoffice/xlsx-gateway/domain/cell-address'
@@ -410,7 +410,13 @@ async function createDocx(
   const text = readFileSync(source, 'utf-8')
   const ext = extname(source).toLowerCase()
   const briefFile = flagString(args, 'word-brief')
-  const layout = wordLayout(briefFile ? readFileSync(resolveInput(briefFile, ctx), 'utf8') : '')
+  const brief = briefFile ? readFileSync(resolveInput(briefFile, ctx), 'utf8') : ''
+  const layout = {
+    ...wordLayout(brief),
+    ...(brief && deliveryInstruction(brief) === brief && !hasOfficeTemplate(brief)
+      ? { draftInstruction: brief }
+      : {}),
+  }
   if (ext === '.md' || ext === '.markdown') {
     const bytes = await markdownToDocx(text, { file: source, ctx }, blankOptions)
     if (!briefFile) return { bytes, detail: { source: 'markdown' } }

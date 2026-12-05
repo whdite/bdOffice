@@ -56,6 +56,8 @@ export interface WordLayout {
   titleSize?: number
   titleAlign?: 'left' | 'center' | 'right'
   columns?: number[]
+  /** Defaults for a newly authored, untemplated document. */
+  draftInstruction?: string
 }
 export function wordLayout(instruction: string): WordLayout {
   const goal = deliveryInstruction(instruction)

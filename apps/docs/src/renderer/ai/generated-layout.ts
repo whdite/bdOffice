@@ -1,5 +1,6 @@
 import type { WordLayout } from '@genoffice/agent-core'
 import type { PmNode } from '../editor/convert'
+import { formatDraft } from './draft-format'
 
 function textOf(n: PmNode): string {
   return n.text ?? n.content?.map(textOf).join('') ?? ''
@@ -84,7 +85,7 @@ export function formatGeneratedWord(
   const align = layout.titleAlign ?? titleEl?.style.textAlign
   const tables = Array.from(html?.querySelectorAll('table') ?? [])
   let tableIndex = 0
-  return nodes.map((node) => {
+  const formatted = nodes.map((node) => {
     if (node === title) {
       const heading =
         node.type === 'docParagraph'
@@ -110,4 +111,7 @@ export function formatGeneratedWord(
       })),
     }
   })
+  return layout.draftInstruction === undefined
+    ? formatted
+    : formatDraft(formatted, layout.draftInstruction)
 }

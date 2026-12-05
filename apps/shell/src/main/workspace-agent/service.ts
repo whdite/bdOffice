@@ -91,6 +91,7 @@ import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } 
 import {
   AgentLoop,
   wordBriefForFile,
+  wordLayout,
   sanitizeAgentPayload,
   type AgentImage,
   type AgentSkill,
@@ -111,6 +112,9 @@ import { webSearch, searchOptionsFromSettings } from '@genoffice/ai-search'
 import { parseFileToText, pdfPagesToText } from '@genoffice/file-parse'
 import {
   buildBlankDocx,
+  draftBodyRole,
+  draftParagraphAppearance,
+  isNoticeDraft,
   parseDocx,
   saveDocx,
   type GeneratedBlock,
@@ -148,16 +152,24 @@ import { normalizePdfAnnotation } from '../../../../pdf/src/renderer/workspace-a
 import { applySaveRequest, extractPagesBytes } from '../../../../pdf/src/main/save-pdf'
 import { listPageImages, renderImagePng } from '../../../../pdf/src/main/image-edit'
 import type { SavePdfRequest } from '../../../../pdf/src/shared/ipc'
-import { buildPagePptx, parsePageSpec, type PageSpec } from '@genoffice/pipelines/slides'
+import {
+  buildPagePptx,
+  draftSlideTheme,
+  parsePageSpec,
+  renderDraftSlide,
+  type PageSpec,
+} from '@genoffice/pipelines/slides'
 import {
   applyCellEditsToXlsx,
   readBasicWorkbook,
   type SheetFormulaValues,
+  type SheetStructuralOps,
   type CellEdit,
 } from '@genoffice/xlsx-gateway/gateway/xlsx-gateway'
 import { saveWorkbookViaSidecar } from '@genoffice/xlsx-gateway/gateway/xlsx-package-io'
 import { XlsxSidecarClient } from '../../../../sheets/src/main/xlsx-sidecar-client'
 import { blankXlsxBuffer } from '@genoffice/xlsx-gateway/gateway/csv-import-xlsx'
+import { draftTableLayout } from '@genoffice/xlsx-gateway/domain/draft-table'
 import type { CellState } from '@genoffice/xlsx-gateway/domain/workbook.types'
 import type {
   AgentApprovalMode,
@@ -2014,12 +2026,32 @@ async function fetchPageImage(url: string): Promise<{ bytes: Uint8Array; ext: st
 async function createPptxBytes(
   input: Record<string, unknown>,
 ): Promise<{ bytes: Uint8Array; warnings: string[] }> {
-  const rawPages = pageSpecInputs(input)
+  const supplied = pageSpecInputs(input)
+  if (
+    input.draftSlides !== undefined &&
+    (!Array.isArray(input.draftSlides) || input.draftSlides.length === 0 || supplied.length > 0)
+  )
+    throw new Error('Supply either draftSlides or positioned slide specifications.')
+  const draftPages =
+    supplied.length === 0 && Array.isArray(input.draftSlides) ? input.draftSlides : []
+  const rawPages = draftPages.length > 0 ? draftPages : supplied
   if (rawPages.length === 0) return { bytes: await createBlankPptx(), warnings: [] }
   if (rawPages.length > MAX_PPTX_CREATE_SLIDES) {
     throw new Error(`PPTX creation is limited to ${MAX_PPTX_CREATE_SLIDES} slides per operation.`)
   }
-  const parsedPages = rawPages.map(pageSpecFromInput)
+  const theme =
+    input.theme === 'classroom' || input.theme === 'report'
+      ? input.theme
+      : draftSlideTheme(JSON.stringify(draftPages))
+  const parsedPages = rawPages.map((raw, index) => {
+    if (draftPages.length === 0) return pageSpecFromInput(raw)
+    const spec = renderDraftSlide(raw, theme)
+    if (!spec)
+      throw new Error(
+        `Slide ${index + 1} does not fit its draft layout. Use the required section count, shorten its text, or provide a positioned slide spec.`,
+      )
+    return { spec, warnings: [] }
+  })
   const warnings = parsedPages.flatMap(({ warnings: pageWarnings }, index) =>
     pageWarnings.map((warning) => `Slide ${index + 1}: ${warning}`),
   )
@@ -2037,9 +2069,60 @@ async function createPptxBytes(
   return { bytes: await savePptx(deck), warnings }
 }
 
-async function createDocxBytes(input: Record<string, unknown>): Promise<Uint8Array> {
+async function createDocxBytes(
+  input: Record<string, unknown>,
+  instruction = '',
+): Promise<Uint8Array> {
   const bytes = await buildBlankDocx()
   const text = stringInput(input, 'text', stringInput(input, 'content'))
+  const title = stringInput(input, 'title').trim()
+  if (Array.isArray(input.paragraphs)) {
+    const paragraphs = input.paragraphs
+    const notice = isNoticeDraft(title, instruction)
+    const layout = wordLayout(instruction)
+    const blocks: GeneratedBlock[] = []
+    if (title) {
+      const { format, run } = draftParagraphAppearance(notice, 'title')
+      if (layout.titleAlign) format.align = layout.titleAlign
+      if (layout.titleSize) run.sizeHalfPoints = Math.round(layout.titleSize * 2)
+      blocks.push({ type: 'paragraph', styleId: 'Title', format, runs: [{ text: title, ...run }] })
+    }
+    for (const [index, item] of paragraphs.entries()) {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        typeof item.text !== 'string' ||
+        (item.role !== undefined &&
+          item.role !== 'heading' &&
+          item.role !== 'subheading' &&
+          item.role !== 'body')
+      )
+        throw new Error(`Invalid DOCX paragraph at index ${index}.`)
+      const heading = item.role === 'heading' || item.role === 'subheading'
+      const role = heading
+        ? (item.role as 'heading' | 'subheading')
+        : draftBodyRole(notice, item.text.trim(), {
+            opensBody: index === 0,
+            closesBody: index === paragraphs.length - 1,
+            nextText:
+              index === paragraphs.length - 2
+                ? String(paragraphs[index + 1]?.text ?? '')
+                : undefined,
+          })
+      const { format, run } = draftParagraphAppearance(notice, role)
+      blocks.push({
+        type: heading ? 'heading' : 'paragraph',
+        ...(heading ? { level: role === 'heading' ? 2 : 3 } : {}),
+        format,
+        runs: [{ text: item.text, ...run }],
+      })
+    }
+    if (blocks.length === 0) return bytes
+    return saveDocx(
+      await parseDocx(bytes),
+      blocks.map((block) => ({ kind: 'generated' as const, block })),
+    )
+  }
   if (!text) return bytes
   const parsed = await parseDocx(bytes)
   const target = parsed.blocks.find(isEditableDocxBlock)
@@ -2059,7 +2142,59 @@ async function createXlsxBytes(input: Record<string, unknown>): Promise<Uint8Arr
   ) {
     throw new Error('The worksheet name must be 1-31 characters and cannot contain \\/:*?[].')
   }
-  return new Uint8Array(await blankXlsxBuffer(sheet))
+  const blank = await blankXlsxBuffer(sheet)
+  if (input.rows === undefined) return new Uint8Array(blank)
+  const rows = input.rows
+  if (
+    !Array.isArray(rows) ||
+    rows.length === 0 ||
+    rows.length > 200 ||
+    !rows.every(
+      (row) =>
+        Array.isArray(row) &&
+        row.length > 0 &&
+        row.length <= 24 &&
+        row.every(
+          (value) =>
+            value === null ||
+            typeof value === 'boolean' ||
+            typeof value === 'string' ||
+            (typeof value === 'number' && Number.isFinite(value)),
+        ),
+    ) ||
+    rows.reduce((total, row) => total + row.length, 0) > 2000
+  )
+    throw new Error('Expected rows of cell values (up to 200 rows, 24 columns and 2,000 cells).')
+  const layout = draftTableLayout(rows)
+  const edits: CellEdit[] = rows.flatMap((values: CellState['value'][], row) => {
+    const style = layout?.rowStyles[row]
+    return values.map((value, column) => ({
+      sheetName: sheet,
+      row,
+      column,
+      writeValue: true,
+      cell:
+        typeof value === 'string' && value.startsWith('=')
+          ? { value: null, formula: value }
+          : { value },
+      style: layout && row < layout.headerRow && column !== 0 ? undefined : style,
+    }))
+  })
+  const sizing: SheetStructuralOps[] = layout
+    ? [
+        {
+          sheetName: sheet,
+          ops: layout.widths.map((pixels, column) => ({
+            kind: 'set-col-size',
+            start: column,
+            end: column,
+            // Fresh files use the default Calibri 11 maximum digit width (7px).
+            size: Math.round((pixels / 7) * 256) / 256,
+          })),
+        },
+      ]
+    : []
+  return new Uint8Array((await applyCellEditsToXlsx(blank, edits, sizing)).buffer)
 }
 
 function blockText(block: { runs?: Run[]; previewText?: string }): string {
@@ -4298,11 +4433,23 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   }),
   toolDef(
     'docx.create',
-    'Create and save a new Word file. Supply markdown for headings, paragraphs, lists and tables, or html for a restricted Word fragment.',
+    'Create and save a new Word file. Supply markdown for headings, paragraphs, lists and tables, or html for a restricted Word fragment. For a simple new draft without a required template, title and paragraphs provide native default formatting. Use markdown/html for rich content and explicit formatting.',
     {
       path: { type: 'string' },
       markdown: { type: 'string' },
       html: { type: 'string' },
+      title: { type: 'string' },
+      paragraphs: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            role: { type: 'string', enum: ['heading', 'subheading', 'body'] },
+            text: { type: 'string' },
+          },
+          required: ['text'],
+        },
+      },
       text: { type: 'string' },
       content: { type: 'string' },
     },
@@ -4444,12 +4591,12 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   }),
   toolDef(
     'pptx.create',
-    'Create a new PPTX using structured page specs on a 1280x720 pixel canvas. Every element MUST include numeric x,y,w,h and type. Text uses paragraphs:[{runs:[{text:"Title",color:"#000000",sizePt:32}]}]. Follow the user\'s colors and content exactly. Use a new output path.',
+    'Create a new PPTX. For a regular lesson or report, use draftSlides with editable native layouts and classroom/report theme. Use positioned slide specs on the 1280x720 pixel canvas for requested colors, templates, charts, diagrams or precise placement; every element needs numeric x,y,w,h and type. Read back and review the created pages.',
     SLIDE_CREATE_FIELDS,
   ),
   toolDef(
     'pptx.create_deck',
-    'Create a new PPTX deck through the Slides generation pipeline. Use a new output path and provide optional slides/page specs.',
+    'Create a new PPTX deck through the Slides generation pipeline. Use draftSlides with editable default layouts for regular teaching/report decks or detailed positioned slides/page specs for custom visuals.',
     SLIDE_CREATE_FIELDS,
   ),
   toolDef('pptx.render', 'Validate and summarize a PPTX slide for a render/review step.', {
@@ -4478,8 +4625,21 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   toolDef('xlsx.list_sheets', 'List worksheet names in a workbook.', { path: { type: 'string' } }),
   toolDef(
     'xlsx.create',
-    'Create a new blank XLSX through the BigDogOffice spreadsheet backend. Use a new output path and optionally provide a sheet name.',
-    { path: { type: 'string' }, sheet: { type: 'string' }, sheetName: { type: 'string' } },
+    'Create a new XLSX at a new path. Pass rows with a header and data for a small table with default formatting, up to 2000 cells. Strings beginning with = are formulas. Omit rows for a blank workbook or to use the custom spreadsheet editing workflow.',
+    {
+      path: { type: 'string' },
+      sheet: { type: 'string' },
+      sheetName: { type: 'string' },
+      rows: {
+        type: 'array',
+        maxItems: 200,
+        items: {
+          type: 'array',
+          maxItems: 24,
+          items: { type: ['string', 'number', 'boolean', 'null'] },
+        },
+      },
+    },
   ),
   toolDef(
     'xlsx.read',
@@ -9386,7 +9546,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           const sources = ['html', 'markdown', 'text', 'content'].filter(
             (key) => typeof input[key] === 'string',
           )
-          if (sources.length > 1) throw new Error('Supply one Word content field.')
+          const structured = input.paragraphs !== undefined || input.title !== undefined
+          if (structured && !Array.isArray(input.paragraphs))
+            throw new Error('A structured Word draft requires paragraphs.')
+          if (sources.length > 1 || (structured && sources.length))
+            throw new Error('Supply one Word content field, or title and paragraphs.')
           const source = sources[0]
           const content = source ? String(input[source]) : ''
           if (content && (source === 'html' || source === 'markdown') && !this.options.wordFiles)
@@ -9399,7 +9563,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
                   signal,
                   runtime.pendingInput ? wordBriefForFile(runtime.pendingInput, target) : undefined,
                 )
-              : await createDocxBytes(input)
+              : await createDocxBytes(
+                  input,
+                  runtime.pendingInput ? wordBriefForFile(runtime.pendingInput, target) : '',
+                )
           await writeNewFile(target, bytes)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {

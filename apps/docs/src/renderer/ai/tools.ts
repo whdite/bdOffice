@@ -20,6 +20,7 @@ import { clipExcerpt, repliesOf, resolveCommentAnchor } from './comment-ops'
 import { redactTextBetween } from './redact-view'
 import { insertPictureAtSelection } from '../editor/insert-picture'
 import { hfSlot, parseHfUpdate, type HfAlignment } from '../editor/hf-text'
+import { shouldFormatDraft } from './draft-format'
 import {
   DEFAULT_TEXT_WIDTH_TWIPS,
   layoutAuditNote,
@@ -1347,7 +1348,19 @@ export function executeTool(
   if (call.name === 'set_watermark' && typeof call.input.image === 'string')
     return setPictureWatermark(call, signal, extras)
   return settle(
-    executeSyncTool(editor, call, numIds, track, scope, comments, hf, pageSetup, extras, notes),
+    executeSyncTool(
+      editor,
+      call,
+      numIds,
+      track,
+      scope,
+      comments,
+      hf,
+      pageSetup,
+      extras,
+      notes,
+      instruction,
+    ),
   )
 }
 
@@ -1386,7 +1399,15 @@ async function writeDocument(
     )
   }
   const str = (v: unknown) => (v === undefined || v === null ? undefined : String(v))
-  const draftLayout = position.kind === 'whole' ? wordLayout(instruction || plan) : undefined
+  const useDraftAppearance =
+    position.kind === 'whole' && isBlankDocument(editor) && shouldFormatDraft(editor, instruction)
+  const draftLayout =
+    position.kind === 'whole'
+      ? {
+          ...wordLayout(instruction || plan),
+          ...(useDraftAppearance ? { draftInstruction: instruction } : {}),
+        }
+      : undefined
   const draft = new DraftLanding(editor, numIds, position, draftLayout)
   let result: DocWriteResult
   let rendered: string | null
@@ -1397,6 +1418,7 @@ async function writeDocument(
         title: str(call.input.title),
         context: str(call.input.context),
         instruction: '',
+        useDraftAppearance,
       },
       (html) => draft.update(html),
       signal,
@@ -1465,6 +1487,7 @@ function executeSyncTool(
   pageSetup?: AiPageSetupAccess,
   extras?: AiDocExtras,
   notes?: AiNotesAccess,
+  instruction = '',
 ): ToolExecution {
   switch (call.name) {
     case 'get_document_context': {
@@ -1564,7 +1587,16 @@ function executeSyncTool(
       if (echo) return fail(t('aiSumInsertContent'), echo)
       let nodes: ReturnType<typeof parseHtmlFragment>
       try {
-        nodes = parseHtmlFragment(html, numIds)
+        const layout =
+          isBlankDocument(editor) && instruction
+            ? {
+                ...wordLayout(instruction),
+                ...(shouldFormatDraft(editor, instruction)
+                  ? { draftInstruction: instruction }
+                  : {}),
+              }
+            : undefined
+        nodes = parseHtmlFragment(html, numIds, layout)
       } catch (e) {
         return fail(t('aiSumInsertContent'), e instanceof Error ? e.message : String(e))
       }

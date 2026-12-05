@@ -84,7 +84,7 @@ function emuRect(op: Op, field = 'box'): EmuRect {
 register({
   name: 'setTransform',
   validate(op, ctx) {
-    emuRect(op, op.group && op.absBox !== undefined ? 'absBox' : 'box')
+    const box = emuRect(op, op.group && op.absBox !== undefined ? 'absBox' : 'box')
     // rotDeg is coerced with Math.round(rotDeg * 60000) in apply — NaN/Infinity
     // would reach the xfrm rot attribute (angleAttr clamps Infinity to -2147483648)
     if (op.rotDeg !== undefined) requireFinite(op.rotDeg, 'setTransform', 'rotDeg')
@@ -93,7 +93,16 @@ register({
       resolveGroup(op, index, slide.elements)
       return
     }
-    resolveElement(ctx, op, { allowPart: true })
+    const { el } = resolveElement(ctx, op, { allowPart: true })
+    if (
+      (box.cx < 9525 || box.cy < 9525) &&
+      (el.type === 'text' || el.type === 'shape') &&
+      el.text?.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.text.trim()))
+    ) {
+      throw new GuidedError(
+        'op "setTransform": a nonempty text box must be at least 9525 EMU (1 px) wide and high. Pass lengths with a px suffix (e.g. "250px") when working in pixels.',
+      )
+    }
   },
   apply(op, ctx): OpRecord {
     const rotDeg = typeof op.rotDeg === 'number' ? op.rotDeg : 0
