@@ -2038,7 +2038,7 @@ const CONTENT_NOTES: Record<(typeof CONTENT_OPS)[number], string> = {
   edit_chart:
     'change the data of a chart block (`bigdogoffice docs read` lists blocks with kind "chart"); counts must match the original, null keeps a position',
   set_header_footer:
-    'plain text, \\n between lines, {PAGE} / {NUMPAGES} become page-number fields, "" clears; view first/even switches the different-first-page / odd-even setting on; section picks one section (0-based, `genoffice docs read --sections`; omitted = the trailing section); `genoffice docs read --header-footer` shows the text of every section',
+    'plain text, \\n between lines, {PAGE} / {NUMPAGES} / {SECTIONPAGES} are live fields, "" clears; align left/center/right can be used alone to retain text and field styling; view first/even enables that variant; section picks one section (0-based, `genoffice docs read --sections`; omitted = trailing section); `genoffice docs read --header-footer` shows the text and alignment of every section',
   set_page_setup:
     'paper (A3/A4/A5/B5/Letter/Legal/Tabloid) or width/height, orientation, margins {top,right,bottom,left,header,footer,gutter}, columns {count,spacing}, titlePg, pageNumberStart/pageNumberFormat; lengths as "2.54cm" / "1in" / "72pt" or twips; section or blockIndex picks one section, neither = all; `bigdogoffice docs read --sections` lists them',
   insert_section_break:

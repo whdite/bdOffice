@@ -3363,7 +3363,10 @@ function headerFooterPartXml(
   }
   const numberField = (instruction: keyof typeof fieldValues, source?: Run) => {
     const value = fieldValues[instruction]
-    const result = source ? inlineRunsXml([{ ...source, text: value }]) : textRun(value)
+    let result = source
+      ? inlineRunsXml([{ ...source, text: value }])
+      : `<w:r><w:t>${escapeXmlText(value)}</w:t></w:r>`
+    if (value.trim() === value) result = result.replace(/<w:t xml:space="preserve">/g, '<w:t>')
     return (
       '<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
       '<w:r><w:instrText xml:space="preserve"> ' +
