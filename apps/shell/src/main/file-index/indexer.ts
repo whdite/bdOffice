@@ -1,7 +1,7 @@
 import { Worker } from 'node:worker_threads'
 import type { Extracted } from './extract'
 import type { WorkerRequest, WorkerResponse } from './extract-worker'
-import { isSupportedTreeFile } from '../folder-tree'
+import { isVisibleTreeFile } from '../folder-tree'
 import { isUnderExcludedFolder } from '@genoffice/electron-utils'
 import { statOrNull, type ScannedFile } from './scan'
 import type { FileIndexStore } from './store'
@@ -144,7 +144,7 @@ export class FileIndexer {
     for (const p of this.sources
       .extraPaths()
       .filter((p) => excluded.length === 0 || !isUnderExcludedFolder(p, excluded))) {
-      if (seen.has(p) || !isSupportedTreeFile(p)) continue
+      if (seen.has(p) || !isVisibleTreeFile(p)) continue
       const st = statOrNull(p)
       if (st) seen.set(p, st)
     }

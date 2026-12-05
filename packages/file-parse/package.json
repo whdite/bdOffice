@@ -6,7 +6,9 @@
   "type": "module",
   "description": "shared attachment parsing: PDF, Office and plain-text formats to text; images flagged for multimodal input",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./file-types": "./src/file-types.ts",
+    "./image-file": "./src/image-file.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

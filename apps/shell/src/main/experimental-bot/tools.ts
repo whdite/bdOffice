@@ -19,6 +19,7 @@ export function botOfficeTool(name: string, registeredOfficeTool: boolean): bool
     'workspace.open_file',
     'workspace.file_info',
     'workspace.get_file',
+    'workspace.read_file',
     'workspace.get_file_metadata',
     'office.inspect',
     'office.edit',

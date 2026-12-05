@@ -11,6 +11,10 @@ deck/pages/02.json   { "title": "Where the margin went", "type": "content", "lay
 
 `--spec` also accepts one file holding the whole deck, `{ "pages": [ {...}, {...} ] }`, a bare array of pages, or a single page object. Up to 60 pages. Every page becomes one 16:9 slide; the canvas is **1280 × 720 px**, origin top-left, all `x` `y` `w` `h` integers in px. Elements paint in array order (first = bottom). Colors are `#RRGGBB` or `#RRGGBBAA` (`AA` alpha, `00` transparent).
 
+The offline template catalogue provides another way to construct a page: `genoffice slides templates --template-id <id> --json` returns the permitted semantic layouts, section counts and style guide. `genoffice slides template-page draft.json --template-id <id> --json` converts `{layout,title,sections:[{heading,text}]}` (plus `image` for photo pages) into `detail.spec` with editable elements and outline metadata. This spec can be used directly in `create --type pptx --spec` or as a staged page file. Catalogue layout IDs are valid outline variants for their declared `pageType`.
+
+The PPT Master library is loaded from a pinned offline asset pack. `slides resources --kind layout|deck|style|brand|chart|table|icon --query <topic> --json` searches it. Read a concrete `pm:` ID with `--resource-id`; `slides resource-page draft.json --resource-id <id> --json` accepts `{slots:{...}}` for a page or `{data:{...},box:{x,y,w,h}}` for a component. Native chart specs have `type:"chart"`, `kind`, `categories` and `series:[{name,values}]`; native table specs have `type:"table"` and rectangular `cells`. Both include x,y,w,h and are saved as editable PowerPoint objects. Images may use the returned `ppt-master://asset/...` local URI. Unsupported chart variants remain references. No sample data is copied from the source SVG.
+
 ## Outline
 
 `deck/outline.json` is the plan the pages are written from; `genoffice slides check` validates it:
@@ -93,7 +97,7 @@ deck/pages/02.json   { "title": "Where the margin went", "type": "content", "lay
 }
 ```
 
-Run fields: `text` (required), `sizePt` (6 to 160), `bold`, `italic`, `color`, `font`. Paragraph fields: `runs` (required), `align` (`left` `center` `right` `justify`), `lineSpacingPct` (60 to 300), `spaceBeforePt` and `spaceAfterPt` (0 to 96), `bullet` (true = a • bullet with a hanging indent). A paragraph may mix runs of different size, weight and color (a big number run beside a small unit run). Text boxes have zero inner padding and wrap at their width; the builder measures every plain text box and grows it downwards when the content is taller (it never shrinks a box).
+Run fields: `text` (required), `sizePt` (6 to 160), `bold`, `italic`, `color`, `font`, `lang` (optional language tag, e.g. `zh-CN`, `ja-JP`; inferred for East Asian text when omitted). Paragraph fields: `runs` (required), `align` (`left` `center` `right` `justify`), `lineSpacingPct` (60 to 300), `spaceBeforePt` and `spaceAfterPt` (0 to 96), `bullet` (true = a • bullet with a hanging indent). A paragraph may mix runs of different size, weight and color (a big number run beside a small unit run). Text boxes have zero inner padding and wrap at their width; the builder measures every plain text box and grows it downwards when the content is taller (it never shrinks a box).
 
 **Image**
 

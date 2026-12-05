@@ -1,6 +1,6 @@
 import { readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { isHiddenEntry, isSupportedTreeFile } from '../folder-tree'
+import { isHiddenEntry, isVisibleTreeFile } from '../folder-tree'
 import { isUnderExcludedFolder } from '@genoffice/electron-utils'
 
 export interface ScannedFile {
@@ -56,7 +56,7 @@ export function scanFiles(
         if (!isHiddenEntry(dir, ent.name, true)) walk(path, depth + 1)
       } else if (
         ent.isFile() &&
-        isSupportedTreeFile(ent.name) &&
+        isVisibleTreeFile(ent.name) &&
         !isHiddenEntry(dir, ent.name, false)
       ) {
         const st = statOrNull(path)

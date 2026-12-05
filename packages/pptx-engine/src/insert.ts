@@ -517,6 +517,8 @@ export interface NewPictureOptions {
   name?: string
   /** cNvPr descr: editor-specific payload (e.g. ink vector points), recoverable on reopen */
   descr?: string
+  /** Only the audited static presentation resource pack may opt into SVG. */
+  trustedSvg?: boolean
 }
 
 /**
@@ -540,11 +542,12 @@ export function addImageMediaAndRel(
   slide: Slide,
   bytes: Uint8Array,
   extRaw: string,
+  trustedSvg = false,
 ): { rid: string; mediaPath: string } | null {
   const { archive } = opened
   const ext = extRaw.toLowerCase()
-  if (!isSupportedImageExt(ext)) return null
-  const mime = IMAGE_MIME[ext]!
+  if (!isSupportedImageExt(ext) && !(trustedSvg && ext === 'svg')) return null
+  const mime = ext === 'svg' ? 'image/svg+xml' : IMAGE_MIME[ext]!
 
   // 1) media part: identical bytes already in the package (a logo on every
   // slide, a converter re-embedding one scan twice) share the part; otherwise
@@ -601,7 +604,7 @@ export function addPicture(
   slide: Slide,
   opts: NewPictureOptions,
 ): PictureElement | null {
-  const added = addImageMediaAndRel(opened, slide, opts.bytes, opts.ext)
+  const added = addImageMediaAndRel(opened, slide, opts.bytes, opts.ext, opts.trustedSvg === true)
   if (!added) return null
   const { rid, mediaPath } = added
 
@@ -609,10 +612,14 @@ export function addPicture(
   const id = nextCNvPrId(slide)
   const name = opts.name ?? `Picture ${id}`
   const descrAttr = opts.descr ? ` descr="${escapeXmlAttr(opts.descr)}"` : ''
+  const blip =
+    opts.trustedSvg && opts.ext.toLowerCase() === 'svg'
+      ? `<a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${rid}"/></a:ext></a:extLst></a:blip>`
+      : `<a:blip r:embed="${rid}"/>`
   const xml =
     `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${escapeXmlAttr(name)}"${descrAttr}>${creationIdXml()}</p:cNvPr>` +
     '<p:cNvPicPr/><p:nvPr/></p:nvPicPr>' +
-    `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+    `<p:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
     `<p:spPr>${generateXfrmXml({ offset: opts.offset, rot: 0, flipH: false, flipV: false })}` +
     '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
 

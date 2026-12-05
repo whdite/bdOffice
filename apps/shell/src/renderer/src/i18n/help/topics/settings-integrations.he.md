@@ -17,7 +17,7 @@
 
 ## כללי
 
-- **שליחת נתוני שימוש אנונימיים** — מופעל כברירת מחדל. נעשה שימוש ב-Google Analytics 4 ונשלחים כתובת ה-IP הציבורית ומטא-נתוני התעבורה; תוכן המסמכים ושמות הקבצים לא נאספים לעולם, וכל אירוע נושא סוג בלבד, כמו «נפתח קובץ .docx». אפשר לכבות אותו כאן בכל עת.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **מיקום סרגל הצד של הבינה המלאכותית** (משמאל או מימין), **גודל הטקסט בחלונית ה-AI** ו**בדיקת איות בצ׳אט ה-AI**.
 - **פתיחת לוח ה-AI במסמכים חדשים** — כבוי, מסמך חדש מתחיל עם הלוח מקופל, בלחיצה אחת.
 - **שמירה אוטומטית של כל המסמכים** מפעילה שמירה אוטומטית כברירת מחדל בכל עורך; עדיין אפשר לכבות אותה לחלון אחד.

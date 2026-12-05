@@ -17,7 +17,7 @@ Sáng / Tối / Theo hệ thống. Khi chọn Theo hệ thống, giao diện bá
 
 ## Chung
 
-- **Gửi số liệu thống kê sử dụng ẩn danh** — được bật theo mặc định. Sử dụng Google Analytics 4 và gửi địa chỉ IP công khai cùng siêu dữ liệu truyền tải của bạn; nội dung tài liệu và tên tệp không bao giờ bị thu thập, và mỗi sự kiện chỉ mang một loại như "đã mở một tệp .docx". Bạn có thể tắt ở đây bất cứ lúc nào.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **Vị trí thanh bên AI** (trái hoặc phải), **Cỡ chữ bảng điều khiển AI** và **Kiểm tra chính tả trong trò chuyện AI**.
 - **Mở bảng AI trong tài liệu mới** — tắt, tài liệu mới sẽ bắt đầu với bảng AI đã thu gọn, chỉ một cú nhấp là mở ra.
 - **Tự động lưu tất cả tài liệu** bật AutoSave theo mặc định trong mọi trình soạn thảo; bạn vẫn có thể tắt nó cho một cửa sổ.

@@ -5,6 +5,7 @@ import {
   type AgentToolCall,
 } from '@genoffice/agent-core'
 import type { TableCheck } from './delegated-delivery'
+import { isPptMasterAssetUrl } from '@genoffice/pipelines/slides/draft-layout'
 
 /** Set by the paired task endpoint when it creates a dedicated session. */
 export interface DelegatedScope {
@@ -23,6 +24,7 @@ const readable = new Set([
   'workspace.search_files',
   'workspace.file_info',
   'workspace.get_file_metadata',
+  'workspace.read_file',
   'office.inspect',
   'office.read',
   'docx.tools',
@@ -34,6 +36,11 @@ const readable = new Set([
   'xlsx.list_sheets',
   'xlsx.search',
   'pptx.read',
+  'pptx.search_templates',
+  'pptx.get_template',
+  'pptx.search_resources',
+  'pptx.get_resource',
+  'pptx.resolve_resource',
   'pptx.read_slides',
   'pptx.search',
   'pdf.read',
@@ -87,7 +94,11 @@ function externalInput(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(externalInput)
   if (!value || typeof value !== 'object') return false
   return Object.entries(value).some(
-    ([k, v]) => (fileBearingKeys.test(k) && v !== undefined) || externalInput(v),
+    ([k, v]) =>
+      (fileBearingKeys.test(k) &&
+        v !== undefined &&
+        !((k === 'url' || k === 'imageUrl') && typeof v === 'string' && isPptMasterAssetUrl(v))) ||
+      externalInput(v),
   )
 }
 export function delegateToolName(name: string): boolean {
@@ -107,6 +118,16 @@ export function delegateToolError(
     if (typeof outputPath !== 'string' || !scope.outputs.includes(outputPath))
       return 'Choose a named output for export.'
   } else if (outputPath !== undefined) return 'Unexpected alternate output path.'
+  if (
+    [
+      'pptx.search_templates',
+      'pptx.get_template',
+      'pptx.search_resources',
+      'pptx.get_resource',
+      'pptx.resolve_resource',
+    ].includes(call.name)
+  )
+    return
   if (externalInput(args)) return 'Use the staged Office documents and authorized result names.'
   const nested =
     call.name === 'docx.call' ||

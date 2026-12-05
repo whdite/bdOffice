@@ -15,6 +15,11 @@ const readers = new Set([
   'get_deck_context',
   'read_slide',
   'list_style_templates',
+  'search_slide_templates',
+  'get_slide_template',
+  'search_slide_resources',
+  'get_slide_resource',
+  'resolve_slide_resource',
   'ask_clarification',
   'get_workbook_context',
   'read_range',
@@ -142,6 +147,30 @@ export function declaredEditorToolCapability(
     Array.isArray(call.input.args)
   ) {
     const args = call.input.args
+    if (
+      args[0] === 'slides' &&
+      ['templates', 'template-page', 'resources', 'resource-page'].includes(args[1]) &&
+      args
+        .slice(2)
+        .every(
+          (arg) =>
+            typeof arg === 'string' &&
+            (!arg.startsWith('-') ||
+              [
+                '--json',
+                '--help',
+                '--query',
+                '--template-id',
+                '--layout',
+                '--limit',
+                '--draft',
+                '--kind',
+                '--resource-id',
+                '--include-source',
+              ].includes(arg)),
+        )
+    )
+      return 'read'
     if (
       args.length &&
       args.every(

@@ -17,7 +17,7 @@ Světlý / Tmavý / Podle systému. Volba Podle systému sleduje vzhled operačn
 
 ## Obecné
 
-- **Odesílat anonymní statistiky používání** — ve výchozím stavu zapnuto. Používá Google Analytics 4 a odesílá vaši veřejnou IP adresu a přenosová metadata; obsah dokumentů ani názvy souborů se nikdy neshromažďují a každá událost nese jen typ, například „otevřen soubor .docx“. Kdykoli to zde vypnete.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **Pozice postranního panelu AI** (vlevo nebo vpravo), **Velikost textu panelu AI** a **Kontrola pravopisu v chatu AI**.
 - **Otevírat panel AI v nových dokumentech** — vypnuto, nový dokument začíná se složeným panelem, na jedno kliknutí.
 - **Automaticky ukládat všechny dokumenty** zapne ve výchozím stavu automatické ukládání v každém editoru; pro jedno okno ho můžete i nadále vypnout.

@@ -5,7 +5,11 @@ export default defineConfig({
   // Workspace packages ship TS source, including shared AI and project stores.
   main: {},
   preload: {
-    plugins: [externalizeDepsPlugin({ exclude: ['@genoffice/i18n', '@genoffice/electron-utils'] })],
+    plugins: [
+      externalizeDepsPlugin({
+        exclude: ['@genoffice/i18n', '@genoffice/electron-utils', '@genoffice/file-parse'],
+      }),
+    ],
   },
   renderer: {
     plugins: [react()],

@@ -22,7 +22,21 @@ import {
   replaceSlideFromSpec,
   stageContext,
 } from '../formats/slide-spec'
-import { parseOutline } from '@genoffice/pipelines/slides'
+import {
+  describeSlideTemplate,
+  getSlideLayout,
+  getSlideTemplate,
+  parseOutline,
+  parsePageSpec,
+  renderDraftSlide,
+  searchSlideTemplates,
+  SLIDE_TEMPLATE_IDS,
+  PPT_MASTER_MANIFEST,
+  SLIDE_RESOURCE_KINDS,
+  searchSlideResources,
+  getSlideResource,
+  resolveSlideResource,
+} from '@genoffice/pipelines/slides'
 import { readOpsInput } from '../ops-input'
 import type { TxnResult } from '@genoffice/pptx-ops'
 import type { CommandContext, CommandDef } from '../registry'
@@ -35,10 +49,46 @@ import { emuPer, isReadUnit, READ_UNITS, type ReadUnit } from '../length-units'
 export const slidesCommand: CommandDef = {
   name: 'slides',
   summary:
-    'Read, edit, audit or render a .pptx with the ops and layout audit the in-app AI uses; check an outline or page spec; rebuild one slide from its spec.',
+    'Read, edit, audit or render a .pptx; search built-in and actual PPT Master resources; resolve native page layouts and components.',
   usage:
-    'slides <read|apply|audit|render|replace> <file.pptx> [options] | slides check <outline.json|page.json>',
+    'slides <read|apply|audit|render|replace> <file.pptx> [options] | slides check <outline.json|page.json> | slides templates [--query text|--template-id id] | slides template-page <draft.json> --template-id id | slides resources [--query text --kind kind|--resource-id id] | slides resource-page <draft.json> --resource-id id',
   options: [
+    {
+      name: 'resource-id',
+      value: 'id',
+      description: 'resources: read an exact PPT Master resource; resource-page: instantiate it',
+    },
+    {
+      name: 'kind',
+      value: 'kind',
+      description: 'resources: brand, style, layout, deck, chart, table or icon',
+    },
+    {
+      name: 'include-source',
+      description: 'resources: include original SVG reference if available',
+    },
+    {
+      name: 'query',
+      value: 'text',
+      description: 'templates: search by topic, audience or scenario',
+    },
+    {
+      name: 'template-id',
+      value: 'id',
+      description: 'templates: read one catalogue entry; template-page: choose its exact ID',
+    },
+    {
+      name: 'layout',
+      value: 'role',
+      description: 'templates: prefer templates for this page role',
+    },
+    { name: 'limit', value: 'n', description: 'templates: maximum number of candidate templates' },
+    {
+      name: 'draft',
+      value: 'file',
+      description:
+        'template-page: JSON semantic page draft file (or pass the file as a positional argument)',
+    },
     {
       name: 'slide',
       value: 'n',
@@ -100,6 +150,14 @@ export const slidesCommand: CommandDef = {
   async run(args, ctx) {
     const [verb, file] = args.positionals
     switch (verb) {
+      case 'templates':
+        return templates(args)
+      case 'template-page':
+        return templatePage(file, args, ctx)
+      case 'resources':
+        return resources(args)
+      case 'resource-page':
+        return resourcePage(file, args, ctx)
       case 'read':
         return read(file, args, ctx)
       case 'apply':
@@ -115,7 +173,7 @@ export const slidesCommand: CommandDef = {
       default:
         throw new CliError(
           EXIT.usage,
-          'expected "slides read|apply|audit|render|replace <file.pptx>" or "slides check <outline.json|page.json>"',
+          'expected slides read|apply|audit|render|replace|check|templates|template-page|resources|resource-page',
           undefined,
           {
             reason: verb === undefined ? 'missing_argument' : 'invalid_argument',
@@ -124,6 +182,141 @@ export const slidesCommand: CommandDef = {
         )
     }
   },
+}
+
+async function resources(args: Parameters<CommandDef['run']>[0]): Promise<CommandResult> {
+  const id = flagString(args, 'resource-id')
+  if (id !== undefined) {
+    const entry = await getSlideResource(id, flagBool(args, 'include-source'))
+    if (!entry) throw new CliError(EXIT.usage, 'Unknown PPT Master resource ID.')
+    return { summary: entry.name, detail: { resource: entry } }
+  }
+  const kind = flagString(args, 'kind')
+  if (kind !== undefined && !(SLIDE_RESOURCE_KINDS as readonly string[]).includes(kind))
+    throw new CliError(EXIT.usage, 'Unknown PPT Master resource kind.')
+  const limit = Number(flagString(args, 'limit') ?? 8)
+  if (!Number.isInteger(limit) || limit < 1 || limit > 20)
+    throw new CliError(EXIT.usage, 'Resource search limit must be 1..20.')
+  const rows = await searchSlideResources(flagString(args, 'query') ?? '', kind, limit)
+  return {
+    summary: `${rows.length} PPT Master resources`,
+    detail: {
+      source: {
+        repository: PPT_MASTER_MANIFEST.repository,
+        commit: PPT_MASTER_MANIFEST.commit,
+        counts: PPT_MASTER_MANIFEST.counts,
+      },
+      resources: rows,
+    },
+  }
+}
+async function resourcePage(
+  file: string | undefined,
+  args: Parameters<CommandDef['run']>[0],
+  ctx: CommandContext,
+): Promise<CommandResult> {
+  const id = flagString(args, 'resource-id')
+  const source = flagString(args, 'draft') ?? file
+  if (!id || !source)
+    throw new CliError(EXIT.usage, 'resource-page needs --resource-id and a JSON slot/data draft.')
+  let draft: Record<string, unknown>
+  try {
+    draft = JSON.parse(new TextDecoder().decode(readInput(resolveInput(source, ctx))))
+  } catch (error) {
+    throw new CliError(
+      EXIT.usage,
+      `Invalid resource draft: ${error instanceof Error ? error.message : String(error)}`,
+    )
+  }
+  if (!draft || typeof draft !== 'object' || Array.isArray(draft))
+    throw new CliError(EXIT.usage, 'Resource draft must be a JSON object.')
+  const resolved = await resolveSlideResource(id, draft, { localImages: true })
+  if (!resolved.ok) throw new CliError(EXIT.usage, resolved.error)
+  const parsed = parsePageSpec(JSON.stringify(resolved.spec), 1280, 720, { localImages: true })
+  if (!parsed.ok) throw new CliError(EXIT.usage, parsed.error)
+  return {
+    summary: 'Resolved PPT Master resource ' + id,
+    detail: {
+      resourceId: id,
+      spec: {
+        ...parsed.spec,
+        ...(typeof draft.title === 'string' ? { title: draft.title } : {}),
+        ...(typeof draft.type === 'string' ? { type: draft.type } : {}),
+        ...(typeof draft.layout === 'string' ? { layout: draft.layout } : {}),
+      },
+      warnings: [...resolved.warnings, ...parsed.warnings],
+    },
+  }
+}
+
+function templates(args: Parameters<CommandDef['run']>[0]): CommandResult {
+  const id = flagString(args, 'template-id')
+  if (id !== undefined) {
+    const template = describeSlideTemplate(id)
+    if (!template)
+      throw new CliError(
+        EXIT.usage,
+        'Unknown presentation template ID. Run slides templates to browse.',
+      )
+    return { summary: template.name, detail: { template } }
+  }
+  const layout = flagString(args, 'layout')
+  if (layout !== undefined && !getSlideLayout(layout))
+    throw new CliError(EXIT.usage, 'Unknown presentation layout role.')
+  const rawLimit = flagString(args, 'limit')
+  const limit = rawLimit === undefined ? SLIDE_TEMPLATE_IDS.length : Number(rawLimit)
+  if (!Number.isInteger(limit) || limit < 1 || limit > SLIDE_TEMPLATE_IDS.length)
+    throw new CliError(EXIT.usage, 'Template search limit is outside the catalogue range.')
+  const matches = searchSlideTemplates(flagString(args, 'query') ?? '', layout, limit)
+  return {
+    summary: String(matches.length) + ' presentation templates',
+    detail: { templates: matches },
+  }
+}
+
+function templatePage(
+  file: string | undefined,
+  args: Parameters<CommandDef['run']>[0],
+  ctx: CommandContext,
+): CommandResult {
+  const template = getSlideTemplate(flagString(args, 'template-id'))
+  if (!template)
+    throw new CliError(EXIT.usage, 'Choose a valid --template-id from slides templates.')
+  const source = flagString(args, 'draft') ?? file
+  if (!source) throw new CliError(EXIT.usage, 'template-page needs a semantic draft JSON file.')
+  let draft: unknown
+  try {
+    draft = JSON.parse(new TextDecoder().decode(readInput(resolveInput(source, ctx))))
+  } catch (error) {
+    throw new CliError(
+      EXIT.usage,
+      'Invalid semantic page draft: ' + (error instanceof Error ? error.message : String(error)),
+    )
+  }
+  // Page resolution does not fetch or read images. A caller-provided image is
+  // retained in the spec for the normal guarded build step to resolve.
+  const page = draft && typeof draft === 'object' ? (draft as Record<string, unknown>) : {}
+  const role = getSlideLayout(page.layout)
+  const spec = renderDraftSlide(
+    page,
+    template.id,
+    typeof page.image === 'string' ? [page.image.trim()] : [],
+  )
+  if (!spec || !role || typeof page.title !== 'string')
+    throw new CliError(
+      EXIT.usage,
+      'The page does not fit a template role or its slot constraints. Read the template and shorten or restructure the content.',
+    )
+  const parsed = parsePageSpec(JSON.stringify(spec))
+  if (!parsed.ok) throw new CliError(EXIT.usage, parsed.error)
+  return {
+    summary: 'Resolved editable page using ' + template.id,
+    detail: {
+      templateId: template.id,
+      spec: { title: page.title.trim(), type: role.pageType, layout: role.id, ...parsed.spec },
+      warnings: parsed.warnings,
+    },
+  }
 }
 
 function slideFlag(args: Parameters<CommandDef['run']>[0], count: number): number | undefined {

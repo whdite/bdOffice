@@ -1,7 +1,12 @@
 import { opendir, realpath, stat } from 'node:fs/promises'
-import { basename, extname, isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import type { AgentToolDef } from '@genoffice/agent-core'
 import type { WorkspaceFileEntry, WorkspaceFileType } from '../shared/workspace-agent-api'
+import {
+  fileCapability,
+  fileCapabilityInfo,
+  matchesFileCapability,
+} from '@genoffice/file-parse/file-types'
 
 export const WORKSPACE_LOCATIONS_KEY = 'workspaceLocations'
 const MAX_LOCATIONS = 2048
@@ -27,25 +32,7 @@ export function savedWorkspaceLocations(value: unknown): SavedWorkspaceLocation[
 export const locationKey = (path: string) =>
   process.platform === 'win32' ? path.replace(/\\/g, '/').toLowerCase() : path
 function locationType(path: string): WorkspaceFileType {
-  const extension = extname(path).slice(1).toLowerCase()
-  return [
-    'docx',
-    'pptx',
-    'xlsx',
-    'xlsm',
-    'pdf',
-    'txt',
-    'md',
-    'html',
-    'csv',
-    'json',
-    'png',
-    'jpg',
-    'jpeg',
-    'webp',
-  ].includes(extension)
-    ? (extension as WorkspaceFileType)
-    : 'unknown'
+  return fileCapability(path).kind
 }
 
 export interface FindUserFilesRequest {
@@ -87,6 +74,7 @@ export class WorkspaceLocationCatalog {
         mtimeMs: info.mtimeMs,
         directory: info.isDirectory(),
         registered: true,
+        ...(!info.isDirectory() ? { capabilities: fileCapabilityInfo(full) } : {}),
       })
     }
     return [...entries.values()]
@@ -210,7 +198,7 @@ export class WorkspaceLocationCatalog {
     const consider = async (path: string, directory: boolean) => {
       if ((kind === 'file' && directory) || (kind === 'directory' && !directory)) return
       if (!patterns.every((pattern) => pattern.test(basename(path).toLocaleLowerCase()))) return
-      if (!directory && types.length && !types.includes(extname(path).slice(1).toLowerCase()))
+      if (!directory && types.length && !types.some((type) => matchesFileCapability(path, type)))
         return
       const [entry] = await this.inspect([path])
       if (entry && !returned.has(locationKey(entry.path))) {
@@ -297,7 +285,7 @@ export const WORKSPACE_LOCATION_TOOLS: AgentToolDef[] = [
   {
     name: 'workspace.find_files',
     description:
-      'Find local files or folders by name without reading their contents. Supports * and ? wildcards. Defaults to registered locations and Desktop/Documents/Downloads; roots can specify other absolute folders. Inspect searchedRoots, unavailable and truncated before claiming completeness. Use workspace.add_paths to retain relevant results in the global workspace, then list/read/edit with existing document tools.',
+      'Find local files or folders by name without reading contents, including image and unknown formats. Supports * and ? wildcards and family filters such as image, text, readable or openable. Defaults to registered locations and Desktop/Documents/Downloads; inspect scope/truncation. Read a found supported file with workspace.read_file; file capability metadata identifies preview/read/edit support.',
     inputSchema: {
       type: 'object',
       properties: {

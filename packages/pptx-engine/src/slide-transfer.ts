@@ -317,8 +317,9 @@ export function importClipboardParts(
   archive: PackageArchive,
   parts: Readonly<Record<string, string>>,
   contentTypes: Readonly<Record<string, string>>,
+  reuse = true,
 ): Map<string, string> {
-  return writeParts(archive, parts, contentTypes, reusableParts(archive, parts))
+  return writeParts(archive, parts, contentTypes, reuse ? reusableParts(archive, parts) : undefined)
 }
 
 export function materializeSlideBundle(

@@ -1,32 +1,13 @@
-import type { WorkspaceFileType } from './workspace-agent-api'
+import { capabilityForExtension, fileCapability } from '@genoffice/file-parse/file-types'
 
-const extensions = {
-  docx: 'docx',
-  pptx: 'pptx',
-  xlsx: 'xlsx',
-  xlsm: 'xlsm',
-  pdf: 'pdf',
-  txt: 'txt',
-  md: 'md',
-  markdown: 'md',
-  html: 'html',
-  htm: 'html',
-  csv: 'csv',
-  json: 'json',
-  png: 'png',
-  jpg: 'jpg',
-  jpeg: 'jpeg',
-  webp: 'webp',
-} as const satisfies Record<string, WorkspaceFileType>
-
+/** Compatibility facade: all callers use the shared capability catalogue. */
 export function workspaceTypeForExtension(extension: string) {
-  const key = extension.toLowerCase()
-  return Object.hasOwn(extensions, key) ? extensions[key as keyof typeof extensions] : undefined
+  const kind = capabilityForExtension(extension).kind
+  return kind === 'unknown' ? undefined : kind
 }
 
-/** Attachments expose a display name on both the host and renderer. */
+/** Inbound Bot files are only the formats the host can validate and use. */
 export function attachmentFileType(name: string) {
-  const leaf = name.split(/[\\/]/u).pop() ?? ''
-  const dot = leaf.lastIndexOf('.')
-  return dot > 0 ? workspaceTypeForExtension(leaf.slice(dot + 1)) : undefined
+  const capability = fileCapability(name)
+  return capability.botAttachment ? capability.kind : undefined
 }

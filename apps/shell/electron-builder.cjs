@@ -14,12 +14,11 @@
  * app-update.yml into the app and automatic installation stays disabled.
  * The GitHub Release monitor still provides notifications and manual downloads.
  *
- * GENOFFICE_GA4_MEASUREMENT_ID / GENOFFICE_GA4_API_SECRET — GA4 Measurement
- * Protocol credentials for anonymous usage analytics, injected the same way
- * (CI secrets, or apps/shell/electron-builder.env locally). They are written
- * into the packaged app's package.json via extraMetadata and read back by
- * src/main/analytics.ts. When either is unset — every source/fork build —
- * nothing is injected and the app runs with analytics fully disabled.
+ * Desktop usage statistics use the disclosed first-party BigDog protocol.
+ * The official release job explicitly sets BIGDOG_OFFICIAL_TELEMETRY=1 to
+ * mark its own distribution. Forks and ordinary local packages do not report;
+ * the marked app still waits for its in-app notice. No third-party analytics
+ * secret is embedded in installers.
  *
  * GENOFFICE_FONT_CDN_URL — base URL for the curated downloadable-font catalog.
  * Official release jobs inject it through extraMetadata so the endpoint stays
@@ -50,8 +49,6 @@ function normalizeHttpsBaseUrl(name, value) {
 // Deliberately do not read BIGDOG_UPDATE_URL: an upstream CI/env value must
 // never switch a BigDog installation back to GenOffice binaries.
 const updateUrl = normalizeHttpsBaseUrl('BIGDOG_UPDATE_URL', process.env.BIGDOG_UPDATE_URL)
-const ga4MeasurementId = process.env.GENOFFICE_GA4_MEASUREMENT_ID
-const ga4ApiSecret = process.env.GENOFFICE_GA4_API_SECRET
 const fontCdnUrl = normalizeHttpsBaseUrl(
   'GENOFFICE_FONT_CDN_URL',
   process.env.GENOFFICE_FONT_CDN_URL,
@@ -609,7 +606,10 @@ const FILE_ASSOCIATIONS = [
   },
 ]
 
-const coordinatorResources = { from: '../../packages/office-coordinator/dist', to: 'office-coordinator' }
+const coordinatorResources = {
+  from: '../../packages/office-coordinator/dist',
+  to: 'office-coordinator',
+}
 
 const config = {
   appId: 'com.genoffice.app',
@@ -626,6 +626,14 @@ const config = {
   // Keep the SDK, platform metadata and its generated bridge together outside ASAR.
   asarUnpack: ['**/*.node', '**/node_modules/@trycua/**', '**/node_modules/@ubjs/**'],
   extraResources: [
+    {
+      from: '../../packages/pipelines/src/slides/vendor/ppt-master/LICENSE.txt',
+      to: 'licenses/PPT-MASTER-LICENSE.txt',
+    },
+    {
+      from: '../../packages/pipelines/src/slides/vendor/ppt-master/ICON-NOTICES.md',
+      to: 'licenses/PPT-MASTER-ICON-NOTICES.md',
+    },
     { from: '../../packages/computer-use/CUA-LICENSE.txt', to: 'licenses/CUA-LICENSE.txt' },
     { from: '../../packages/computer-use/MPL-2.0.txt', to: 'licenses/MPL-2.0.txt' },
     { from: '../../packages/computer-use/THIRD_PARTY.md', to: 'licenses/COMPUTER-USE-NOTICES.md' },
@@ -1002,12 +1010,7 @@ if (updateUrl) {
 // CI's "-c.extraMetadata.version=..." CLI override deep-merges with this block,
 // so the version and all injected feature settings survive together.
 const extraMetadata = {}
-if (ga4MeasurementId && ga4ApiSecret) {
-  extraMetadata.genofficeAnalytics = {
-    measurementId: ga4MeasurementId,
-    apiSecret: ga4ApiSecret,
-  }
-}
+if (process.env.BIGDOG_OFFICIAL_TELEMETRY === '1') extraMetadata.bigdogTelemetry = { schema: 1 }
 if (fontCdnUrl) extraMetadata.genofficeFontCdn = { baseUrl: fontCdnUrl }
 if (Object.keys(extraMetadata).length) config.extraMetadata = extraMetadata
 

@@ -1,42 +1,24 @@
 import type { PageSpec, SpecElement } from './page-spec'
 
-const themes = {
-  classroom: {
-    paper: '#F7F8F2',
-    ink: '#163D37',
-    body: '#243C37',
-    accent: '#176E5C',
-    pale: '#E2EFE6',
-    warm: '#F3E8D0',
-    bright: '#ACE0BB',
-  },
-  report: {
-    paper: '#F8F7F3',
-    ink: '#202E47',
-    body: '#314157',
-    accent: '#3B5683',
-    pale: '#E6EBF3',
-    warm: '#F4E8D7',
-    bright: '#F0C784',
-  },
-}
+import {
+  getSlideLayout,
+  getSlideTemplate,
+  selectSlideTemplate,
+  slideTemplateGuide,
+  type SlideTemplateId,
+} from './template-library'
+export * from './template-library'
+export * from './ppt-master-resources'
 
-export type DraftSlideTheme = keyof typeof themes
+export type DraftSlideTheme = SlideTemplateId
 
 export function draftSlideTheme(topic: string): DraftSlideTheme {
-  return /教学|学习|课堂|课件|课程|作业|学生|\b(?:lesson|teaching|learning|classroom)\b/i.test(
-    topic,
-  )
-    ? 'classroom'
-    : 'report'
+  return selectSlideTemplate(topic)
 }
 
 export function draftSlideStyleGuide(theme: DraftSlideTheme): string {
-  const c = themes[theme]
-  return `Use Microsoft YaHei with ink ${c.ink} and accent ${c.accent}. Use warm white ${c.paper} for content and dark ${c.ink} with white text and ${c.bright} accent on the cover or closing. Use one clearly prioritized title per slide and large body text. Choose layouts based on the content: explanation, side-by-side comparison, ordered steps, a focused exercise, or a photo with commentary. Reserve charts and tables for briefs that contain data. Avoid decorative badges and repetitive card grids.`
+  return slideTemplateGuide(theme)
 }
-
-type DraftLayout = 'cover' | 'explain' | 'compare' | 'steps' | 'practice' | 'summary' | 'photo'
 
 interface Section {
   heading: string
@@ -47,27 +29,19 @@ function contentString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-function draftLayout(value: unknown): DraftLayout | undefined {
-  if (
-    value === 'cover' ||
-    value === 'explain' ||
-    value === 'compare' ||
-    value === 'steps' ||
-    value === 'practice' ||
-    value === 'summary' ||
-    value === 'photo'
-  )
-    return value
-  return
-}
-
 // CJK glyphs break individually. Keep Latin words together to leave room for
 // PowerPoint's actual line breaks, and leave extra height for font fallback.
-function linesNeeded(text: string, widthPx: number, sizePt: number): number {
+function lineFit(
+  text: string,
+  widthPx: number,
+  sizePt: number,
+): { lines: number; shortTail: boolean } {
   const limit = (widthPx - 12) / ((sizePt * 96) / 72)
   let lines = 0
+  let shortTail = false
   for (const paragraph of text.split('\n')) {
     let line = 0
+    let wrapped = false
     lines++
     for (const token of paragraph.match(/[A-Za-z0-9]{1,}|\s+|./gu) ?? []) {
       const width = [...token].reduce(
@@ -84,15 +58,22 @@ function linesNeeded(text: string, widthPx: number, sizePt: number): number {
                   : 1.06),
         0,
       )
-      if (width > limit) return Infinity
+      if (width > limit) return { lines: Infinity, shortTail: false }
       if (line + width > limit) {
         lines++
         line = 0
+        wrapped = true
       }
       line += width
     }
+    if (
+      wrapped &&
+      line < limit * 0.25 &&
+      /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(paragraph)
+    )
+      shortTail = true
   }
-  return lines
+  return { lines, shortTail }
 }
 
 /** Turn the draft's text and layout role into editable native slide elements. */
@@ -104,8 +85,12 @@ export function renderDraftSlide(
   if (!input || typeof input !== 'object') return
   const raw = input as Record<string, unknown>
   const title = contentString(raw.title)
-  const layout = draftLayout(raw.layout)
-  if (!layout || !title || !Array.isArray(raw.sections) || raw.sections.length > 4) return
+  const definition = getSlideLayout(raw.layout)
+  const design = getSlideTemplate(theme)
+  if (!definition || !design || !title || !Array.isArray(raw.sections)) return
+  const layout = definition.id
+  if (raw.sections.length < definition.minSections || raw.sections.length > definition.maxSections)
+    return
   const sections: Section[] = []
   for (const section of raw.sections) {
     if (!section || typeof section !== 'object') return
@@ -114,15 +99,7 @@ export function renderDraftSlide(
     if (!heading && !text) return
     sections.push({ heading, text })
   }
-  if (
-    (layout === 'compare' && sections.length !== 2) ||
-    (layout === 'steps' && sections.length < 2) ||
-    (layout === 'cover' && sections.length > 2) ||
-    (layout !== 'cover' && sections.length === 0)
-  )
-    return
-
-  const c = themes[theme]
+  const c = design.palette
   const elements: SpecElement[] = []
   let cannotFit = false
   const rect = (x: number, y: number, w: number, h: number, fill: string) => {
@@ -138,12 +115,30 @@ export function renderDraftSlide(
     minPt: number,
     color: string,
     bold = false,
+    align?: 'left' | 'center' | 'right',
   ) => {
     if (!text) return
-    while (sizePt >= minPt && linesNeeded(text, w, sizePt) * sizePt * 1.92 + 6 > h) sizePt--
+    while (sizePt >= minPt && lineFit(text, w, sizePt).lines * sizePt * 1.92 + 6 > h) sizePt--
     if (sizePt < minPt) {
       cannotFit = true
       return
+    }
+    // Avoid leaving one or two CJK glyphs alone on a new line when a small
+    // type-size adjustment can keep the preceding line intact.
+    const fit = lineFit(text, w, sizePt)
+    if (fit.shortTail) {
+      const maxShrink = Math.max(4, Math.floor(sizePt / 6))
+      for (
+        let candidate = sizePt - 1;
+        candidate >= Math.max(minPt, sizePt - maxShrink);
+        candidate--
+      ) {
+        const smaller = lineFit(text, w, candidate)
+        if (smaller.lines < fit.lines && !smaller.shortTail) {
+          sizePt = candidate
+          break
+        }
+      }
     }
     elements.push({
       type: 'text',
@@ -154,31 +149,155 @@ export function renderDraftSlide(
       valign: 'top',
       paragraphs: text.split('\n').map((line) => ({
         lineSpacingPct: 110,
-        runs: [{ text: line, sizePt, bold, color, font: 'Microsoft YaHei' }],
+        ...(align ? { align } : {}),
+        runs: [{ text: line, sizePt, bold, color, font: design.font }],
       })),
     })
   }
   const joined = ({ heading, text }: Section) => [heading, text].filter(Boolean).join('\n')
 
-  if (layout === 'cover') {
-    rect(920, 0, 360, 720, c.accent)
-    rect(970, 212, 310, 380, c.bright)
-    rect(1038, 292, 242, 300, c.ink)
-    rect(84, 132, 108, 5, c.bright)
-    textBox(title, 84, 183, 778, 218, 56, 35, '#FFFFFF', true)
-    sections.forEach((section, i) =>
-      textBox(joined(section), 84, 432 + 91 * i, 764, 84, 23, 17, '#F1F5F0'),
+  if (layout === 'cover' || layout === 'section' || layout === 'closing') {
+    const cover = layout === 'cover' ? design.cover : layout === 'closing' ? 'center' : 'dark'
+    const light = cover === 'editorial'
+    const background = light ? c.paper : c.ink
+    const centered = cover === 'center'
+    const foreground = light ? c.ink : '#FFFFFF'
+    const secondary = light ? c.body : c.pale
+    const titleX = centered ? 150 : 84
+    const titleWidth = cover === 'split' ? 778 : centered ? 980 : 1040
+    if (cover === 'split') {
+      rect(920, 0, 360, 720, c.accent)
+      rect(920, 488, 360, 232, c.bright)
+    } else if (centered) {
+      rect(0, 660, 1280, 60, c.accent)
+    } else if (light) {
+      rect(1148, 0, 132, 720, c.pale)
+      rect(84, 132, 144, 5, c.accent)
+    } else {
+      rect(84, 132, 184, 5, c.bright)
+    }
+    textBox(
+      title,
+      titleX,
+      182,
+      titleWidth,
+      224,
+      56,
+      35,
+      foreground,
+      true,
+      centered ? 'center' : 'left',
     )
-    return cannotFit ? undefined : { background: c.ink, elements }
+    sections.forEach((section, i) =>
+      textBox(
+        joined(section),
+        titleX,
+        432 + 91 * i,
+        titleWidth,
+        84,
+        23,
+        17,
+        secondary,
+        false,
+        centered ? 'center' : 'left',
+      ),
+    )
+    return cannotFit ? undefined : { background, elements }
   }
 
   const dark = layout === 'summary'
-  const bodyColor = dark ? '#F1F5F0' : c.body
+  const bodyColor = dark ? c.pale : c.body
   const headingColor = dark ? c.bright : c.accent
   rect(76, 58, 68, 5, dark ? c.bright : c.accent)
   textBox(title, 76, 88, 1128, 106, 39, 28, dark ? '#FFFFFF' : c.ink, true)
 
-  if (layout === 'compare' || layout === 'steps') {
+  if (layout === 'agenda') {
+    const rowHeight = Math.floor(432 / sections.length)
+    sections.forEach((section, index) => {
+      const y = 220 + index * rowHeight
+      rect(76, y, 1128, 2, c.pale)
+      textBox(
+        String(index + 1).padStart(2, '0'),
+        76,
+        y + 12,
+        66,
+        rowHeight - 20,
+        29,
+        20,
+        c.accent,
+        true,
+      )
+      textBox(section.heading, 158, y + 12, 304, rowHeight - 20, 25, 18, c.ink, true)
+      textBox(
+        section.text,
+        section.heading ? 480 : 158,
+        y + 14,
+        section.heading ? 724 : 1046,
+        rowHeight - 24,
+        22,
+        17,
+        c.body,
+      )
+    })
+  } else if (layout === 'timeline' || layout === 'kpi') {
+    const width = Math.floor((1128 - 24 * (sections.length - 1)) / sections.length)
+    sections.forEach((section, index) => {
+      const x = 76 + index * (width + 24)
+      if (layout === 'timeline') {
+        rect(x, 309, width + (index < sections.length - 1 ? 24 : 0), 3, c.accent)
+        rect(x, 300, 20, 20, c.accent)
+        textBox(section.heading, x, 232, width, 64, 25, 18, c.ink, true)
+        textBox(section.text, x, 346, width, 255, 23, 17, c.body)
+      } else {
+        rect(x, 244, width, 378, c.pale)
+        textBox(section.heading, x + 20, 275, width - 40, 135, 48, 24, c.accent, true)
+        textBox(
+          section.text,
+          x + 20,
+          section.heading ? 420 : 275,
+          width - 40,
+          section.heading ? 170 : 315,
+          23,
+          17,
+          c.body,
+        )
+      }
+    })
+  } else if (layout === 'case-study') {
+    const [main, ...evidence] = sections
+    rect(76, 238, 520, 387, c.pale)
+    textBox(main!.heading, 108, 268, 456, 90, 28, 19, c.ink, true)
+    textBox(
+      main!.text,
+      108,
+      main!.heading ? 370 : 268,
+      456,
+      main!.heading ? 224 : 326,
+      24,
+      18,
+      c.body,
+    )
+    const height = Math.floor(382 / evidence.length)
+    evidence.forEach((section, i) => {
+      const y = 238 + i * height
+      textBox(section.heading, 628, y + 12, 576, 74, 25, 19, c.accent, true)
+      textBox(
+        section.text,
+        628,
+        y + (section.heading ? 90 : 12),
+        576,
+        height - (section.heading ? 100 : 22),
+        22,
+        17,
+        c.body,
+      )
+    })
+  } else if (layout === 'quote') {
+    const statement = sections[0]!
+    rect(76, 238, 10, 375, c.accent)
+    textBox(statement.text || statement.heading, 120, 244, 1050, 270, 38, 25, c.ink, true)
+    if (statement.text) textBox(statement.heading, 120, 536, 1050, 72, 22, 17, c.accent)
+  } else if (layout === 'compare' || layout === 'steps') {
     const steps = layout === 'steps'
     const gap = steps ? 24 : 32
     const width = Math.floor((1128 - gap * (sections.length - 1)) / sections.length)
@@ -196,7 +315,7 @@ export function renderDraftSlide(
     })
   } else if (layout === 'photo') {
     const url = contentString(raw.image)
-    if (!allowedImages.includes(url) || sections.length > 2) return
+    if (!url || !allowedImages.includes(url)) return
     elements.push({ type: 'image', x: 622, y: 222, w: 582, h: 426, url })
     sections.forEach((section, i) => {
       const y = 244 + 201 * i
@@ -215,7 +334,7 @@ export function renderDraftSlide(
     const rowHeight = Math.min(146, Math.floor(435 / sections.length))
     sections.forEach((section, i) => {
       const y = 220 + i * rowHeight
-      rect(76, y, 1128, 2, dark ? '#728282' : '#CDD9D3')
+      rect(76, y, 1128, 2, dark ? c.accent : c.pale)
       textBox(section.heading, 76, y + 16, 285, rowHeight - 24, 25, 19, headingColor, true)
       const bodyX = section.heading ? 397 : 76
       const bodyW = section.heading ? 807 : 1128

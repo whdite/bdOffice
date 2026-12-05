@@ -642,12 +642,19 @@ const homeApi: HomeApi = {
   },
   async getAnalyticsEnabled() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getAnalyticsEnabled)
-    return result !== false
+    return result === true
   },
   async setAnalyticsEnabled(enabled) {
     if (typeof enabled !== 'boolean') throw new Error('Invalid analytics consent.')
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.setAnalyticsEnabled, enabled)
     return result === true
+  },
+  async getTelemetryStatus() {
+    return ipcRenderer.invoke(HOME_CHANNELS.getTelemetryStatus)
+  },
+  async acceptTelemetryNotice(experience) {
+    if (typeof experience !== 'boolean') throw new Error('Invalid telemetry consent.')
+    return (await ipcRenderer.invoke(HOME_CHANNELS.acceptTelemetryNotice, experience)) === true
   },
   async getLegacyImportPrompt() {
     return (await ipcRenderer.invoke(HOME_CHANNELS.getLegacyImportPrompt)) !== false

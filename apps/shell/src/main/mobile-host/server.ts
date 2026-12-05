@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { fileCapability } from '@genoffice/file-parse/file-types'
+import { inspectImageFile } from '@genoffice/file-parse/image-file'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { extname } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { MOBILE_BOT_METHODS, mobileBotRpc, type MobileBotPort } from './bot-rpc'
 import { RemoteIdentityError, type DeviceProof, type RemoteIdentityStore } from './identity-store'
@@ -116,24 +117,8 @@ function originAllowed(value: string): boolean {
   }
 }
 function mimeFor(name: string): string {
-  return (
-    (
-      {
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.jpeg': 'image/jpeg',
-        '.webp': 'image/webp',
-        '.pdf': 'application/pdf',
-        '.md': 'text/plain; charset=utf-8',
-        '.txt': 'text/plain; charset=utf-8',
-        '.json': 'application/json',
-        '.csv': 'text/csv; charset=utf-8',
-        '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-        '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-      } as Record<string, string>
-    )[extname(name).toLowerCase()] ?? 'application/octet-stream'
-  )
+  const mime = fileCapability(name).mime ?? 'application/octet-stream'
+  return mime.startsWith('text/') ? mime + '; charset=utf-8' : mime
 }
 async function body(request: IncomingMessage): Promise<unknown> {
   if (!(request.headers['content-type'] ?? '').toLowerCase().startsWith('application/json'))
@@ -960,7 +945,9 @@ export class MobileDevHost {
                 digest: source.digest,
               }
             else {
-              if (!/\.(docx|xlsx|pptx|md|html?)$/i.test(source.name) || !this.dependencies.preview)
+              const capability = fileCapability(source.name)
+              const image = capability.preview === 'image'
+              if ((!capability.mobilePdfPreview && !image) || !this.dependencies.preview)
                 throw new MobileError(
                   'PREVIEW_UNSUPPORTED',
                   'Preview is unavailable for this file.',
@@ -974,16 +961,18 @@ export class MobileDevHost {
               this.requireSession(sid)
               if (
                 body.length > MAX_ARTIFACT_BYTES ||
-                !body.subarray(0, 5).equals(Buffer.from('%PDF-'))
+                !(image
+                  ? inspectImageFile('preview.png', body)
+                  : body.subarray(0, 5).equals(Buffer.from('%PDF-')))
               )
-                throw new MobileError('PREVIEW_FAILED', 'Invalid PDF preview.')
-              const name = source.name + '.pdf',
+                throw new MobileError('PREVIEW_FAILED', 'Invalid file preview.')
+              const name = source.name + (image ? '.png' : '.pdf'),
                 hash = digest(body),
                 id = digest(JSON.stringify([name, hash]))
               const artifact = {
                 id,
                 name,
-                mime: 'application/pdf',
+                mime: image ? 'image/png' : 'application/pdf',
                 bytes: body.length,
                 digest: hash,
               }

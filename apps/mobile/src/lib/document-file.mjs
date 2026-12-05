@@ -1,26 +1,17 @@
-const mimeTypes = {
-  'application/pdf': 'pdf',
-  'application/msword': 'doc',
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
-  'application/vnd.ms-excel': 'xls',
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': 'xlsx',
-  'application/vnd.ms-powerpoint': 'ppt',
-  'application/vnd.openxmlformats-officedocument.presentationml.presentation': 'pptx',
-}
-const documentTypes = new Set(Object.values(mimeTypes))
+import {
+  FILE_CAPABILITIES,
+  mobileDocumentType,
+  fileCapability,
+} from '@genoffice/file-parse/file-types'
+const documentTypes = new Set(
+  FILE_CAPABILITIES.flatMap((cap) => (cap.mobileDocument ? [cap.mobileDocument] : [])),
+)
 
 export function documentFileType(artifact) {
-  const mime = String(artifact?.mime || '')
-    .split(';')[0]
-    .trim()
-    .toLowerCase()
-  const fromMime = mimeTypes[mime]
-  if (fromMime) return fromMime
-  const extension = String(artifact?.name || '')
-    .split('.')
-    .pop()
-    .toLowerCase()
-  return documentTypes.has(extension) ? extension : null
+  return mobileDocumentType(String(artifact?.name || ''), String(artifact?.mime || ''))
+}
+export function artifactCapability(artifact) {
+  return fileCapability(String(artifact?.name || ''))
 }
 
 /** App's openDocument ignores fileType, so the local file must carry a safe extension. */

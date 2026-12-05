@@ -5,9 +5,14 @@
  * agent gets them as findings instead of relying on having read them.
  */
 import { MAX_DECK_PAGES } from './deck-spec'
+import { SLIDE_LAYOUTS } from './template-library'
+import { isPptMasterPageId } from './ppt-master-resources'
 
 export const PAGE_TYPES = ['cover', 'content', 'data', 'closing'] as const
 export type PageType = (typeof PAGE_TYPES)[number]
+
+const nativeLayouts = (type: PageType) =>
+  SLIDE_LAYOUTS.filter((layout) => layout.pageType === type).map(({ id }) => id)
 
 export const LAYOUT_VARIANTS: Readonly<Record<PageType, readonly string[]>> = {
   cover: [
@@ -17,6 +22,7 @@ export const LAYOUT_VARIANTS: Readonly<Record<PageType, readonly string[]>> = {
     'cover_full_image_overlay',
     'cover_magazine',
     'cover_split_image',
+    ...nativeLayouts('cover'),
   ],
   content: [
     'left_text_right_image',
@@ -25,9 +31,10 @@ export const LAYOUT_VARIANTS: Readonly<Record<PageType, readonly string[]>> = {
     'two_column_comparison',
     'timeline_horizontal',
     'full_image_text_overlay',
+    ...nativeLayouts('content'),
   ],
-  data: ['kpi_cards_row', 'chart_with_insight', 'two_by_two_grid'],
-  closing: ['closing_cta', 'closing_thank_you'],
+  data: ['kpi_cards_row', 'chart_with_insight', 'two_by_two_grid', ...nativeLayouts('data')],
+  closing: ['closing_cta', 'closing_thank_you', ...nativeLayouts('closing')],
 }
 
 export interface OutlinePage {
@@ -119,7 +126,7 @@ function normalizePage(raw: unknown, i: number, issues: OutlineIssue[]): Outline
     err(`"type" must be one of ${PAGE_TYPES.join(', ')}`)
   } else if (!layout) {
     err(`"layout" is missing; pick one of ${LAYOUT_VARIANTS[type].join(', ')}`)
-  } else if (!LAYOUT_VARIANTS[type].includes(layout)) {
+  } else if (!LAYOUT_VARIANTS[type].includes(layout) && !isPptMasterPageId(layout)) {
     err(
       `"layout" ${layout} is not a ${type} variant; pick one of ${LAYOUT_VARIANTS[type].join(', ')}`,
     )

@@ -11,6 +11,7 @@
 /// before it bubbles here (`defaultPrevented`), and this bridge stays out of
 /// the way. Text/media drags without OS files are untouched.
 import { ipcRenderer, webUtils } from 'electron'
+import { OPENABLE_FILE_EXTENSIONS } from '@genoffice/file-parse/file-types'
 
 export const DROP_OPEN_CHANNEL = 'app:open-dropped-files'
 
@@ -40,13 +41,12 @@ export function seenFilePaths(raw: unknown): string[] {
 
 /** Extensions routed by apps/shell routeDocumentPath — keep in sync there and
  *  with OPEN_DIALOG_EXTENSIONS / OPEN_LOCAL_EXTENSIONS on the home screen. */
-export const OPENABLE_DOC_RE =
-  /\.(docx|odt|ott|xlsx|xlsm|xls|csv|tsv|ods|ots|pptx|ppt|odp|otp|pdf|md|markdown|html|htm)$/i
+export const OPENABLE_DOC_RE = new RegExp(`\\.(${OPENABLE_FILE_EXTENSIONS.join('|')})$`, 'i')
 
 /** Recognized-but-unsupported formats: kept in the sent payload so the shell
  *  can show its "not supported" dialog instead of dropping them silently.
  *  Mirrors UNSUPPORTED_DOC_RE in apps/shell/src/main/index.ts. */
-export const KNOWN_UNSUPPORTED_DOC_RE = /\.(doc|rtf|pps|xlsb|pages|key|numbers)$/i
+export const KNOWN_UNSUPPORTED_DOC_RE = /\.(rtf|pps|xlsb|pages|key|numbers)$/i
 
 /** upper bound on how many files one drop may ask to open */
 const MAX_DROPPED_FILES = 20
@@ -192,7 +192,7 @@ export function installDropOpenBridge(): void {
     if (ev.defaultPrevented) return
     const paths = droppableFilePaths(ev, (file) => webUtils.getPathForFile(file))
     if (!paths) return
-    // only recognized documents ride along; stray images/folders are swallowed
+    // recognized documents and images ride along; unknown folders are swallowed
     // here so they neither navigate the page nor produce open attempts
     const payload = paths.filter((p) => OPENABLE_DOC_RE.test(p) || KNOWN_UNSUPPORTED_DOC_RE.test(p))
     ev.preventDefault()

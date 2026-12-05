@@ -17,7 +17,7 @@ Clair / Sombre / Suivre le système. Suivre le système suit l’apparence de l�
 
 ## Général
 
-- **Envoyer des statistiques d'utilisation anonymes** — activé par défaut. Utilise Google Analytics 4 et envoie votre adresse IP publique et les métadonnées de transport ; le contenu des documents et les noms de fichiers ne sont jamais collectés, et chaque événement ne porte qu'un type comme « ouverture d'un .docx ». Vous pouvez le désactiver ici à tout moment.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **Position de la barre latérale IA** (à gauche ou à droite), **Taille du texte du panneau IA** et **Correction orthographique dans le chat IA**.
 - **Ouvrir le panneau IA dans les nouveaux documents** — désactivé, un nouveau document démarre avec le panneau replié, à un clic de là.
 - **Enregistrer automatiquement tous les documents** active l'enregistrement automatique par défaut dans tous les éditeurs ; vous pouvez toujours le désactiver pour une fenêtre.

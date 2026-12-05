@@ -4,6 +4,9 @@ import { Onboarding } from './Onboarding'
 import { TabBar } from './TabBar'
 import { OPEN_ONBOARDING } from './onboarding-copy'
 import type { OnboardingChoice } from '../../shared/connection-setup-api'
+import type { TelemetryStatus } from '../../shared/telemetry-protocol'
+import { TelemetryNotice } from './TelemetryNotice'
+import { TELEMETRY_PREFERENCE_CHANGED } from './telemetry-copy'
 interface AppFrameProps {
   /** resolved before first paint (main.tsx) so home never flashes under the overlay */
   initialOnboardingSeen: boolean
@@ -13,6 +16,24 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
   const [homeActive, setHomeActive] = useState(true)
   const [showOnboarding, setShowOnboarding] = useState(!initialOnboardingSeen)
   const [connectionOnly, setConnectionOnly] = useState(false)
+  const [telemetryStatus, setTelemetryStatus] = useState<TelemetryStatus | null>(null)
+  useEffect(() => {
+    let alive = true
+    const refresh = () => {
+      void window.aiOffice
+        .getTelemetryStatus?.()
+        .then((status) => {
+          if (alive) setTelemetryStatus(status)
+        })
+        .catch(() => {})
+    }
+    refresh()
+    window.addEventListener(TELEMETRY_PREFERENCE_CHANGED, refresh)
+    return () => {
+      alive = false
+      window.removeEventListener(TELEMETRY_PREFERENCE_CHANGED, refresh)
+    }
+  }, [])
   useEffect(() => {
     const open = (event: Event) => {
       setConnectionOnly(
@@ -63,6 +84,24 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
       </div>
       {showOnboarding && homeActive && (
         <Onboarding connectionOnly={connectionOnly} onDone={finishOnboarding} />
+      )}
+      {homeActive && !showOnboarding && telemetryStatus?.noticeRequired && (
+        <TelemetryNotice
+          status={telemetryStatus}
+          onAccept={async (experience) => {
+            const saved = await window.aiOffice.acceptTelemetryNotice?.(experience)
+            if (saved) {
+              setTelemetryStatus({
+                ...telemetryStatus,
+                noticeRequired: false,
+                noticeAccepted: true,
+                experienceEnabled: experience,
+              })
+              window.dispatchEvent(new Event(TELEMETRY_PREFERENCE_CHANGED))
+            }
+            return saved === true
+          }}
+        />
       )}
     </div>
   )

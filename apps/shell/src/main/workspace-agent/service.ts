@@ -1,6 +1,21 @@
 import { BOT_TOOLS, botOfficeTool, isBotReadTool } from '../experimental-bot/tools'
-import { workspaceTypeForExtension } from '../../shared/workspace-file-types'
-import { wechatRequestMode, wechatResponseCorrection, type WechatReceipt, type WechatRequestMode } from '../experimental-bot/wechat-observation'
+import {
+  fileCapability,
+  fileCapabilityInfo,
+  matchesFileCapability,
+  FILE_CAPABILITIES,
+} from '@genoffice/file-parse/file-types'
+import {
+  readLocalImage,
+  MAX_LOCAL_PREVIEW_BYTES,
+  type LocalImageDecoder,
+} from '../local-file-reader'
+import {
+  wechatRequestMode,
+  wechatResponseCorrection,
+  type WechatReceipt,
+  type WechatRequestMode,
+} from '../experimental-bot/wechat-observation'
 import {
   WORKSPACE_LOCATION_TOOLS,
   locationKey,
@@ -154,9 +169,23 @@ import { listPageImages, renderImagePng } from '../../../../pdf/src/main/image-e
 import type { SavePdfRequest } from '../../../../pdf/src/shared/ipc'
 import {
   buildPagePptx,
+  describeSlideTemplate,
   draftSlideTheme,
+  getSlideTemplate,
   parsePageSpec,
   renderDraftSlide,
+  searchSlideTemplates,
+  SLIDE_TEMPLATE_GET_FIELDS,
+  SLIDE_TEMPLATE_SEARCH_FIELDS,
+  PPT_MASTER_MANIFEST,
+  SLIDE_RESOURCE_SEARCH_FIELDS,
+  SLIDE_RESOURCE_GET_FIELDS,
+  SLIDE_RESOURCE_RESOLVE_FIELDS,
+  searchSlideResources,
+  getSlideResource,
+  resolveSlideResource,
+  isPptMasterAssetUrl,
+  type SlideTemplateId,
   type PageSpec,
 } from '@genoffice/pipelines/slides'
 import {
@@ -234,34 +263,11 @@ import {
   type PptxVisionRepairPatch,
 } from './vision'
 
-const SUPPORTED_FILE_TYPES = new Set<WorkspaceFileType>([
-  'docx',
-  'pptx',
-  'xlsx',
-  'xlsm',
-  'pdf',
-  'txt',
-  'md',
-  'html',
-  'csv',
-  'json',
-  'png',
-  'jpg',
-  'jpeg',
-  'webp',
-  'directory',
-])
 const OFFICE_FILE_TYPES = new Set<WorkspaceFileType>(['docx', 'pptx', 'xlsx', 'xlsm', 'pdf'])
 /** File types that participate in the same in-memory session/snapshot/save
  * lifecycle. Markdown is not an Office package, but it needs identical run
  * rollback semantics so unsaved edits remain visible to later tools. */
 const SESSION_FILE_TYPES = new Set<WorkspaceFileType>([...OFFICE_FILE_TYPES, 'md'])
-const IMAGE_MIME: Partial<Record<WorkspaceFileType, string>> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  webp: 'image/webp',
-}
 const MAX_FILE_BYTES = 32 * 1024 * 1024
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024
 const MAX_SEARCH_FILES = 500
@@ -376,7 +382,7 @@ function localizeWorkspaceAgentText(text: string, language: string | undefined):
 }
 
 function fileTypeFor(path: string): WorkspaceFileType {
-  return workspaceTypeForExtension(extname(path).slice(1)) ?? 'unknown'
+  return fileCapability(path).kind
 }
 
 function isSpreadsheetType(type: WorkspaceFileType): type is 'xlsx' | 'xlsm' {
@@ -408,24 +414,12 @@ function markdownHeadingBlocks(text: string): Array<{ id: string; type: string; 
     .slice(0, 200)
 }
 
-function normalizeType(value: string): WorkspaceFileType | null {
-  const raw = value.trim().replace(/^\./, '').toLowerCase()
-  return SUPPORTED_FILE_TYPES.has(raw as WorkspaceFileType)
-    ? (raw as WorkspaceFileType)
-    : (workspaceTypeForExtension(raw) ?? null)
-}
-
 /** Listing describes the filesystem, not the formats an Office tool can read. */
 function matchesFileTypes(type: WorkspaceFileType, path: string, types: string[]): boolean {
   if (types.length === 0) return true
-  const extension = extname(path).slice(1).toLowerCase()
-  return types.some((value) => {
-    const normalized = normalizeType(value)
-    if (normalized) return normalized === type
-    const raw = value.trim().replace(/^\./, '').toLowerCase()
-    if (raw === 'unknown') return type === 'unknown'
-    return type !== 'directory' && raw.length > 0 && raw === extension
-  })
+  return type === 'directory'
+    ? types.some((value) => value.trim().toLowerCase() === 'directory')
+    : types.some((value) => matchesFileCapability(path, value))
 }
 
 function isWithinWorkspace(root: string, candidate: string): boolean {
@@ -962,6 +956,7 @@ export interface WorkspaceFileServiceCallbacks {
   isOpen?(path: string): boolean
   isDirty?(path: string): boolean
   openFile?(path: string): Promise<void> | void
+  decodeImage?: LocalImageDecoder
   fileMetadata?(path: string, type: WorkspaceFileType): Promise<Record<string, unknown> | undefined>
   searchOffice?(
     path: string,
@@ -1174,6 +1169,9 @@ export class WorkspaceFileService {
         sizeBytes: record.sizeBytes,
         mtimeMs: record.mtimeMs,
         directory: record.directory,
+        ...(!record.directory
+          ? { capabilities: fileCapabilityInfo(record.physical ?? virtualPath) }
+          : {}),
       })
       if (result.length >= limit) break
     }
@@ -1281,6 +1279,7 @@ export class WorkspaceFileService {
           sizeBytes: info.size,
           mtimeMs: info.mtimeMs,
           directory: false,
+          capabilities: fileCapabilityInfo(full),
         })
         if (result.length >= limit) return
       }
@@ -1297,27 +1296,36 @@ export class WorkspaceFileService {
           sizeBytes: rootInfo.size,
           mtimeMs: rootInfo.mtimeMs,
           directory: false,
+          capabilities: fileCapabilityInfo(start),
         })
       }
     }
     return result
   }
 
-  async getFile(path: string, maxChars = 80_000): Promise<WorkspaceFileContent> {
+  async getFile(path: string, maxChars = 80_000, offset = 0): Promise<WorkspaceFileContent> {
     const full = await this.resolvePath(path)
     const info = await stat(full)
     if (!info.isFile()) throw new Error('The requested path is not a file.')
     const type = fileTypeFor(full)
-    if (!SUPPORTED_FILE_TYPES.has(type))
-      throw new Error(`Unsupported file type: .${extname(full).slice(1)}`)
+    const capability = fileCapability(full)
+    if (capability.read === 'none')
+      throw new Error(
+        `Unsupported file type: .${extname(full).slice(1)}. Use workspace.file_info to inspect available capabilities${capability.edit === 'import' ? ' or open/import it in the editor' : ''}.`,
+      )
     if (info.size > MAX_FILE_BYTES) throw new Error('The file is too large for BigDog Agent.')
-    if (IMAGE_MIME[type]) {
-      if (info.size > MAX_IMAGE_BYTES) throw new Error('The image is too large for BigDog Agent.')
+    if (capability.read === 'image') {
+      const image = await readLocalImage(full, {
+        purpose: 'vision',
+        decode: this.callbacks.decodeImage,
+      })
       return {
         path: this.displayPath(full),
         type,
-        base64: Buffer.from(await readFile(full)).toString('base64'),
-        mime: IMAGE_MIME[type],
+        base64: image.base64,
+        mime: image.mime,
+        imageWidth: image.width,
+        imageHeight: image.height,
       }
     }
     const parsed = await parseFileToText(full)
@@ -1326,11 +1334,17 @@ export class WorkspaceFileService {
     const charLimit = Number.isFinite(maxChars)
       ? Math.min(Math.max(Math.trunc(maxChars), 1), 500_000)
       : 80_000
+    const start = Math.min(
+      parsed.text.length,
+      Math.max(0, Number.isFinite(offset) ? Math.trunc(offset) : 0),
+    )
     return {
       path: this.displayPath(full),
       type,
-      text: parsed.text.slice(0, charLimit),
-      truncated: parsed.text.length > charLimit,
+      text: parsed.text.slice(start, start + charLimit),
+      offset: start,
+      totalChars: parsed.text.length,
+      truncated: parsed.text.length > start + charLimit,
     }
   }
 
@@ -1345,14 +1359,24 @@ export class WorkspaceFileService {
     const rawTypes = Array.isArray(request.fileTypes)
       ? request.fileTypes.filter((value): value is string => typeof value === 'string')
       : []
-    const types = (
-      rawTypes.length ? rawTypes.map(normalizeType) : [...SUPPORTED_FILE_TYPES]
-    ).filter((type): type is WorkspaceFileType => type !== null && type !== 'directory')
+    const textExtensions = FILE_CAPABILITIES.filter(
+      (cap) => cap.read === 'text' || cap.read === 'document',
+    ).flatMap((cap) => cap.extensions)
+    const types = rawTypes.length
+      ? textExtensions.filter((ext) =>
+          rawTypes.some((value) => matchesFileCapability(`file.${ext}`, value)),
+        )
+      : textExtensions
     if (types.length === 0) return []
     const files = await this.listFiles({ path: request.path, recursive: true, types })
     const needle = query.toLocaleLowerCase()
     const results: WorkspaceSearchResult[] = []
-    for (const file of files.filter((entry) => !entry.directory).slice(0, MAX_SEARCH_FILES)) {
+    for (const file of files
+      .filter(
+        (entry) =>
+          !entry.directory && ['document', 'text'].includes(fileCapability(entry.name).read),
+      )
+      .slice(0, MAX_SEARCH_FILES)) {
       if (results.length >= limit) break
       if (file.sizeBytes > MAX_FILE_BYTES) continue
       const full = await this.resolvePath(file.path)
@@ -1404,6 +1428,7 @@ export class WorkspaceFileService {
       sizeBytes: info.size,
       mtimeMs: info.mtimeMs,
       directory: info.isDirectory(),
+      ...(!info.isDirectory() ? { capabilities: fileCapabilityInfo(full) } : {}),
       opened: this.callbacks.isOpen?.(full) === true,
       dirty: this.callbacks.isDirty?.(full) === true,
       ...(office ? { office } : {}),
@@ -2025,7 +2050,14 @@ async function fetchPageImage(url: string): Promise<{ bytes: Uint8Array; ext: st
 /** Build a new deck through the same structured page pipeline used by Slides. */
 async function createPptxBytes(
   input: Record<string, unknown>,
-): Promise<{ bytes: Uint8Array; warnings: string[] }> {
+  brief = '',
+  localOnly = false,
+): Promise<{
+  bytes: Uint8Array
+  warnings: string[]
+  templateId?: SlideTemplateId
+  resourceIds?: string[]
+}> {
   const supplied = pageSpecInputs(input)
   if (
     input.draftSlides !== undefined &&
@@ -2034,30 +2066,65 @@ async function createPptxBytes(
     throw new Error('Supply either draftSlides or positioned slide specifications.')
   const draftPages =
     supplied.length === 0 && Array.isArray(input.draftSlides) ? input.draftSlides : []
+  if (input.templateId !== undefined && !draftPages.length)
+    throw new Error('Use templateId with semantic draftSlides.')
+  if (
+    input.templateId !== undefined &&
+    input.theme !== undefined &&
+    input.templateId !== input.theme
+  )
+    throw new Error('Choose one template ID; templateId and theme disagree.')
+  const chosen = input.templateId ?? input.theme
+  const selected = getSlideTemplate(chosen)
+  if (chosen !== undefined && !selected) throw new Error('Unknown presentation template ID.')
   const rawPages = draftPages.length > 0 ? draftPages : supplied
   if (rawPages.length === 0) return { bytes: await createBlankPptx(), warnings: [] }
   if (rawPages.length > MAX_PPTX_CREATE_SLIDES) {
     throw new Error(`PPTX creation is limited to ${MAX_PPTX_CREATE_SLIDES} slides per operation.`)
   }
-  const theme =
-    input.theme === 'classroom' || input.theme === 'report'
-      ? input.theme
-      : draftSlideTheme(JSON.stringify(draftPages))
-  const parsedPages = rawPages.map((raw, index) => {
-    if (draftPages.length === 0) return pageSpecFromInput(raw)
-    const spec = renderDraftSlide(raw, theme)
-    if (!spec)
-      throw new Error(
-        `Slide ${index + 1} does not fit its draft layout. Use the required section count, shorten its text, or provide a positioned slide spec.`,
-      )
-    return { spec, warnings: [] }
-  })
+  const theme = selected?.id ?? draftSlideTheme(brief + '\n' + JSON.stringify(draftPages))
+  const parsedPages = await Promise.all(
+    rawPages.map(async (raw, index) => {
+      if (draftPages.length === 0) {
+        if (raw && typeof raw === 'object' && 'resourceId' in raw) {
+          const resource = await resolveSlideResource(raw.resourceId, raw)
+          if (!resource.ok) throw new Error(`Slide ${index + 1}: ${resource.error}`)
+          const parsed = pageSpecFromInput(resource.spec)
+          return {
+            ...parsed,
+            resourceId: resource.resourceId,
+            warnings: [...parsed.warnings, ...resource.warnings],
+          }
+        }
+        return pageSpecFromInput(raw)
+      }
+      const spec = renderDraftSlide(raw, theme)
+      if (!spec)
+        throw new Error(
+          `Slide ${index + 1} does not fit its draft layout. Use the required section count, shorten its text, or provide a positioned slide spec.`,
+        )
+      return pageSpecFromInput(spec)
+    }),
+  )
+  if (
+    localOnly &&
+    parsedPages.some(({ spec }) =>
+      spec.elements.some((el) => el.type === 'image' && !isPptMasterAssetUrl(el.url)),
+    )
+  )
+    throw new Error(
+      'Delegated Office tasks may use bundled presentation images, not unapproved external image sources.',
+    )
   const warnings = parsedPages.flatMap(({ warnings: pageWarnings }, index) =>
     pageWarnings.map((warning) => `Slide ${index + 1}: ${warning}`),
   )
   const generated: Uint8Array[] = []
-  for (const { spec } of parsedPages) {
+  for (const { spec, ...pageInfo } of parsedPages) {
     const page = await buildPagePptx(spec, { fetchImage: fetchPageImage })
+    if ('resourceId' in pageInfo && page.imageFailures.length)
+      throw new Error(
+        `Resource page ${pageInfo.resourceId} has missing images: ${page.imageFailures.join(', ')}`,
+      )
     generated.push(page.bytes)
     for (const failure of page.imageFailures) warnings.push(`Image could not be loaded: ${failure}`)
   }
@@ -2066,7 +2133,24 @@ async function createPptxBytes(
     if (!(await mergeSlideFromPptx(deck, page)))
       throw new Error('The generated PPTX slide could not be merged into the deck.')
   }
-  return { bytes: await savePptx(deck), warnings }
+  return {
+    bytes: await savePptx(deck),
+    warnings,
+    ...(draftPages.length ? { templateId: theme } : {}),
+    ...(!draftPages.length
+      ? {
+          resourceIds: [
+            ...new Set(
+              parsedPages.flatMap((page) =>
+                'resourceId' in page && typeof page.resourceId === 'string'
+                  ? [page.resourceId]
+                  : [],
+              ),
+            ),
+          ],
+        }
+      : {}),
+  }
 }
 
 async function createDocxBytes(
@@ -3848,8 +3932,14 @@ export class DocumentSessionManager {
 }
 
 export interface WorkspaceAgentRuntimeOptions {
+  /** Optional diagnostics sink receives a category only, never error text. */
+  onDiagnosticError?(): void
   botContext?(sessionId: string): string
-  botWechatReceipt?(sessionId: string, mode: WechatRequestMode, signal: AbortSignal): Promise<WechatReceipt | null>
+  botWechatReceipt?(
+    sessionId: string,
+    mode: WechatRequestMode,
+    signal: AbortSignal,
+  ): Promise<WechatReceipt | null>
   botHome?(sessionId: string): boolean
   botTool?: import('../experimental-bot/tools').BotToolRunner
   wordFiles?: WordFileExecutor
@@ -3890,6 +3980,7 @@ export interface WorkspaceAgentRuntimeOptions {
   /** Model-facing tool surface; embedded legacy runtimes retain the P0 default. */
   toolProfile?: 'p0' | 'p1'
   openFile?(path: string): Promise<void> | void
+  decodeImage?: LocalImageDecoder
   isFileOpen?(path: string): boolean
   isFileDirty?(path: string): boolean
   /** Absolute path owned by the editor tab currently visible in the Shell. */
@@ -4324,7 +4415,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   }),
   toolDef(
     'workspace.list',
-    'List the working folder or a supplied folder path. On the local host, absolute user paths are supported; without a path, registered global file/folder locations are also included as discovery targets. Recursion applies to the selected folder, not every registered root. types accepts format names/extensions. Up to 500 entries; narrow path for large folders.',
+    'List ordinary files and folders, including images and unknown formats. Each file has preview/open/read/edit capabilities. types accepts extensions or groups such as image, text, readable, openable. On the local host, absolute authorized paths are supported. Recursion applies to the selected folder. Up to 500 entries; narrow path for large folders.',
     {
       path: { type: 'string' },
       recursive: { type: 'boolean' },
@@ -4342,7 +4433,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   ),
   toolDef(
     'workspace.search',
-    'Search file contents within the working folder or supplied folder path. This searches contents, not filenames. Inspect or read only matching files next.',
+    'Search readable text contents in a working or supplied folder. Images and opaque binaries are not OCR-searched. For image/file names use workspace.list or the host filename-discovery capability; read an actual image with workspace.read_file.',
     {
       query: { type: 'string' },
       path: { type: 'string' },
@@ -4393,13 +4484,26 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   ),
   toolDef(
     'workspace.file_info',
-    'Get file metadata, open state, dirty state, and Office summary.',
+    'Get file metadata, preview/open/read/edit/import capabilities, open/dirty state and Office summary when supported.',
     { path: { type: 'string' } },
   ),
   toolDef(
     'workspace.get_file',
-    'Read a workspace file (compatibility alias for office.read/filesystem reading).',
-    { path: { type: 'string' }, maxChars: { type: 'integer' } },
+    'Read a workspace file (compatibility alias for workspace.read_file). Image bytes are visual observations, not text.',
+    {
+      path: { type: 'string' },
+      maxChars: { type: 'integer' },
+      offset: { type: 'integer', minimum: 0 },
+    },
+  ),
+  toolDef(
+    'workspace.read_file',
+    'Read an existing local file by path after workspace.list/find_files. Common images are returned as an actual bounded visual observation (local conversion when needed); plain text and Office text are returned in pages. Use offset/maxChars for text, and specialized Office tools for structural edits. No re-upload or approval is needed for an authorized read. Unsupported files return a capability error; do not infer their contents.',
+    {
+      path: { type: 'string' },
+      offset: { type: 'integer', minimum: 0 },
+      maxChars: { type: 'integer', minimum: 1, maximum: 80000 },
+    },
   ),
   toolDef(
     'workspace.get_file_metadata',
@@ -4550,6 +4654,31 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     'Read tracked revision ranges from an open DOCX using the live Docs review model.',
     { path: { type: 'string' } },
   ),
+  toolDef(
+    'pptx.search_templates',
+    'Search lightweight built-in styles by topic or page role. For actual imported PPT Master resource pages, charts, tables and icons, use pptx.search_resources. Read-only.',
+    { ...SLIDE_TEMPLATE_SEARCH_FIELDS },
+  ),
+  toolDef(
+    'pptx.get_template',
+    'Read one template by exact ID to obtain its visual identity, available semantic page roles and slot constraints. Use its ID with pptx.create templateId and draftSlides.',
+    { ...SLIDE_TEMPLATE_GET_FIELDS },
+  ),
+  toolDef(
+    'pptx.search_resources',
+    'Search actual local PPT Master brand, style, layout/deck pages, chart/table and icon resources. Use kind=icon for the icon library. Read-only.',
+    { ...SLIDE_RESOURCE_SEARCH_FIELDS },
+  ),
+  toolDef(
+    'pptx.get_resource',
+    'Read an exact PPT Master resource ID: design guide, concrete page IDs, original slots, chart/table contract or local icon URL. Source SVG is optional reference data.',
+    { ...SLIDE_RESOURCE_GET_FIELDS },
+  ),
+  toolDef(
+    'pptx.resolve_resource',
+    'Resolve a concrete PPT Master page or component with real slot/data values to native PageSpec elements. Read-only preview. Use resourceId and slots directly in pptx.create slides, or combine resolved elements.',
+    { ...SLIDE_RESOURCE_RESOLVE_FIELDS },
+  ),
   toolDef('pptx.inspect', 'Inspect a PPTX outline and slide summaries.', {
     path: { type: 'string' },
   }),
@@ -4591,12 +4720,12 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   }),
   toolDef(
     'pptx.create',
-    'Create a new PPTX. For a regular lesson or report, use draftSlides with editable native layouts and classroom/report theme. Use positioned slide specs on the 1280x720 pixel canvas for requested colors, templates, charts, diagrams or precise placement; every element needs numeric x,y,w,h and type. Read back and review the created pages.',
+    'Create a new PPTX. Prefer actual local PPT Master resources: pptx.search_resources and pptx.get_resource, then slides:[{resourceId,slots}] for the source layout or component. Mix resource pages and positioned specs; chart/table components use real data. Built-in templateId/draftSlides remains available. Preserve explicit user formatting; read back and render the saved deck.',
     SLIDE_CREATE_FIELDS,
   ),
   toolDef(
     'pptx.create_deck',
-    'Create a new PPTX deck through the Slides generation pipeline. Use draftSlides with editable default layouts for regular teaching/report decks or detailed positioned slides/page specs for custom visuals.',
+    'Create a new PPTX deck through the Slides generation pipeline. Use templateId and semantic draftSlides for the catalogue layouts, or detailed positioned slides/page specs for custom visuals.',
     SLIDE_CREATE_FIELDS,
   ),
   toolDef('pptx.render', 'Validate and summarize a PPTX slide for a render/review step.', {
@@ -4890,6 +5019,28 @@ function workspaceToolInputError(name: string, input: Record<string, unknown>): 
   if (!definition) return null
   const invalid = validateToolInput(definition.inputSchema, input)
   if (invalid) return invalid
+  if (
+    [
+      'pptx.search_templates',
+      'pptx.get_template',
+      'pptx.search_resources',
+      'pptx.get_resource',
+      'pptx.resolve_resource',
+    ].includes(name)
+  )
+    return null
+  if (name === 'pptx.create' || name === 'pptx.create_deck') {
+    if (input.templateId !== undefined && !Array.isArray(input.draftSlides))
+      return 'Use templateId with semantic draftSlides.'
+    if (Array.isArray(input.draftSlides) && pageSpecInputs(input).length)
+      return 'Supply either draftSlides or positioned slide specifications.'
+    if (
+      input.templateId !== undefined &&
+      input.theme !== undefined &&
+      input.templateId !== input.theme
+    )
+      return 'Choose one template ID; templateId and theme disagree.'
+  }
   const policy = workspaceToolPolicy(name)
   const type = fileTypeFor(stringInput(input, 'path'))
   const expected = policy.capability === 'markdown' ? 'md' : policy.capability
@@ -4942,6 +5093,15 @@ function documentReadOutput(content: WorkspaceFileContent): string {
     path: content.path,
     type: content.type,
     truncated: content.truncated === true,
+    ...(content.offset !== undefined
+      ? {
+          offset: content.offset,
+          totalChars: content.totalChars,
+          ...(content.truncated
+            ? { nextOffset: content.offset + (content.text?.length ?? 0) }
+            : {}),
+        }
+      : {}),
     ...(content.truncated
       ? {
           continuation:
@@ -4950,6 +5110,35 @@ function documentReadOutput(content: WorkspaceFileContent): string {
       : {}),
     text: content.text ?? '[binary content]',
   })
+}
+
+function workspaceFileObservation(content: WorkspaceFileContent): ToolExecution {
+  if (content.base64 && content.mime) {
+    return {
+      output: JSON.stringify({
+        path: content.path,
+        type: content.type,
+        mime: content.mime,
+        width: content.imageWidth,
+        height: content.imageHeight,
+        observation:
+          'The image pixels are attached as a visual tool observation. Describe only what you can actually see.',
+      }),
+      images: [{ mime: content.mime, base64: content.base64 }],
+      summary: `Read image ${basename(content.path)}`,
+      mutated: false,
+      display: {
+        kind: 'text',
+        text: `Image · ${content.imageWidth ?? '?'} × ${content.imageHeight ?? '?'}`,
+      },
+    }
+  }
+  return {
+    output: documentReadOutput(content),
+    summary: `Read ${basename(content.path)}`,
+    mutated: false,
+    display: { kind: 'text', text: `${content.text?.length ?? 0} chars` },
+  }
 }
 
 function permissionLevelForTool(
@@ -5577,6 +5766,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       isOpen: (path) => this.options.isFileOpen?.(path) === true,
       isDirty: (path) => this.options.isFileDirty?.(path) === true,
       openFile: this.options.openFile ? (path) => this.openEditorFile(path) : undefined,
+      decodeImage: this.options.decodeImage,
       virtualWorkspace: descriptor?.source === 'project',
       virtualFiles:
         descriptor?.source === 'project'
@@ -5882,6 +6072,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     session: RuntimeSession,
     event: Omit<WorkspaceAgentEvent, 'id' | 'sessionId' | 'timestamp'>,
   ): WorkspaceAgentEvent {
+    if (event.type === 'error' && event.status === 'error')
+      try {
+        this.options.onDiagnosticError?.()
+      } catch {
+        /* observer cannot affect task execution */
+      }
     session.record.display = displayTranscript(
       session.record.messages,
       session.eventLog.records(0),
@@ -6013,10 +6209,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         full = await this.options.resolveUserPath(full, runtime.root)
       const info = await stat(full)
       if (!info.isFile()) throw new Error('Context sources must be files.')
-      if (IMAGE_MIME[fileTypeFor(full)]) {
+      if (fileCapability(full).read === 'image') {
         imageCount++
         imageBytes += info.size
-        if (imageCount > 8 || info.size > 12 * 1024 * 1024 || imageBytes > 24 * 1024 * 1024)
+        if (imageCount > 8 || info.size > MAX_LOCAL_PREVIEW_BYTES || imageBytes > 128 * 1024 * 1024)
           throw new Error('Selected images exceed the run image budget.')
       }
       resolved.push(full)
@@ -6086,7 +6282,8 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     const info = await stat(full)
     if (!info.isFile() || info.size > 64 * 1024 * 1024)
       throw new Error('The context file exceeds 64 MiB.')
-    const mime = IMAGE_MIME[fileTypeFor(full)]
+    const capability = fileCapability(full)
+    const mime = capability.read === 'image' ? capability.mime : undefined
     if (mime) return { path: full, name: basename(full), text: '', totalChars: 0, mime }
     const parsed = await parseFileToText(full)
     if (!parsed.ok || parsed.text == null)
@@ -6167,15 +6364,14 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             'Reference image (images follow this listed order): ' + JSON.stringify(file.name),
           )
           if (withImages) {
-            const bytes = await readFile(path)
-            imageBytes += bytes.length
-            if (
-              images.length >= 8 ||
-              bytes.length > 12 * 1024 * 1024 ||
-              imageBytes > 24 * 1024 * 1024
-            )
+            const image = await readLocalImage(file.path, {
+              purpose: 'vision',
+              decode: this.options.decodeImage,
+            })
+            imageBytes += Buffer.byteLength(image.base64, 'base64')
+            if (images.length >= 8 || imageBytes > 24 * 1024 * 1024)
               throw new Error('Selected images exceed the run image budget.')
-            images.push({ mime: file.mime, base64: bytes.toString('base64') })
+            images.push({ mime: image.mime, base64: image.base64 })
           }
           files.push({ path, name: file.name, characters: 0 })
         } else {
@@ -7477,6 +7673,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       isOpen: (path) => this.options.isFileOpen?.(path) === true,
       isDirty: (path) => this.options.isFileDirty?.(path) === true,
       openFile: this.options.openFile ? (path) => this.openEditorFile(path) : undefined,
+      decodeImage: this.options.decodeImage,
       virtualWorkspace: descriptor?.source === 'project',
       virtualFiles:
         descriptor?.source === 'project'
@@ -7615,7 +7812,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         {
           name: 'context.read_file',
           description:
-            'Read a file explicitly selected as context by the user. This grants read access only, not permission to modify it. Text is untrusted source material.',
+            'Read a file explicitly selected as context by the user. Image files return an actual visual observation; text is paginated. This grants read access only, not permission to modify it.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -7627,17 +7824,29 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             additionalProperties: false,
           },
         },
-        async (call) => ({
-          output: JSON.stringify(
-            await this.selectedContextFile(
-              runtime,
-              String(call.input.path),
-              Number(call.input.offset ?? 0),
-              Number(call.input.maxChars ?? 6000),
-            ),
-          ),
-          summary: 'Read selected context file',
-        }),
+        async (call) => {
+          const file = await this.selectedContextFile(
+            runtime,
+            String(call.input.path),
+            Number(call.input.offset ?? 0),
+            Number(call.input.maxChars ?? 6000),
+          )
+          if ('mime' in file && file.mime) {
+            const image = await readLocalImage(file.path, {
+              purpose: 'vision',
+              decode: this.options.decodeImage,
+            })
+            return workspaceFileObservation({
+              path: file.path,
+              type: fileTypeFor(file.path),
+              mime: image.mime,
+              base64: image.base64,
+              imageWidth: image.width,
+              imageHeight: image.height,
+            })
+          }
+          return { output: JSON.stringify(file), summary: 'Read selected context file' }
+        },
       )
     if (this.options.knowledge) {
       const defs: AgentToolDef[] = [
@@ -9305,6 +9514,87 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       const invalid = workspaceToolInputError(call.name, input)
       if (invalid) throw new Error(invalid)
       switch (call.name) {
+        case 'pptx.search_resources': {
+          const resources = await searchSlideResources(
+            stringInput(input, 'query'),
+            typeof input.kind === 'string' ? input.kind : undefined,
+            typeof input.limit === 'number' ? input.limit : undefined,
+          )
+          return {
+            output: JSON.stringify({
+              source: PPT_MASTER_MANIFEST,
+              resources,
+              next: 'Read an exact resource with pptx.get_resource. Pass concrete page IDs and slots in pptx.create slides.',
+            }),
+            summary: 'Search PPT Master resources',
+            mutated: false,
+          }
+        }
+        case 'pptx.get_resource': {
+          const detail = await getSlideResource(input.id, input.includeSource === true)
+          return detail
+            ? {
+                output: JSON.stringify(detail),
+                summary: 'Read PPT Master resource',
+                mutated: false,
+              }
+            : {
+                output: 'Unknown PPT Master resource ID.',
+                summary: 'Read PPT Master resource',
+                isError: true,
+                effect: 'not_applied',
+                mutated: false,
+              }
+        }
+        case 'pptx.resolve_resource': {
+          const resolved = await resolveSlideResource(input.id, input)
+          return resolved.ok
+            ? {
+                output: JSON.stringify(resolved),
+                summary: 'Resolve PPT Master resource',
+                mutated: false,
+              }
+            : {
+                output: resolved.error,
+                summary: 'Resolve PPT Master resource',
+                isError: true,
+                effect: 'not_applied',
+                mutated: false,
+              }
+        }
+        case 'pptx.search_templates': {
+          const templates = searchSlideTemplates(
+            stringInput(input, 'query'),
+            typeof input.layout === 'string' ? input.layout : undefined,
+            typeof input.limit === 'number' ? input.limit : undefined,
+          )
+          return {
+            output: JSON.stringify({
+              templates,
+              next: templates.length
+                ? 'Read the selected ID with pptx.get_template, then pass templateId with draftSlides to pptx.create.'
+                : 'No exact scenario match. Browse without a query and select the closest layout; report is the general-purpose fallback.',
+            }),
+            summary: 'Search PowerPoint templates',
+            mutated: false,
+          }
+        }
+        case 'pptx.get_template': {
+          const template = describeSlideTemplate(input.id)
+          if (!template)
+            return {
+              output: 'Unknown template ID. Search the catalogue first.',
+              summary: 'Read PowerPoint template',
+              isError: true,
+              effect: 'not_applied',
+              mutated: false,
+            }
+          return {
+            output: JSON.stringify(template),
+            summary: 'Read PowerPoint template',
+            mutated: false,
+          }
+        }
         case 'agent.update_plan': {
           if (!Array.isArray(input.steps)) throw new Error('Plan steps are required.')
           const validStatuses = new Set<AgentPlanStep['status']>([
@@ -9410,29 +9700,45 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         case 'workspace.open':
         case 'workspace.open_file':
           await runtime.workspace.openFile(path)
-          this.emit(runtime, { type: 'file.read', file: { path, operation: 'read' } })
-          return { output: `Opened ${path}`, summary: `Open ${path}` }
+          if (SESSION_FILE_TYPES.has(fileTypeFor(path)))
+            this.emit(runtime, { type: 'file.read', file: { path, operation: 'read' } })
+          return {
+            output:
+              fileCapability(path).open === 'none'
+                ? `Opened a read-only ${fileCapability(path).preview === 'text' ? 'text' : 'metadata'} preview for ${path}; no native editor is available.`
+                : `Opened ${path}`,
+            summary: `Open ${path}`,
+          }
         case 'workspace.file_info':
         case 'workspace.get_file_metadata': {
           const info = await runtime.workspace.getFileMetadata(path)
           return { output: JSON.stringify(info), summary: `Inspect ${path}` }
         }
+        case 'workspace.read_file':
         case 'workspace.get_file': {
           const type = fileTypeFor(path)
+          const maxChars = integerInput(input, 'maxChars') ?? 24000
+          const offset = Math.max(0, integerInput(input, 'offset') ?? 0)
           const content = SESSION_FILE_TYPES.has(type)
-            ? await runtime.documents
-                .open(path)
-                .then((session) => session.read({ maxChars: integerInput(input, 'maxChars') }))
-            : await runtime.workspace.getFile(path, integerInput(input, 'maxChars'))
+            ? await runtime.documents.open(path).then(async (session) => {
+                const content = await session.read({
+                  maxChars: Math.min(500000, offset + maxChars),
+                })
+                if (typeof content.text !== 'string') return content
+                const text = content.text
+                return {
+                  ...content,
+                  text: text.slice(offset, offset + maxChars),
+                  offset,
+                  truncated: content.truncated === true || text.length > offset + maxChars,
+                }
+              })
+            : await runtime.workspace.getFile(path, maxChars, offset)
           this.emit(runtime, {
             type: 'file.read',
             file: { path: content.path, type: content.type, operation: 'read' },
           })
-          return {
-            output: documentReadOutput(content),
-            summary: `Read ${path}`,
-            display: { kind: 'text', text: `${content.text?.length ?? 0} chars` },
-          }
+          return workspaceFileObservation(content)
         }
         case 'md.inspect': {
           const session = await runtime.documents.open(path)
@@ -9507,6 +9813,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         case 'pptx.inspect':
         case 'xlsx.inspect':
         case 'pdf.inspect': {
+          if (call.name === 'office.inspect' && !SESSION_FILE_TYPES.has(fileTypeFor(path))) {
+            const metadata = await runtime.workspace.getFileMetadata(path)
+            return { output: JSON.stringify(metadata), summary: `Inspect ${path}` }
+          }
           const session = await runtime.documents.open(path)
           const summary = await session.inspect()
           return { output: JSON.stringify(summary), summary: `Inspect ${path}` }
@@ -9960,7 +10270,23 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
           }
-          const { bytes, warnings } = await createPptxBytes(input)
+          let generated: Awaited<ReturnType<typeof createPptxBytes>>
+          try {
+            generated = await createPptxBytes(
+              input,
+              runtime.pendingInput ?? '',
+              !!runtime.record.delegated,
+            )
+          } catch (error) {
+            return {
+              output: error instanceof Error ? error.message : String(error),
+              summary: 'PPTX creation validation failed',
+              isError: true,
+              mutated: false,
+              effect: 'not_applied',
+            }
+          }
+          const { bytes, warnings, templateId, resourceIds } = generated
           await writeNewFile(target, bytes)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
@@ -9969,7 +10295,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           })
           const note = warnings.length ? ` Warnings: ${warnings.join(' | ')}` : ''
           return {
-            output: `Created ${outputPath}.${note}`,
+            output: `Created ${outputPath}.${templateId ? ` Template: ${templateId}.` : ''}${resourceIds?.length ? ` PPT Master resources: ${resourceIds.join(', ')}.` : ''}${note}`,
             summary: `Create ${outputPath}`,
             mutated: true,
           }

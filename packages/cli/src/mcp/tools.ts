@@ -2,6 +2,11 @@ import { z } from 'zod'
 import type { CommandRegistry, OptionDef } from '../registry'
 import type { McpMode } from './run'
 import { READ_UNITS } from '../length-units'
+import {
+  SLIDE_LAYOUT_IDS,
+  SLIDE_TEMPLATE_IDS,
+  SLIDE_RESOURCE_KINDS,
+} from '@genoffice/pipelines/slides/draft-layout'
 import type { JsonSchema } from '../op-catalog'
 import type { TypedKey, TypedSchemas } from './op-schemas'
 
@@ -165,7 +170,7 @@ export const TOOLS: ToolSpec[] = [
     command: 'create',
     images: true,
     description:
-      'Create a .pptx in one call from ops on a blank one-slide deck, or from a deck spec (pages of px-positioned text, shapes and images on a 1280x720 canvas; guide slides spec). This is the path for a short deck (up to about 5 slides) and whenever the user gives concrete content and no design brief: write the ops or the spec directly, then slides_render to look. Set render=true to get the slide PNGs back in the same call and audit=true for the geometry findings; otherwise run slides_render and slides_audit after. The staged deck_start / deck_page / deck_build flow is for longer or design-sensitive presentations a person will present. Give exactly one of ops or spec.',
+      'Create PPTX from ops or a 1280x720 deck spec. Prefer slides_search_resources and slides_resolve_resource for source layouts, native charts/tables and icons. Use deck_start/deck_page/deck_build for longer decks. Give exactly one of ops or spec; set render/audit to verify.',
     fixed: ['--type', 'pptx'],
     options: [
       {
@@ -342,6 +347,89 @@ export const TOOLS: ToolSpec[] = [
     description:
       'Consistency checks on an .xlsx: formula errors, formulas not evaluated, missing sheet references, broken defined names, chart references, number overflow; one finding per issue.',
     positionals: [{ key: 'file', description: 'path of the .xlsx' }],
+  },
+  {
+    name: 'slides_search_templates',
+    command: 'slides',
+    verb: 'templates',
+    readOnly: true,
+    description:
+      'Search the offline PowerPoint template catalogue by topic, audience, scenario or preferred page role. Returns compact template IDs and layout recommendations.',
+    options: [
+      'query',
+      { key: 'layout', choices: SLIDE_LAYOUT_IDS },
+      { key: 'limit', kind: 'integer' },
+    ],
+  },
+  {
+    name: 'slides_search_resources',
+    command: 'slides',
+    verb: 'resources',
+    readOnly: true,
+    description:
+      'Search actual offline PPT Master resources by topic and kind, including layout pages, charts, tables and icons.',
+    options: [
+      'query',
+      { key: 'kind', choices: SLIDE_RESOURCE_KINDS },
+      { key: 'limit', kind: 'integer' },
+    ],
+  },
+  {
+    name: 'slides_get_resource',
+    command: 'slides',
+    verb: 'resources',
+    readOnly: true,
+    description:
+      'Read an exact resource: source design, page IDs, typed slots, native component contract or local icon URL.',
+    options: [
+      { key: 'id', option: 'resource-id', required: true },
+      { key: 'include_source', option: 'include-source' },
+    ],
+  },
+  {
+    name: 'slides_resolve_resource',
+    command: 'slides',
+    verb: 'resource-page',
+    readOnly: true,
+    description:
+      'Instantiate a concrete PPT Master resource into native PageSpec elements using real slots/data. Use the returned spec with create_pptx or deck_page.',
+    options: [
+      { key: 'id', option: 'resource-id', required: true },
+      {
+        key: 'draft',
+        kind: 'inline-json',
+        required: true,
+        description:
+          '{slots: {...}} for a layout page; {data: {...}, box?: {x,y,w,h}} for a component.',
+      },
+    ],
+  },
+  {
+    name: 'slides_get_template',
+    command: 'slides',
+    verb: 'templates',
+    readOnly: true,
+    description:
+      'Read one local presentation template by its catalogue ID, including palette, typography and semantic page-slot constraints.',
+    options: [{ key: 'id', option: 'template-id', choices: SLIDE_TEMPLATE_IDS, required: true }],
+  },
+  {
+    name: 'slides_template_page',
+    command: 'slides',
+    verb: 'template-page',
+    readOnly: true,
+    description:
+      'Resolve a semantic page draft with the selected template to a native 1280x720 PageSpec. Read slides_get_template first. The returned spec can be passed to deck_page or checked by the existing Slides pipeline.',
+    options: [
+      { key: 'id', option: 'template-id', choices: SLIDE_TEMPLATE_IDS, required: true },
+      {
+        key: 'draft',
+        kind: 'inline-json',
+        required: true,
+        description:
+          'Object with layout, title and sections [{heading,text}], following the selected template role. Photo pages also need an explicit image source.',
+      },
+    ],
   },
   {
     name: 'slides_read',

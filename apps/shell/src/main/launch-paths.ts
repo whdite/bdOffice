@@ -1,37 +1,14 @@
 import { existsSync } from 'node:fs'
+import { EDITOR_FILE_EXTENSIONS, OPENABLE_FILE_EXTENSIONS } from '@genoffice/file-parse/file-types'
 
 /** Every extension the suite opens; also the contract the packaged file
  *  associations must advertise (tests/file-associations.test.ts), so a file
  *  the app accepts is one the OS can send it. */
-export const LAUNCHABLE_EXTS = [
-  'docx',
-  'doc',
-  'dot',
-  'odt',
-  'ott',
-  'hwpx',
-  'hwp',
-  'xlsx',
-  'xlsm',
-  'xls',
-  'csv',
-  'tsv',
-  'ods',
-  'ots',
-  'pptx',
-  'ppt',
-  'odp',
-  'otp',
-  'pdf',
-  'md',
-  'markdown',
-  'txt',
-  'json',
-  'html',
-  'htm',
-] as const
+// Keep the existing Office file associations; explicit app opens also accept
+// image files without changing the operating system's default photo viewer.
+export const LAUNCHABLE_EXTS = EDITOR_FILE_EXTENSIONS
 
-const SUPPORTED_LAUNCH_RE = new RegExp(`\\.(${LAUNCHABLE_EXTS.join('|')})$`, 'i')
+const SUPPORTED_LAUNCH_RE = new RegExp(`\\.(${OPENABLE_FILE_EXTENSIONS.join('|')})$`, 'i')
 const UNSUPPORTED_LAUNCH_RE = /\.(rtf|pps|xlsb|pages|key|numbers)$/i
 
 interface LaunchPayload {

@@ -31,34 +31,10 @@ import { isSameFile, isValidRenameName } from './rename-validation'
 import { PerFolderWatch } from './per-folder-watch'
 import { statPathEntries } from './recent-files'
 import { mkdirDirs } from '@genoffice/electron-utils'
+import { OPENABLE_FILE_EXTENSIONS } from '@genoffice/file-parse/file-types'
 
 /** files the home tree shows; mirrors the shell's open-dialog filter */
-export const TREE_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
-  'docx',
-  'doc',
-  'xlsx',
-  'xlsm',
-  'xls',
-  'csv',
-  'tsv',
-  'ods',
-  'ots',
-  'pptx',
-  'ppt',
-  'odt',
-  'ott',
-  'hwpx',
-  'hwp',
-  'odp',
-  'otp',
-  'pdf',
-  'md',
-  'markdown',
-  'txt',
-  'json',
-  'html',
-  'htm',
-])
+export const TREE_FILE_EXTENSIONS: ReadonlySet<string> = new Set(OPENABLE_FILE_EXTENSIONS)
 
 const HIDDEN_DIR_NAMES = new Set(['node_modules', '__macosx'])
 const HIDDEN_FILE_NAMES = new Set(['thumbs.db', 'desktop.ini'])
@@ -67,6 +43,11 @@ const MD_ASSET_MANIFEST = '.genoffice-assets.json'
 
 export function isSupportedTreeFile(name: string): boolean {
   return TREE_FILE_EXTENSIONS.has(extname(name).slice(1).toLowerCase())
+}
+
+/** Every ordinary file can be listed. Open/read permissions are independent. */
+export function isVisibleTreeFile(name: string): boolean {
+  return !!name.trim()
 }
 
 /** dotfiles, Office lock files, OS junk and the Markdown `assets/` folder stay out of the tree */
@@ -156,7 +137,7 @@ export function listFolder(dir: string, starredPaths: ReadonlySet<string>): Fold
         continue
       }
       folders.push({ path, name: d.name, mtimeMs, hasSubfolders: hasVisibleSubfolder(path) })
-    } else if (d.isFile() && !isHiddenEntry(dir, d.name, false) && isSupportedTreeFile(d.name)) {
+    } else if (d.isFile() && !isHiddenEntry(dir, d.name, false) && isVisibleTreeFile(d.name)) {
       filePaths.push(path)
     }
   }

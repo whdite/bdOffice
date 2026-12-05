@@ -1,68 +1,55 @@
 # 大狗Office Privacy
 
-Last updated: August 26, 2026
+Last updated: December 5, 2026
 
 大狗Office opens, edits, and saves documents locally. Document editing does not
 upload files to 大狗Office. AI features require a network connection and send
 requests only when you use them.
 
-## Usage analytics
+## Desktop usage statistics
 
-Usage analytics is enabled by default in packaged official builds, including
-the initial app launch before the onboarding notice is shown. Onboarding
-explains what is collected and where to turn it off.
+An in-app notice explains the two independent types of statistics before any
+desktop statistics are transmitted. Only marked packaged builds report; source,
+development, test and headless runs never transmit these packets.
 
-You can disable reporting at any time under **Settings → General → Send
-anonymous usage statistics**. An explicit opt-out is remembered and stops all
-subsequent analytics events.
+### Basic version statistics
 
-### Events and parameters
+After the notice is acknowledged, the app reports once per version. The receipt
+contains the app version, OS generation, architecture, CPU family, logical-core
+bucket and memory bucket. A locally generated random installation secret is used
+to derive a different pseudonym for each version. The secret is not transmitted,
+and the pseudonym is not constructed from hardware identifiers. This measures
+installations per version, not unique people. Failed delivery is retried on a
+later launch with the same pseudonym so the server can deduplicate it. Basic
+version statistics are independent of the optional experience-plan switch.
 
-When enabled, the app sends these events:
+### Optional experience improvement plan
 
-- `install_first_launch` — marks the first analytics-enabled use of a newly
-  assigned anonymous `client_id`; used for retention cohorts
-- `app_launch` — no event-specific parameter
-- `file_open` — `ext`, the file extension such as `docx` or `xlsx`
-- `file_new` — `kind`, one of `docx`, `xlsx`, `pptx`, `md`, or `pdf`
+The checkbox is off by default. If you choose to join, the app additionally
+reports once per launch using a separate version-scoped pseudonym. The report
+includes the device buckets, the operating system's country/region preference
+(which may differ from your physical location), and bounded counts of predefined
+error categories from the preceding seven days. Time is recorded by the server
+at hourly granularity; the app does not send precise location or a client time
+zone. No raw error message, stack trace or log is sent.
 
-Every event includes:
+You can stop future optional reports anytime in **Settings → General → Experience
+improvement plan**. Disabling clears pending optional error counts and rotates
+the optional identity if you join again. It does not change the per-version
+basic statistics described above.
 
-- `app_version`
-- `platform`
-- `os_version`
-- `ui_lang`
-- a per-process `session_id` derived from the process start time
-- `engagement_time_msec` with the fixed value `100`
+## Destination and retention
 
-When available, the payload also includes `country_id`, the two-letter country
-code from the operating system's regional locale. This can differ from the
-user's physical location.
+Reports go over HTTPS only to `bdoffice.deepthink-x.com/api/telemetry`. The
+statistics endpoint does not use or store IP addresses, user agents, cookies or
+account identities. Network infrastructure necessarily receives connection
+metadata to deliver HTTPS. No third-party analytics service is used for desktop
+statistics. Basic version records are retained for up to 365 days and optional
+launch/error records for up to 90 days; the dashboard exposes aggregate counts
+and distributions, not individual installations.
 
-The Google Analytics 4 payload also uses a random install UUID as `client_id`.
-The country code is sent through GA4's country-only `user_location` field; the
-app does not send a city or region. Neither identifier is an API key or an
-email address.
+## Data not collected
 
-## Network information
-
-Events are sent to Google Analytics 4 using the Measurement Protocol over
-HTTPS. As the HTTPS recipient, Google necessarily sees the connection's public
-IP address and transport metadata, and may use them for coarse geolocation and
-security or spam-abuse processing. 大狗Office does not add an IP address to the
-event payload.
-
-## Data not collected by analytics
-
-大狗Office analytics never sends:
-
-- document content
-- file names
-- file paths
-- AI provider API keys
-- email addresses
-
-The analytics metadata is injected only into packaged official builds and is
-not part of this repository. Source builds and forks without that packaged
-metadata install a no-op tracker and send no usage analytics; all features work
-the same.
+No hardware serial number, MAC address, username, account/email, exact CPU model,
+precise location, file name/path, document contents, prompt, API key, raw error
+message, log or stack trace is included in these reports.

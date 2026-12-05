@@ -6,6 +6,7 @@ import { pdfToText } from './pdf'
 import { pptToText } from './ppt'
 import { pptxToText } from './pptx'
 import { xlsxToText } from './xlsx'
+import { capabilityForExtension } from './file-types'
 
 export type ParsedFileKind = 'text' | 'image' | 'unsupported'
 
@@ -18,27 +19,6 @@ export interface ParsedFile {
 }
 
 /** No text extraction for images: callers read raw bytes and go multimodal (see @genoffice/ai-provider images support) */
-const IMAGE_MIMES: Record<string, string> = {
-  png: 'image/png',
-  jpg: 'image/jpeg',
-  jpeg: 'image/jpeg',
-  gif: 'image/gif',
-  webp: 'image/webp',
-}
-
-const TEXT_EXTS = new Set([
-  'txt',
-  'md',
-  'markdown',
-  'csv',
-  'tsv',
-  'json',
-  'xml',
-  'html',
-  'htm',
-  'log',
-  'py',
-])
 
 const FATAL_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
 // windows-1252 maps every byte, so this fallback can never fail
@@ -99,10 +79,12 @@ export async function parseFileToText(
   opts: ParseFileOptions = {},
 ): Promise<ParsedFile> {
   const ext = extname(filePath).slice(1).toLowerCase()
-  const imageMime = IMAGE_MIMES[ext]
-  if (imageMime) return { ok: true, kind: 'image', mime: imageMime }
+  const capability = capabilityForExtension(ext)
+  if (capability.parser === 'image') return { ok: true, kind: 'image', mime: capability.mime }
+  if (capability.parser === 'none')
+    return { ok: false, kind: 'unsupported', error: `Unsupported file type: .${ext || 'unknown'}` }
   try {
-    if (TEXT_EXTS.has(ext)) {
+    if (capability.parser === 'plain') {
       const text = decodeTextBytes(await readFile(filePath))
       if (text === null) {
         return {

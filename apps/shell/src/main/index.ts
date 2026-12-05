@@ -195,14 +195,11 @@ import botTrayIcon from '../../build/icon.png?asset'
 import { registerOfficeCoordinator } from './office-coordinator'
 import { registerUserSkillsIpc } from './user-cli'
 import {
-  ANALYTICS_ENABLED_KEY,
-  analyticsEnabledFrom,
-  createAnalytics,
-  ensureAnalyticsClientState,
-  extractPackagedAnalyticsKeys,
-  markAnalyticsFirstLaunchSent,
-} from './analytics'
-import type { Analytics, AnalyticsKeys } from './analytics'
+  DesktopTelemetry,
+  collectDeviceBuckets,
+  firstPartyTelemetryPost,
+} from './desktop-telemetry'
+import type { TelemetryErrorCode } from '../shared/telemetry-protocol'
 import { handleDroppedFiles } from './dropped-files'
 import { QuitIntent } from './quit-intent'
 import { checkBigDogRelease } from './bigdog-releases'
@@ -408,6 +405,14 @@ import {
   XLSX_RE,
   renameStaysInApp,
 } from './app-routing'
+import {
+  fileCapability,
+  OPENABLE_FILE_EXTENSIONS,
+  IMAGE_FILE_EXTENSIONS,
+  DIRECT_VISION_MIMES,
+  FILE_FILTER_GROUPS,
+} from '@genoffice/file-parse/file-types'
+import { openFilePreview, decodeLocalImage } from './file-preview'
 import { isSameFileCaseRename, pdfSaveAsTarget, isValidRawRenameName } from './rename-validation'
 import {
   FolderWatcher,
@@ -833,71 +838,54 @@ function currentAiPanelPrefs(): AiPanelPrefs {
   return cachedAiPanelPrefs
 }
 
-// ---- anonymous usage analytics (see src/main/analytics.ts) ----
-// Stays a no-op until initAnalytics() runs at startup; keyless builds
-// (source/forks) keep the no-op forever, so every track() call is safe.
-
-let analytics: Analytics = { active: false, track: () => {} }
-
-let cachedAnalyticsEnabled: boolean | null = null
-
-function analyticsEnabled(): boolean {
-  cachedAnalyticsEnabled ??= analyticsEnabledFrom(readAppSettings(APP_SETTINGS_PATH()))
-  return cachedAnalyticsEnabled
+// ---- disclosed first-party version statistics and opt-in experience plan ----
+let usageTelemetry: DesktopTelemetry | undefined
+function desktopTelemetry() {
+  if (usageTelemetry) return usageTelemetry
+  let reportingBuild = false
+  if (app.isPackaged && process.env.GENOFFICE_E2E !== '1')
+    try {
+      const pkg = JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8'))
+      reportingBuild = pkg.bigdogTelemetry?.schema === 1
+    } catch {
+      /* no official reporting marker */
+    }
+  usageTelemetry = new DesktopTelemetry({
+    statePath: join(app.getPath('userData'), 'telemetry-state.json'),
+    version: app.getVersion(),
+    reportingBuild,
+    showNotice: process.env.GENOFFICE_E2E !== '1',
+    device: () => collectDeviceBuckets(process.getSystemVersion()),
+    region: () => app.getLocaleCountryCode(),
+    post: firstPartyTelemetryPost(new URL('/api/telemetry', BIGDOG_WEBSITE_URL).href),
+  })
+  return usageTelemetry
 }
-
-function resolveAnalyticsKeys(): AnalyticsKeys | null {
-  // Only packaged extraMetadata is authoritative. Source/dev runs never read
-  // runtime credentials and therefore remain a strict no-op.
-  if (!app.isPackaged) return null
+function diagnosticError(code: TelemetryErrorCode) {
+  usageTelemetry?.recordError(code)
+}
+function initDesktopTelemetry() {
   try {
-    return extractPackagedAnalyticsKeys(
-      JSON.parse(readFileSync(join(app.getAppPath(), 'package.json'), 'utf8')),
-      app.isPackaged,
+    desktopTelemetry().start()
+  } catch {
+    /* statistics cannot block startup */
+  }
+  app.on('render-process-gone', (_event, _contents, details) => {
+    if (details.reason === 'clean-exit') return
+    diagnosticError(
+      details.reason === 'oom'
+        ? 'renderer_oom'
+        : details.reason === 'crashed'
+          ? 'renderer_crash'
+          : 'renderer_exit',
     )
-  } catch {
-    return null
-  }
-}
-
-function persistAnalyticsPreference(enabled: boolean): boolean {
-  const previous = cachedAnalyticsEnabled
-  // Change the in-memory gate before touching disk. The synchronous atomic
-  // write prevents another event from being handled in between.
-  cachedAnalyticsEnabled = enabled
-  try {
-    writeAppSettings(APP_SETTINGS_PATH(), { [ANALYTICS_ENABLED_KEY]: enabled })
-    return true
-  } catch (error) {
-    cachedAnalyticsEnabled = previous
-    throw error
-  }
-}
-
-function initAnalytics(): void {
-  try {
-    let clientState: ReturnType<typeof ensureAnalyticsClientState> | null = null
-    const getClientState = () => (clientState ??= ensureAnalyticsClientState(APP_SETTINGS_PATH()))
-    analytics = createAnalytics({
-      keys: resolveAnalyticsKeys(),
-      getClientId: () => getClientState().clientId,
-      isEnabled: analyticsEnabled,
-      shouldTrackFirstLaunch: () => getClientState().firstLaunchPending,
-      onFirstLaunchSent: () => markAnalyticsFirstLaunchSent(APP_SETTINGS_PATH()),
-      // Country-only approximation from OS regional settings. This avoids an
-      // IP lookup while populating GA4's built-in Country dimension.
-      getCountryCode: () => app.getLocaleCountryCode(),
-      // evaluated per event: ui_lang follows live language switches
-      baseParams: () => ({
-        app_version: app.getVersion(),
-        platform: process.platform,
-        os_version: process.getSystemVersion(),
-        ui_lang: currentLang(),
-      }),
-    })
-  } catch {
-    // analytics must never block startup
-  }
+  })
+  app.on('child-process-gone', (_event, details) => {
+    if (details.reason !== 'clean-exit')
+      diagnosticError(details.type === 'GPU' ? 'gpu_exit' : 'child_exit')
+  })
+  // A monitor does not intercept exceptions or change Node's crash policy.
+  process.on('uncaughtExceptionMonitor', () => diagnosticError('main_exception'))
 }
 
 const tMain = createI18n({
@@ -4079,7 +4067,11 @@ function getMobileRemote() {
     () =>
       createMobileHostDependencies({
         bot: getExperimentalBot,
-        preview: createMobilePreview(userData, app.isPackaged ? process.execPath : undefined),
+        preview: createMobilePreview(
+          userData,
+          app.isPackaged ? process.execPath : undefined,
+          decodeLocalImage,
+        ),
         authorizeWrite: (id) => mobileOwnership().ensure(id),
         transfer: async (method, params) => {
           const handoff = mobileRemote?.mounted?.remote?.handoff
@@ -4260,14 +4252,8 @@ async function observeBoundFileTaskTarget(sessionId: string, target: TaskTargetV
 async function openTaskArtifact(sessionId: string, artifactId: string): Promise<void> {
   const profile = app.getPath('userData'),
     artifact = sessionStoreFor(profile).resultArtifact(taskId(sessionId), taskId(artifactId))
-  const extension = extname(artifact.name).toLowerCase()
-  const image = ['.png', '.jpg', '.jpeg', '.webp'].includes(extension)
-  if (
-    !['.docx', '.xlsx', '.xlsm', '.pptx', '.pdf', '.md', '.txt', '.html', '.csv', '.json'].includes(
-      extension,
-    ) &&
-    !image
-  )
+  const capability = fileCapability(artifact.name)
+  if (capability.open === 'none' && capability.preview === 'metadata')
     throw new Error('Unsupported result file.')
   const directory = join(profile, 'agent-session-previews')
   mkdirSync(directory, { recursive: true })
@@ -4278,9 +4264,16 @@ async function openTaskArtifact(sessionId: string, artifactId: string): Promise<
     throw new Error('Invalid result copy directory.')
   const target = join(directory, `${randomUUID()}-${basename(artifact.name)}`)
   writeFileSync(target, artifact.bytes, { flag: 'wx' })
-  if (image) {
-    const error = await shell.openPath(target)
-    if (error) throw new Error('The result image could not be opened.')
+  if (capability.open === 'image' || capability.open === 'none') {
+    if (
+      !openFilePreview(
+        target,
+        String(currentLang()).toLowerCase().startsWith('zh'),
+        shellWindow ?? undefined,
+        false,
+      )
+    )
+      throw new Error('The result file could not be previewed.')
   } else if (!openDocumentPath(target)) throw new Error('The result file could not be opened.')
 }
 
@@ -4527,6 +4520,8 @@ function getWorkspaceAgentRuntime(): WorkspaceAgentRuntimeInstance {
     },
     userDataPath: app.getPath('userData'),
     toolProfile: 'p1',
+    onDiagnosticError: () => diagnosticError('agent_run_failed'),
+    decodeImage: decodeLocalImage,
     wordFiles: new WordFileExecutor(bundledCliRunner()),
     readAiSettings: readWorkspaceAiSettings,
     runtimeProvider: () => getRuntimeProviderManager().activeProvider(),
@@ -5028,13 +5023,7 @@ function ensureFileIndexer(): FileIndexer | null {
   return fileIndexer
 }
 
-const SEARCH_EXT_FAMILY: Record<string, readonly string[]> = {
-  docx: ['docx', 'doc', 'dot', 'odt', 'ott', 'hwpx', 'hwp'],
-  xlsx: ['xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'ods', 'ots'],
-  pptx: ['pptx', 'ppt', 'odp', 'otp'],
-  md: ['md', 'markdown', 'txt', 'json'],
-  html: ['html', 'htm'],
-}
+const SEARCH_EXT_FAMILY = FILE_FILTER_GROUPS
 
 /** one recursive watcher per tree root; follows the save-folder setting and the added folders */
 function ensureFolderWatchers(): void {
@@ -5606,32 +5595,7 @@ function createShellWindow(): void {
  * Single source of truth for the open-dialog filter. Legacy .ppt and .doc/.dot
  * route through their editors' conversion paths.
  */
-const OPEN_DIALOG_EXTENSIONS = [
-  'docx',
-  'doc',
-  'dot',
-  'xlsx',
-  'xlsm',
-  'xls',
-  'csv',
-  'tsv',
-  'ods',
-  'ots',
-  'pptx',
-  'ppt',
-  'odt',
-  'hwpx',
-  'hwp',
-  'odp',
-  'otp',
-  'pdf',
-  'md',
-  'markdown',
-  'txt',
-  'json',
-  'html',
-  'htm',
-]
+const OPEN_DIALOG_EXTENSIONS = OPENABLE_FILE_EXTENSIONS
 
 function notifyUnsupportedFile(filePath: string): void {
   const ext = extname(filePath).slice(1).toLowerCase() || basename(filePath)
@@ -5679,12 +5643,7 @@ function registerDroppedFilesIpc(): void {
 
 /** the single router: extension decides which module owns the file; false = nothing opened */
 function openDocumentPath(filePath: string): boolean {
-  const opened = routeDocumentPath(filePath)
-  if (opened) {
-    // extension only — never the file name or path
-    analytics.track('file_open', { ext: extname(filePath).slice(1).toLowerCase() })
-  }
-  return opened
+  return routeDocumentPath(filePath)
 }
 
 /**
@@ -5708,6 +5667,20 @@ function openGeneratedDocument(filePath: string): boolean {
 
 function routeDocumentPath(filePath: string): boolean {
   if (!existsSync(filePath)) return false
+  const capability = fileCapability(filePath)
+  if (capability.open === 'image' || capability.open === 'none') {
+    const opened = openFilePreview(
+      filePath,
+      String(currentLang()).toLowerCase().startsWith('zh'),
+      shellWindow ?? undefined,
+    )
+    if (opened) {
+      recordRecentFile(filePath)
+      return true
+    }
+    notifyUnsupportedFile(filePath)
+    return false
+  }
   // a detached editor window already shows this file — focus it, never a second copy
   if (focusDetachedByPath(filePath)) return true
   if (!tabManager) return false
@@ -5801,7 +5774,6 @@ async function newSheetTab(recoverAs?: string): Promise<void> {
     tabManager?.openSheetsTab(backingPath)
     startQueuedWorkbookNudge()
     // no recent-file entry yet: there is no user-visible file until it is saved
-    analytics.track('file_new', { kind: 'xlsx' })
   } catch (err) {
     console.warn('[shell] temp workbook create failed, writing to the default folder:', err)
     try {
@@ -5810,7 +5782,6 @@ async function newSheetTab(recoverAs?: string): Promise<void> {
       // route directly (not via openDocumentPath) so creating a sheet emits
       // only file_new — the file_open event is reserved for opening existing files
       routeDocumentPath(suggestedPath)
-      analytics.track('file_new', { kind: 'xlsx' })
     } catch (fallbackErr) {
       console.warn(
         '[shell] blank workbook create failed, opening in-memory blank tab:',
@@ -5839,7 +5810,6 @@ function surfaceNewTabError(err: unknown): void {
 function newDocTab(): void {
   try {
     bindPendingDir('doc', tabManager?.openDocsTab(undefined, { newBlank: true }))
-    analytics.track('file_new', { kind: 'docx' })
   } catch (err) {
     surfaceNewTabError(err)
   }
@@ -5851,7 +5821,6 @@ function openBlankDocsTabForMcp(): number {
   const tabId = tabManager.openDocsTab(undefined, { newBlank: true })
   const view = tabManager.docsTabs().find((t) => t.id === tabId)
   if (!view) throw new Error('the new document tab could not be opened')
-  analytics.track('file_new', { kind: 'docx' })
   return view.webContents.id
 }
 
@@ -5884,7 +5853,6 @@ async function openBlankSheetsTabForMcp(): Promise<number> {
   // action only after Univer mounts, so a single push can land in the void on a
   // cold start and leave the tab sitting on a blank in-memory workbook.
   startQueuedWorkbookNudge()
-  analytics.track('file_new', { kind: 'xlsx' })
   return view.webContents.id
 }
 
@@ -5940,14 +5908,12 @@ function openBlankSlidesTabForMcp(): number {
   const tabId = tabManager.openSlidesTab()
   const view = tabManager.slidesTabs().find((t) => t.id === tabId)
   if (!view) throw new Error('the new presentation tab could not be opened')
-  analytics.track('file_new', { kind: 'pptx' })
   return view.webContents.id
 }
 
 function newSlideTab(): void {
   try {
     bindPendingDir('slide', tabManager?.openSlidesTab())
-    analytics.track('file_new', { kind: 'pptx' })
   } catch (err) {
     surfaceNewTabError(err)
   }
@@ -5956,7 +5922,6 @@ function newSlideTab(): void {
 function newMarkdownTab(): void {
   try {
     bindPendingDir('markdown', tabManager?.openMarkdownTab())
-    analytics.track('file_new', { kind: 'md' })
   } catch (err) {
     surfaceNewTabError(err)
   }
@@ -5965,7 +5930,6 @@ function newMarkdownTab(): void {
 function newHtmlTab(): void {
   try {
     bindPendingDir('html', tabManager?.openHtmlTab())
-    analytics.track('file_new', { kind: 'html' })
   } catch (err) {
     surfaceNewTabError(err)
   }
@@ -5985,7 +5949,6 @@ async function newPdfTab(): Promise<void> {
     // route directly (not via openDocumentPath) so creating a pdf emits only
     // file_new — same as the blank workbook above
     routeDocumentPath(filePath)
-    analytics.track('file_new', { kind: 'pdf' })
   } catch (err) {
     surfaceNewTabError(err)
   }
@@ -6338,6 +6301,14 @@ function registerHomeIpc(): void {
         { name: tm('filterPdf'), extensions: ['pdf'] },
         { name: tm('filterMarkdown'), extensions: ['md', 'markdown', 'txt', 'json'] },
         { name: tm('filterHtml'), extensions: ['html', 'htm'] },
+        {
+          name: String(currentLang()).toLowerCase().startsWith('zh') ? '图像' : 'Images',
+          extensions: IMAGE_FILE_EXTENSIONS,
+        },
+        {
+          name: String(currentLang()).toLowerCase().startsWith('zh') ? '所有文件' : 'All files',
+          extensions: ['*'],
+        },
       ],
       properties: ['openFile', 'multiSelections'],
     })
@@ -6764,11 +6735,24 @@ function registerHomeIpc(): void {
     if (logPath) shell.showItemInFolder(logPath)
   })
 
-  ipcMain.handle(HOME_CHANNELS.getAnalyticsEnabled, (): boolean => analyticsEnabled())
+  ipcMain.handle(HOME_CHANNELS.getAnalyticsEnabled, (event): boolean => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    return desktopTelemetry().status().experienceEnabled
+  })
 
-  ipcMain.handle(HOME_CHANNELS.setAnalyticsEnabled, (_event, enabled: unknown): boolean => {
+  ipcMain.handle(HOME_CHANNELS.setAnalyticsEnabled, (event, enabled: unknown): boolean => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
     if (typeof enabled !== 'boolean') return false
-    return persistAnalyticsPreference(enabled)
+    return desktopTelemetry().setExperience(enabled)
+  })
+  ipcMain.handle(HOME_CHANNELS.getTelemetryStatus, (event) => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    return desktopTelemetry().status()
+  })
+  ipcMain.handle(HOME_CHANNELS.acceptTelemetryNotice, (event, experience: unknown) => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    if (typeof experience !== 'boolean') return false
+    return desktopTelemetry().acceptNotice(experience)
   })
 
   ipcMain.handle(HOME_CHANNELS.getAiPanelPrefs, (): AiPanelPrefs => currentAiPanelPrefs())
@@ -7044,7 +7028,7 @@ function assertWorkspaceAgentSender(sender: WebContents): void {
 const MAX_AGENT_IMAGES = 8
 const MAX_AGENT_IMAGE_BYTES = 12 * 1024 * 1024
 const MAX_AGENT_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024
-const AGENT_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const AGENT_IMAGE_MIMES = new Set(DIRECT_VISION_MIMES)
 const AGENT_REFERENCE_KINDS = new Set<WorkspaceAgentReference['kind']>([
   'workspace',
   'file',
@@ -9326,10 +9310,10 @@ app.whenReady().then(async () => {
   currentLang()
   // native menus/dialogs/scrollbars follow the persisted theme from first paint
   nativeTheme.themeSource = currentTheme()
-  initAnalytics()
-  analytics.track('app_launch')
+  initDesktopTelemetry()
   startSheetsCaptureServer()
   releaseMonitor = new ReleaseMonitor(currentUpdateChannel(), checkBigDogRelease, (status) => {
+    if (status?.phase === 'error') diagnosticError('update_check_failed')
     if (shellWindow && !shellWindow.isDestroyed())
       shellWindow.webContents.send(HOME_CHANNELS.bigDogReleaseChanged, status)
   })

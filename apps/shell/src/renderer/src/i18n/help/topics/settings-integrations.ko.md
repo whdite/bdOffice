@@ -17,7 +17,7 @@
 
 ## 일반
 
-- **익명 사용 통계 보내기** — 기본적으로 켜져 있습니다. Google Analytics 4를 사용해 공개 IP 주소와 전송 메타데이터를 보내며, 문서 내용이나 파일 이름은 수집하지 않고, 각 이벤트는 ".docx 열음" 같은 유형만 담습니다. 여기서 언제든지 끌 수 있습니다.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **AI 사이드바 위치**(왼쪽 또는 오른쪽), **AI 패널 글자 크기**, **AI 채팅 맞춤법 검사**.
 - **새 문서에서 AI 패널 열기** — 꺼져 있으면 새 문서가 패널을 접힌 상태로 시작하고, 한 번만 클릭하면 열립니다.
 - **모든 문서 자동 저장** 는 모든 편집기에서 자동 저장을 기본으로 켭니다. 특정 창에 대해서는 여전히 끌 수 있습니다.

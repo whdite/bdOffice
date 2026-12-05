@@ -142,12 +142,6 @@ export function Onboarding({ onDone, connectionOnly = false }: OnboardingProps) 
                   <summary>{bigDogCopy(lang).credits}</summary>
                   <p>{bigDogCopy(lang).attribution}</p>
                 </details>
-                <div className="onb-consent">
-                  <span className="onb-consent-copy">
-                    <span className="onb-consent-title">{t('setAnalytics')}</span>
-                    <span className="onb-consent-desc">{t('setAnalyticsDesc')}</span>
-                  </span>
-                </div>
               </>
             )}
             {index === 2 && (

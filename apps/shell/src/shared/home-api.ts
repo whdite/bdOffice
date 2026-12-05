@@ -1,3 +1,4 @@
+import type { TelemetryStatus } from './telemetry-protocol'
 import type {
   AiChatResponse,
   AiModelListRequest,
@@ -438,7 +439,7 @@ export interface HomeApi {
   onUpdateStateChanged(handler: (state: UpdateUiState) => void): () => void
   /** whether the first-run onboarding has been completed or skipped (persisted in userData/app-settings.json) */
   onboardingSeen(): Promise<boolean>
-  /** mark onboarding done; analytics remains enabled unless separately opted out */
+  /** mark onboarding done; the separate telemetry notice controls reporting */
   setOnboardingSeen(choice?: OnboardingChoice): Promise<boolean>
   connectionSetup: ConnectionSetupApi
   /** current UI theme preference (persisted in userData/app-settings.json) */
@@ -487,10 +488,12 @@ export interface HomeApi {
   clearMcpLogs(): Promise<void>
   /** reveal the MCP log file in the file manager (created empty when missing) */
   openMcpLogFile(): Promise<void>
-  /** whether anonymous usage statistics are enabled (default true in official builds) */
+  /** Legacy API name: optional experience diagnostics, off until consent. */
   getAnalyticsEnabled(): Promise<boolean>
   /** persist an explicit analytics opt-in or opt-out */
   setAnalyticsEnabled(enabled: boolean): Promise<boolean>
+  getTelemetryStatus?(): Promise<TelemetryStatus>
+  acceptTelemetryNotice?(experience: boolean): Promise<boolean>
   /** name on comments and tracked changes; `value` is the stored override ('' = use `fallback`, the OS account) */
   getAuthorName(): Promise<AuthorNameSetting>
   getLegacyImportPrompt(): Promise<boolean>
@@ -776,6 +779,8 @@ export const HOME_CHANNELS = {
   openMcpLogFile: 'home:open-mcp-log-file',
   getAnalyticsEnabled: 'home:get-analytics-enabled',
   setAnalyticsEnabled: 'home:set-analytics-enabled',
+  getTelemetryStatus: 'home:get-telemetry-status',
+  acceptTelemetryNotice: 'home:accept-telemetry-notice',
   getAuthorName: 'home:get-author-name',
   getLegacyImportPrompt: 'home:get-legacy-import-prompt',
   setLegacyImportPrompt: 'home:set-legacy-import-prompt',

@@ -17,7 +17,7 @@
 
 ## Общие
 
-- **Отправлять анонимную статистику использования** — включено по умолчанию. Используется Google Analytics 4; отправляются ваш публичный IP и транспортные метаданные, а содержимое документов и имена файлов не собираются никогда, и каждое событие несёт только тип вроде «открыт .docx». Отключить можно здесь в любой момент.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **Положение боковой панели ИИ** (слева или справа), **Размер текста панели ИИ** и **Проверка орфографии в чате ИИ**.
 - **Открывать панель ИИ в новых документах** — выключено, новый документ начинается со свёрнутой панелью, в один клик.
 - **Автосохранение всех документов** включает автосохранение по умолчанию в каждом редакторе; для одного окна его по-прежнему можно выключить.

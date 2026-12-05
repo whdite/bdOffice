@@ -1,22 +1,7 @@
 import type { AgentContextUsage, AgentImage, AgentMessage } from '@genoffice/agent-core'
+import type { FileKind, FileCapabilityInfo } from '@genoffice/file-parse/file-types'
 
-export type WorkspaceFileType =
-  | 'docx'
-  | 'pptx'
-  | 'xlsx'
-  | 'xlsm'
-  | 'pdf'
-  | 'txt'
-  | 'md'
-  | 'html'
-  | 'csv'
-  | 'json'
-  | 'png'
-  | 'jpg'
-  | 'jpeg'
-  | 'webp'
-  | 'directory'
-  | 'unknown'
+export type WorkspaceFileType = FileKind
 
 export interface WorkspaceDescriptor {
   id: string
@@ -59,6 +44,7 @@ export interface WorkspaceFileEntry {
   directory: boolean
   /** A physical path registered for global discovery rather than a child of this working folder. */
   registered?: boolean
+  capabilities?: FileCapabilityInfo
 }
 
 export interface WorkspaceFileContent {
@@ -68,6 +54,10 @@ export interface WorkspaceFileContent {
   base64?: string
   mime?: string
   truncated?: boolean
+  offset?: number
+  totalChars?: number
+  imageWidth?: number
+  imageHeight?: number
 }
 
 export interface WorkspaceFileMetadata extends WorkspaceFileEntry {

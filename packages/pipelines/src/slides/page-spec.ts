@@ -11,20 +11,26 @@
  * this module stays testable in plain Node and usable from the genoffice CLI.
  */
 import {
+  addChart,
   addElement,
   addPicture,
+  addTable,
   createBlankPptx,
   editPictureSrcRect,
+  editTableCellText,
+  editTableStyle,
   openPptx,
   promoteSlideBackground,
   savePptx,
   type Paragraph,
   type TextElement,
   type TextRun,
+  type NewChartKind,
 } from '@genoffice/pptx-engine'
 import { buildRenderSlide, EMU_PER_PX_96, type FontMetricsProvider } from '@genoffice/pptx-render'
 import { coverCropFractions } from './cover-crop'
 import { parseLenientJson } from './lenient-json'
+import { isPptMasterAssetUrl, loadPptMasterImage } from './ppt-master-resources'
 
 export const SPEC_CANVAS_W = 1280
 export const SPEC_CANVAS_H = 720
@@ -37,7 +43,9 @@ const MAX_TEXT_LEN = 4000
 const INLINE_IMAGE_URL_RE = /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i
 
 export function isSupportedImageSourceUrl(value: string): boolean {
-  return /^https?:\/\//i.test(value) || INLINE_IMAGE_URL_RE.test(value)
+  return (
+    /^https?:\/\//i.test(value) || INLINE_IMAGE_URL_RE.test(value) || isPptMasterAssetUrl(value)
+  )
 }
 
 /** Preset geometries the spec may use; unknown kinds fall back to rect instead of emitting invalid prst XML. */
@@ -67,6 +75,7 @@ const SHAPE_KINDS = new Set([
 
 export interface SpecRun {
   text: string
+  lang?: string
   sizePt?: number
   bold?: boolean
   italic?: boolean
@@ -101,6 +110,8 @@ export interface SpecShape extends SpecBase {
   flipH?: boolean
   /** mirror vertically; a `line` box draws bottom-left to top-right */
   flipV?: boolean
+  /** DrawingML preset shape adjustments, such as a rounded panel's radius. */
+  adjustments?: Record<string, number>
 }
 
 export interface SpecText extends SpecBase {
@@ -114,7 +125,44 @@ export interface SpecImage extends SpecBase {
   url: string
 }
 
-export type SpecElement = SpecShape | SpecText | SpecImage
+export interface SpecChart extends SpecBase {
+  type: 'chart'
+  kind: NewChartKind
+  barDir?: 'bar' | 'col'
+  title?: string
+  categories: string[]
+  series: Array<{ name: string; values: number[] }>
+  colorScheme?: string[]
+  legendPos?: 'b' | 't' | 'r' | 'l' | 'none'
+}
+
+export interface SpecTable extends SpecBase {
+  type: 'table'
+  cells: string[][]
+  header?: boolean
+  columnWidths?: number[]
+  font?: string
+  sizePt?: number
+  headerFill?: string
+  headerColor?: string
+  bodyColor?: string
+}
+
+export type SpecElement = SpecShape | SpecText | SpecImage | SpecChart | SpecTable
+const CHART_KINDS = new Set<NewChartKind>([
+  'bar',
+  'barStacked',
+  'barPercentStacked',
+  'line',
+  'area',
+  'pie',
+  'doughnut',
+  'scatter',
+  'radar',
+  'comboBarLine',
+  'pie3D',
+  'bar3D',
+])
 
 export interface PageSpec {
   background?: string
@@ -122,6 +170,21 @@ export interface PageSpec {
 }
 
 const EMU_PER_PT = 12700
+
+function textLanguage(value: unknown): string | undefined {
+  return typeof value === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,3}$/i.test(value)
+    ? value
+    : undefined
+}
+
+// Generated text does not inherit a meaningful locale from a blank deck. The
+// native renderer and PowerPoint use language tags for East Asian line breaks.
+function inferTextLanguage(text: string): string | undefined {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja-JP'
+  if (/\p{Script=Hangul}/u.test(text)) return 'ko-KR'
+  if (/\p{Script=Han}/u.test(text)) return 'zh-CN'
+  return undefined
+}
 
 function asRecord(v: unknown): Record<string, unknown> {
   return v && typeof v === 'object' ? (v as Record<string, unknown>) : {}
@@ -236,6 +299,7 @@ export function parsePageSpecObject(
         const sizePt = num(rr.sizePt)
         runs.push({
           text: t,
+          ...(textLanguage(rr.lang) ? { lang: textLanguage(rr.lang) } : {}),
           ...(sizePt ? { sizePt: Math.min(Math.max(sizePt, 6), 160) } : {}),
           ...(rr.bold === true ? { bold: true } : {}),
           ...(rr.italic === true ? { italic: true } : {}),
@@ -303,7 +367,7 @@ export function parsePageSpecObject(
         typeof el.url === 'string'
           ? el.url.trim().replace(/^https?:\/\//i, (scheme) => scheme.toLowerCase())
           : ''
-      if (!/^https?:\/\//.test(url) && !(opts.localImages && url)) {
+      if (!/^https?:\/\//.test(url) && !isPptMasterAssetUrl(url) && !(opts.localImages && url)) {
         warnings.push(`element ${i}: image url must be http(s), dropped`)
         continue
       }
@@ -313,6 +377,114 @@ export function parsePageSpecObject(
       }
       images += 1
       keep({ type: 'image', url, ...base }, i)
+      continue
+    }
+
+    if (type === 'chart') {
+      const kind = el.kind as NewChartKind
+      const categories = el.categories
+      const series = el.series
+      if (
+        !CHART_KINDS.has(kind) ||
+        !Array.isArray(categories) ||
+        categories.length < 1 ||
+        categories.length > 100 ||
+        !categories.every((v) => typeof v === 'string') ||
+        !Array.isArray(series) ||
+        !series.length ||
+        series.length > 12 ||
+        !series.every((v) => {
+          const s = asRecord(v)
+          return (
+            typeof s.name === 'string' &&
+            Array.isArray(s.values) &&
+            s.values.length === categories.length &&
+            s.values.every((n) => typeof n === 'number' && Number.isFinite(n))
+          )
+        })
+      )
+        return {
+          ok: false,
+          error: `element ${i}: invalid native chart data; supply real categories and matching finite series`,
+        }
+      if (
+        ['pie', 'doughnut', 'pie3D'].includes(kind) &&
+        (series.length !== 1 || (series as SpecChart['series'])[0]!.values.some((v) => v < 0))
+      )
+        return { ok: false, error: `element ${i}: a pie chart needs one nonnegative series` }
+      const colorScheme = Array.isArray(el.colorScheme)
+        ? el.colorScheme
+            .map(normColor)
+            .filter((c): c is string => !!c)
+            .slice(0, 24)
+        : []
+      const legendPos = el.legendPos
+      keep(
+        {
+          type: 'chart',
+          ...base,
+          kind,
+          categories: categories.map((v) => v.slice(0, 300)),
+          series: (series as SpecChart['series']).map((s) => ({
+            name: s.name.slice(0, 300),
+            values: s.values,
+          })),
+          ...(el.barDir === 'bar' || el.barDir === 'col' ? { barDir: el.barDir } : {}),
+          ...(typeof el.title === 'string' ? { title: el.title.slice(0, 500) } : {}),
+          ...(colorScheme.length ? { colorScheme } : {}),
+          ...(legendPos === 'b' ||
+          legendPos === 't' ||
+          legendPos === 'r' ||
+          legendPos === 'l' ||
+          legendPos === 'none'
+            ? { legendPos }
+            : {}),
+        },
+        i,
+      )
+      continue
+    }
+
+    if (type === 'table') {
+      const cells = el.cells
+      if (
+        !Array.isArray(cells) ||
+        !cells.length ||
+        cells.length > 30 ||
+        !Array.isArray(cells[0]) ||
+        !cells[0].length ||
+        cells[0].length > 16 ||
+        !cells.every(
+          (row) =>
+            Array.isArray(row) &&
+            row.length === cells[0]!.length &&
+            row.every(
+              (v) => typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)),
+            ),
+        )
+      )
+        return { ok: false, error: `element ${i}: supply a rectangular grid of real table values` }
+      const widths = el.columnWidths
+      const sizePt = num(el.sizePt)
+      keep(
+        {
+          type: 'table',
+          ...base,
+          cells: (cells as unknown[][]).map((row) => row.map((v) => String(v).slice(0, 1000))),
+          header: el.header !== false,
+          ...(Array.isArray(widths) &&
+          widths.length === cells[0].length &&
+          widths.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+            ? { columnWidths: widths as number[] }
+            : {}),
+          ...(typeof el.font === 'string' ? { font: el.font.slice(0, 80) } : {}),
+          ...(sizePt ? { sizePt: Math.min(24, Math.max(8, sizePt)) } : {}),
+          ...(normColor(el.headerFill) ? { headerFill: normColor(el.headerFill) } : {}),
+          ...(normColor(el.headerColor) ? { headerColor: normColor(el.headerColor) } : {}),
+          ...(normColor(el.bodyColor) ? { bodyColor: normColor(el.bodyColor) } : {}),
+        },
+        i,
+      )
       continue
     }
 
@@ -355,6 +527,15 @@ export function parsePageSpecObject(
       }
       const paragraphs = parseParagraphs(el.paragraphs)
       const valign = el.valign
+      const adjustments = Object.fromEntries(
+        Object.entries(asRecord(el.adjustments)).filter(
+          ([name, value]) =>
+            /^adj\d*$/.test(name) &&
+            typeof value === 'number' &&
+            Number.isFinite(value) &&
+            Math.abs(value) <= 1000000,
+        ),
+      ) as Record<string, number>
       keep(
         {
           type: 'shape',
@@ -366,6 +547,7 @@ export function parsePageSpecObject(
           ...(valign === 'top' || valign === 'middle' || valign === 'bottom' ? { valign } : {}),
           ...(el.flipH === true ? { flipH: true } : {}),
           ...(el.flipV === true ? { flipV: true } : {}),
+          ...(Object.keys(adjustments).length ? { adjustments } : {}),
         },
         i,
       )
@@ -508,8 +690,10 @@ async function growTextBoxesToContent(
 
 function toEngineParagraphs(paragraphs: SpecParagraph[]): Paragraph[] {
   return paragraphs.map((p) => {
+    const inferredLanguage = inferTextLanguage(p.runs.map((r) => r.text).join(''))
     const runs: TextRun[] = p.runs.map((r) => ({
       text: r.text,
+      ...(r.lang || inferredLanguage ? { lang: r.lang || inferredLanguage } : {}),
       ...(r.sizePt ? { fontSize: r.sizePt } : {}),
       ...(r.bold ? { bold: true } : {}),
       ...(r.italic ? { italic: true } : {}),
@@ -518,6 +702,9 @@ function toEngineParagraphs(paragraphs: SpecParagraph[]): Paragraph[] {
     }))
     return {
       runs,
+      ...(runs.some((run) => /^(zh|ja|ko)(-|$)/i.test(run.lang ?? ''))
+        ? { eaLnBrk: true, hangingPunct: false }
+        : {}),
       ...(p.align ? { align: p.align } : {}),
       ...(p.lineSpacingPct ? { lineHeight: p.lineSpacingPct } : {}),
       ...(p.spaceBeforePt !== undefined ? { spaceBefore: p.spaceBeforePt } : {}),
@@ -540,7 +727,7 @@ export async function buildPagePptx(
   canvasW = SPEC_CANVAS_W,
 ): Promise<{ bytes: Uint8Array; imageFailures: string[]; imageWarnings: string[] }> {
   const opened = await openPptx(await createBlankPptx())
-  const slide = opened.deck.slides[0]!
+  let slide = opened.deck.slides[0]!
   const scale = opened.deck.size.cx / canvasW
   const toEmu = (px: number) => Math.round(px * scale)
   const anchorOf = (
@@ -553,13 +740,16 @@ export async function buildPagePptx(
 
   const imageFailures: string[] = []
   const imageWarnings: string[] = []
-  const fetched = new Map<string, { bytes: Uint8Array; ext: string } | null>()
+  const fetched = new Map<string, { bytes: Uint8Array; ext: string; attribution?: string } | null>()
   await Promise.all(
     [
       ...new Set(spec.elements.filter((e) => e.type === 'image').map((e) => (e as SpecImage).url)),
     ].map(async (url) => {
       try {
-        fetched.set(url, await deps.fetchImage(url))
+        fetched.set(
+          url,
+          isPptMasterAssetUrl(url) ? await loadPptMasterImage(url) : await deps.fetchImage(url),
+        )
       } catch {
         fetched.set(url, null)
       }
@@ -587,7 +777,13 @@ export async function buildPagePptx(
         imageFailures.push(el.url)
         continue
       }
-      const pic = addPicture(opened, slide, { bytes: img.bytes, ext: img.ext, offset })
+      const pic = addPicture(opened, slide, {
+        bytes: img.bytes,
+        ext: img.ext,
+        offset,
+        ...(isPptMasterAssetUrl(el.url) && img.ext === 'svg' ? { trustedSvg: true } : {}),
+        ...(img.attribution ? { descr: img.attribution } : {}),
+      })
       if (!pic) {
         imageFailures.push(el.url)
         continue
@@ -601,6 +797,78 @@ export async function buildPagePptx(
           if (warning) imageWarnings.push(warning)
         }
       }
+      continue
+    }
+    if (el.type === 'chart') {
+      const inserted = addChart(opened, 0, {
+        kind: el.kind,
+        categories: el.categories,
+        series: el.series,
+        offset,
+        ...(el.barDir ? { barDir: el.barDir } : {}),
+        ...(el.title ? { title: el.title } : {}),
+        ...(el.colorScheme ? { colorScheme: el.colorScheme } : {}),
+        ...(el.legendPos ? { legendPos: el.legendPos } : {}),
+      })
+      if (!inserted) throw new Error('Native chart insertion failed')
+      slide = inserted.slide
+      continue
+    }
+    if (el.type === 'table') {
+      const cols = el.cells[0]!.length
+      const total = el.columnWidths?.reduce((a, b) => a + b, 0)
+      const result = addTable(opened, 0, {
+        rows: el.cells.length,
+        cols,
+        offset,
+        ...(total
+          ? {
+              colWidthsEmu: el.columnWidths!.map((w) =>
+                Math.max(1, Math.round((offset.cx * w) / total)),
+              ),
+            }
+          : {}),
+      })
+      if (!result) throw new Error('Native table insertion failed')
+      slide = result.slide
+      for (const [row, values] of el.cells.entries())
+        for (const [col, value] of values.entries()) {
+          const header = el.header !== false && row === 0
+          if (
+            !editTableCellText(
+              slide,
+              result.elementId,
+              row,
+              col,
+              toEngineParagraphs([
+                {
+                  runs: [
+                    {
+                      text: value,
+                      sizePt: el.sizePt ?? 13,
+                      font: el.font ?? 'Arial',
+                      bold: header,
+                      color: header ? (el.headerColor ?? '#334155') : (el.bodyColor ?? '#0F172A'),
+                    },
+                  ],
+                },
+              ]),
+            )
+          )
+            throw new Error('Native table cell insertion failed')
+        }
+      editTableStyle(slide, result.elementId, {
+        firstRow: el.header !== false,
+        bandRow: false,
+        shadingColor: '#FFFFFF',
+        borderColor: '#CBD5E1',
+        borderWidthEmu: EMU_PER_PT,
+      })
+      if (el.header !== false)
+        editTableStyle(slide, result.elementId, {
+          shadingColor: el.headerFill ?? '#F1F5F9',
+          cells: Array.from({ length: cols }, (_, col) => ({ row: 0, col })),
+        })
       continue
     }
     if (el.type === 'text') {
@@ -626,6 +894,7 @@ export async function buildPagePptx(
         : {}),
       ...(el.flipH ? { flipH: true } : {}),
       ...(el.flipV ? { flipV: true } : {}),
+      ...(el.adjustments ? { adjustments: el.adjustments } : {}),
       ...(el.paragraphs ? { paragraphs: toEngineParagraphs(el.paragraphs) } : {}),
       ...(el.paragraphs
         ? { bodyPr: { wrap: 'square', anchor: anchorOf(el.valign, 'ctr'), insetsEmu: zeroInsets } }

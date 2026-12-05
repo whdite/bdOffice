@@ -17,7 +17,7 @@
 
 ## 一般
 
-- **匿名の使用状況統計を送信** — 既定で有効です。Google Analytics 4 を使用し、公開 IP アドレスと通信メタデータを送信します。文書の内容やファイル名は収集されず、各イベントが持つのは「.docx を開いた」のような種類だけです。ここでいつでも無効にできます。
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **AI サイドバーの位置**（左または右）、**AI パネルの文字サイズ**、**AI チャットのスペルチェック**。
 - **新しいドキュメントで AI パネルを開く** — オフにすると、新しいドキュメントはパネルを折りたたんだ状態で始まり、ワンクリックで開けます。
 - **すべてのドキュメントを自動保存** は、すべてのエディターで自動保存を既定で有効にします。ウィンドウ単位で無効にすることもできます。

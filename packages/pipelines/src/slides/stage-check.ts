@@ -12,6 +12,18 @@ export function pageText(spec: PageSpec): string {
   const parts: string[] = []
   for (const el of spec.elements) {
     if (el.type === 'image') continue
+    if (el.type === 'chart') {
+      parts.push(
+        el.title ?? '',
+        ...el.categories,
+        ...el.series.flatMap((s) => [s.name, ...s.values.map(String)]),
+      )
+      continue
+    }
+    if (el.type === 'table') {
+      parts.push(...el.cells.flat())
+      continue
+    }
     for (const p of el.paragraphs ?? []) for (const r of p.runs) parts.push(r.text)
   }
   return parts.join('\n')
@@ -26,6 +38,16 @@ export function pageColors(spec: PageSpec): string[] {
   add(spec.background)
   for (const el of spec.elements) {
     if (el.type === 'image') continue
+    if (el.type === 'chart') {
+      for (const color of el.colorScheme ?? []) add(color)
+      continue
+    }
+    if (el.type === 'table') {
+      add(el.headerFill)
+      add(el.headerColor)
+      add(el.bodyColor)
+      continue
+    }
     if (el.type === 'shape') {
       add(el.fill)
       add(el.stroke?.color)

@@ -40,6 +40,8 @@ import { ProviderLogo } from './provider-logos'
 import { bigDogCopy } from './bigdog-copy'
 import { BigDogWebsiteLink } from './BigDogWebsiteLink'
 import { onboardingCopy, openOnboarding } from './onboarding-copy'
+import { telemetryCopy, TELEMETRY_PREFERENCE_CHANGED } from './telemetry-copy'
+import type { TelemetryStatus } from '../../shared/telemetry-protocol'
 import { EnvironmentPanel } from './settings/EnvironmentPanel'
 import { RemotePanel } from './settings/RemotePanel'
 import { environmentCopy } from '../../shared/environment-copy'
@@ -1136,7 +1138,9 @@ export function SettingsModal({
   const [legacyImportPrompt, setLegacyImportPrompt] = useState(true)
   const [pdfDefaultZoom, setPdfDefaultZoom] = useState<PdfDefaultZoom>('width')
   const [saveDir, setSaveDir] = useState('')
-  const [analyticsOn, setAnalyticsOn] = useState(true)
+  const [analyticsOn, setAnalyticsOn] = useState(false)
+  const [telemetryStatus, setTelemetryStatus] = useState<TelemetryStatus | null>(null)
+  const usageCopy = telemetryCopy(lang)
   const [analyticsSaving, setAnalyticsSaving] = useState(false)
   const [autoSaveOn, setAutoSaveOn] = useState(false)
   const [aiPrefs, setAiPrefs] = useState<AiPanelPrefs>(DEFAULT_AI_PANEL_PREFS)
@@ -1189,8 +1193,17 @@ export function SettingsModal({
       if (alive && dir) setSaveDir(dir)
     })
     void window.aiOffice.getAnalyticsEnabled?.().then((on) => {
-      if (alive) setAnalyticsOn(on !== false)
+      if (alive) setAnalyticsOn(on === true)
     })
+    void window.aiOffice
+      .getTelemetryStatus?.()
+      .then((status) => {
+        if (alive) {
+          setTelemetryStatus(status)
+          setAnalyticsOn(status.experienceEnabled)
+        }
+      })
+      .catch(() => {})
     void window.aiOffice.getAutoSaveDefault?.().then((v) => {
       if (alive) setAutoSaveOn(v.on)
     })
@@ -1707,23 +1720,48 @@ export function SettingsModal({
                 <div className="set-field">
                   <div className="set-field-text">
                     <div className="set-field-stack">
-                      <div className="set-field-label">{t('setAnalytics')}</div>
-                      <div className="set-field-desc">{t('setAnalyticsDesc')}</div>
+                      <div className="set-field-label">{usageCopy.basic}</div>
+                      <div className="set-field-desc">{usageCopy.basicDesc}</div>
+                      <div className="set-field-desc">{usageCopy.privacy}</div>
+                      {telemetryStatus?.reportingBuild === false && (
+                        <div className="set-field-desc">{usageCopy.dev}</div>
+                      )}
+                    </div>
+                  </div>
+                  <span className="set-field-desc">{usageCopy.once}</span>
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{usageCopy.plan}</div>
+                      <div className="set-field-desc">{usageCopy.planDesc}</div>
                     </div>
                   </div>
                   <button
                     className="set-switch"
                     role="switch"
                     aria-checked={analyticsOn}
-                    aria-label={t('setAnalytics')}
+                    aria-label={usageCopy.plan}
                     disabled={analyticsSaving}
                     onClick={() => {
                       const next = !analyticsOn
                       setAnalyticsSaving(true)
-                      void window.aiOffice
-                        .setAnalyticsEnabled(next)
+                      const save =
+                        telemetryStatus &&
+                        !telemetryStatus.noticeAccepted &&
+                        window.aiOffice.acceptTelemetryNotice
+                          ? window.aiOffice.acceptTelemetryNotice(next)
+                          : window.aiOffice.setAnalyticsEnabled(next)
+                      void save
                         .then((persisted) => {
-                          if (persisted) setAnalyticsOn(next)
+                          if (persisted) {
+                            setAnalyticsOn(next)
+                            void window.aiOffice
+                              .getTelemetryStatus?.()
+                              .then(setTelemetryStatus)
+                              .catch(() => {})
+                            window.dispatchEvent(new Event(TELEMETRY_PREFERENCE_CHANGED))
+                          }
                         })
                         .catch(() => setGeneralFeedback({ kind: 'err', text: uiCopy.saveFailed }))
                         .finally(() => setAnalyticsSaving(false))

@@ -27,7 +27,11 @@ export default defineConfig({
     // Sandboxed preload scripts cannot require arbitrary npm packages at
     // runtime, so the drop-open bridge and the measurement-unit channels
     // must be bundled, not externalized.
-    plugins: [externalizeDepsPlugin({ exclude: ['@genoffice/electron-utils', '@genoffice/ui'] })],
+    plugins: [
+      externalizeDepsPlugin({
+        exclude: ['@genoffice/electron-utils', '@genoffice/file-parse', '@genoffice/ui'],
+      }),
+    ],
   },
   renderer: {
     plugins: [react()],

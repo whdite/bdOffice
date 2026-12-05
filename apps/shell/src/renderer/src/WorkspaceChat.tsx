@@ -1,4 +1,9 @@
 import { withAttachedSkills } from '@genoffice/agent-core'
+import {
+  fileCapability,
+  fileCapabilityLabel,
+  fileExtension,
+} from '@genoffice/file-parse/file-types'
 import type { SessionContextSelection } from '@genoffice/project-store'
 import { ConversationContextPanel } from './ConversationContextPanel'
 import { RunReviewCard } from './RunReviewCard'
@@ -140,8 +145,8 @@ const FILE_ICON: Record<string, string> = {
 }
 
 export function workspaceFileLabel(entry: ChatReferenceFile): string {
-  if (entry.type === 'unknown') {
-    const extension = /\.([^.]+)$/.exec(entry.name || fileName(entry.path))?.[1]
+  if (entry.type === 'unknown' || entry.type === 'text') {
+    const extension = fileExtension(entry.name || fileName(entry.path))
     return extension && /^[a-z0-9]{1,4}$/i.test(extension) ? extension.toUpperCase() : 'FILE'
   }
   return FILE_ICON[entry.type] ?? entry.type.toUpperCase()
@@ -523,10 +528,27 @@ function FileTreeBranch({
       className="workspace-chat-file"
       style={{ paddingInlineStart: 8 + depth * 12 }}
       onClick={() => onOpen(entry.path)}
-      title={entry.path}
+      title={`${entry.path}\n${fileCapabilityLabel(fileCapability(entry.name || entry.path), zh)}`}
+      data-file-read={fileCapability(entry.name || entry.path).read}
+      data-file-open={fileCapability(entry.name || entry.path).open}
     >
       <span className={`workspace-chat-file-type ${entry.type}`}>{workspaceFileLabel(entry)}</span>
       <span className="workspace-chat-file-name">{entry.name || fileName(entry.path)}</span>
+      {fileCapability(entry.name || entry.path).edit === 'none' && (
+        <small className="file-capability-tag">
+          {fileCapability(entry.name || entry.path).preview === 'metadata'
+            ? zh
+              ? '仅信息'
+              : 'Info'
+            : fileCapability(entry.name || entry.path).preview === 'image'
+              ? zh
+                ? '图像'
+                : 'Image'
+              : zh
+                ? '只读'
+                : 'Read-only'}
+        </small>
+      )}
     </button>
   )
 }

@@ -25,7 +25,11 @@ export default defineConfig({
   },
   preload: {
     // same bundling requirement as main (see comment above)
-    plugins: [externalizeDepsPlugin({ exclude: ['@genoffice/i18n', '@genoffice/electron-utils'] })],
+    plugins: [
+      externalizeDepsPlugin({
+        exclude: ['@genoffice/i18n', '@genoffice/electron-utils', '@genoffice/file-parse'],
+      }),
+    ],
   },
   renderer: {
     plugins: [react()],

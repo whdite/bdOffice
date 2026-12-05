@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { parseFileToText } from '@genoffice/file-parse'
+import { fileCapability } from '@genoffice/file-parse/file-types'
 
 /** larger files are indexed by name and folder only */
 export const MAX_EXTRACT_BYTES = 64 * 1024 * 1024
@@ -26,6 +27,8 @@ function stripMarkup(html: string): string {
 
 export async function extractText(path: string): Promise<Extracted> {
   try {
+    const capability = fileCapability(path)
+    if (capability.read === 'image' || capability.read === 'none') return { kind: 'name-only' }
     const st = await stat(path)
     if (st.size > MAX_EXTRACT_BYTES) return { kind: 'name-only' }
     const ext = extname(path).slice(1).toLowerCase()

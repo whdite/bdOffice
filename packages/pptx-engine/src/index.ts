@@ -2216,6 +2216,9 @@ export interface MergeSlideSource {
   media: Array<{ path: string; bytes: Uint8Array }>
   /** Source layout→master→theme chain parts (used only when the target has no layout) */
   layoutChain: Array<{ path: string; bytes: Uint8Array; rels?: Uint8Array }>
+  /** Native chart dependency graphs, including editable Excel workbooks. */
+  chartParts?: Record<string, string>
+  chartContentTypes?: Record<string, string>
 }
 
 /** Async half of the merge: unzip the source and extract everything the sync half needs. Pure read. */
@@ -2230,7 +2233,13 @@ export async function extractMergeSlideSource(
   if (slideXml == null) return null
   const rels = [...src.readRels(srcSlidePath).values()]
   const media: MergeSlideSource['media'] = []
+  const chartParts: Record<string, string> = {}
+  const chartContentTypes: Record<string, string> = {}
   for (const rel of rels) {
+    if (rel.type.endsWith('/chart') && rel.targetMode !== 'External') {
+      collectPart(src, resolveTarget(srcSlidePath, rel.target), chartParts, chartContentTypes)
+      continue
+    }
     if (!MEDIA_REL_SUFFIXES.some((s) => rel.type.endsWith(s))) continue
     const path = resolveTarget(srcSlidePath, rel.target)
     const bytes = src.readBytes(path)
@@ -2245,7 +2254,14 @@ export async function extractMergeSlideSource(
     const relsBytes = src.readBytes(relsPathFor(p))
     layoutChain.push({ path: p, bytes, ...(relsBytes ? { rels: relsBytes } : {}) })
   }
-  return { srcSlidePath, slideXml, rels, media, layoutChain }
+  return {
+    srcSlidePath,
+    slideXml,
+    rels,
+    media,
+    layoutChain,
+    ...(Object.keys(chartParts).length ? { chartParts, chartContentTypes } : {}),
+  }
 }
 
 /** Sync half of the merge: land an extracted source into the target deck (appended at the end). */
@@ -2257,6 +2273,11 @@ export function mergeSlideFromSource(
   const { deck, archive } = target
   let slideXml = source.slideXml
   const mediaByPath = new Map(source.media.map((m) => [m.path, m.bytes]))
+  const chartPaths =
+    source.chartParts && source.chartContentTypes
+      ? importClipboardParts(archive, source.chartParts, source.chartContentTypes, false)
+      : undefined
+  const relationshipIds = new Map<string, string>()
 
   // Relative Target of an existing target slide's slideLayout (the appended slide reuses the same layout)
   const anchorSlide = opts.layoutFrom ?? deck.slides[deck.slides.length - 1]
@@ -2282,14 +2303,20 @@ export function mergeSlideFromSource(
       ensureDefaultContentType(archive, ext, MIME_BY_EXT[ext] ?? 'application/octet-stream')
       const oldRid = rel.id
       const newRid = nextRid()
-      // Rewrite r:embed / r:link references in the slide XML to the new rId
-      slideXml = slideXml.replace(
-        new RegExp(`(r:(?:embed|link)=")${oldRid}(")`, 'g'),
-        `$1${newRid}$2`,
-      )
+      // Remap once after all relationships are known; sequential replacement
+      // can accidentally rewrite a newly assigned rId a second time.
+      relationshipIds.set(oldRid, newRid)
       const relTarget = '../media/' + destPath.slice('ppt/media/'.length)
       newRelsLines.push(
         `<Relationship Id="${newRid}" Type="${IMAGE_REL_TYPE}" Target="${escapeXmlAttr(relTarget)}"/>`,
+      )
+    } else if (rel.type.endsWith('/chart')) {
+      const landed = chartPaths?.get(resolveTarget(source.srcSlidePath, rel.target))
+      if (!landed) continue
+      const newRid = nextRid()
+      relationshipIds.set(rel.id, newRid)
+      newRelsLines.push(
+        `<Relationship Id="${newRid}" Type="${rel.type}" Target="${escapeXmlAttr(relTargetFromSlide(landed))}"/>`,
       )
     } else if (rel.type.endsWith('/slideLayout')) {
       // Reuse the target's existing layout; the source slide XML doesn't reference the layout's rId (layout lives only in rels),
@@ -2303,6 +2330,10 @@ export function mergeSlideFromSource(
     }
     // notesSlide and others (e.g. comments) are dropped
   }
+
+  slideXml = slideXml.replace(/\br:(embed|link|id)="([^"]+)"/g, (whole, attr, id) =>
+    relationshipIds.has(id) ? `r:${attr}="${relationshipIds.get(id)}"` : whole,
+  )
 
   // Write the new slide XML + rels
   archive.entries.set(newPath, Buffer.from(slideXml, 'utf8'))

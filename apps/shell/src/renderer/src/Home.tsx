@@ -37,6 +37,12 @@ import { markText } from '../../shared/text-marks'
 import { useDismissablePopover, useEscapeToClose } from '@genoffice/ui'
 import { fileCountLabel, visiblePageCount } from './counts'
 import { useI18n } from './locale'
+import {
+  OPENABLE_FILE_EXTENSIONS,
+  FILE_FILTER_GROUPS,
+  fileCapability,
+  fileCapabilityLabel,
+} from '@genoffice/file-parse/file-types'
 import type { I18n, StringKey } from './locale'
 import { SettingsModal } from './SettingsModal'
 import type { SettingsTarget } from './SettingsModal'
@@ -70,8 +76,7 @@ const GREET_ASK_KEYS = [
 /* Formats the open-local card advertises. Too long for the card at any window
    width, so it ellipsizes and a hover ScreenTip carries the full list. Keep in
    sync with the main-process open-dialog filter (OPEN_DIALOG_EXTENSIONS). */
-const OPEN_LOCAL_EXTENSIONS =
-  '.docx / .doc / .dot / .odt / .ott / .hwpx / .hwp / .xlsx / .xlsm / .xls / .csv / .tsv / .ods / .ots / .pptx / .odp / .otp / .pdf / .md / .html'
+const OPEN_LOCAL_EXTENSIONS = OPENABLE_FILE_EXTENSIONS.map((ext) => '.' + ext).join(' / ')
 
 /** drag payload of home file/folder rows (JSON array of absolute paths) */
 const DRAG_PATHS_MIME = 'application/x-genoffice-paths'
@@ -238,16 +243,11 @@ const FILTERS: { key: string; label: StringKey }[] = [
   { key: 'pdf', label: 'filterPdf' },
   { key: 'md', label: 'filterMd' },
   { key: 'html', label: 'filterHtml' },
+  { key: 'image', label: 'filterAll' },
 ]
 
 /** sidebar filter keys that stand for a family of extensions (mirrors recent-files.ts) */
-const FILTER_FAMILY: Record<string, readonly string[]> = {
-  docx: ['docx', 'doc', 'dot', 'odt', 'ott', 'hwpx', 'hwp'],
-  xlsx: ['xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'ods', 'ots'],
-  pptx: ['pptx', 'ppt', 'odp', 'otp'],
-  md: ['md', 'markdown', 'txt', 'json'],
-  html: ['html', 'htm'],
-}
+const FILTER_FAMILY = FILE_FILTER_GROUPS
 
 function matchesFilter(entry: RecentEntry, filter: string): boolean {
   if (filter === 'all') return true
@@ -2157,7 +2157,7 @@ export function Home() {
               <div className="tree-row" key={file.path}>
                 <button
                   className="home-workspace-reference"
-                  title={file.path}
+                  title={`${file.path}\n${fileCapabilityLabel(fileCapability(file.name), /^zh/i.test(lang))}`}
                   onClick={() => void window.aiOffice.openPath(file.path)}
                 >
                   {file.name}
@@ -2184,6 +2184,8 @@ export function Home() {
 
   function renderFileRow(entry: RecentEntry, context: 'global' | 'folder') {
     const isRenaming = renaming?.path === entry.path
+    const capability = fileCapability(entry.name)
+    const zh = String(lang).toLowerCase().startsWith('zh')
     const editable = editableAt(entry.path)
     const canDelete =
       context === 'folder' ? folderSelectedPaths.length === 0 : selectedPaths.length === 0
@@ -2191,6 +2193,10 @@ export function Home() {
       <li className="recent-row" key={entry.path}>
         <div
           className={`recent-item${entry.missing ? ' missing' : ''}`}
+          title={fileCapabilityLabel(capability, zh)}
+          data-file-open={capability.open}
+          data-file-read={capability.read}
+          data-file-edit={capability.edit}
           role="button"
           tabIndex={0}
           draggable={!isRenaming && !entry.missing}
@@ -2236,7 +2242,28 @@ export function Home() {
               }}
             />
           ) : (
-            <span className="recent-name">{entry.name}</span>
+            <span className="recent-name">
+              {entry.name}
+              {capability.edit !== 'native' && (
+                <small className="file-capability-tag">
+                  {capability.edit === 'import'
+                    ? zh
+                      ? '导入'
+                      : 'Import'
+                    : capability.preview === 'image'
+                      ? zh
+                        ? '图像'
+                        : 'Image'
+                      : capability.preview === 'text'
+                        ? zh
+                          ? '文本预览'
+                          : 'Text'
+                        : zh
+                          ? '仅信息'
+                          : 'Info'}
+                </small>
+              )}
+            </span>
           )}
           <span className="recent-path" title={dirOf(entry.path)}>
             {locationLabel(entry.path, roots)}
@@ -2781,7 +2808,11 @@ export function Home() {
                     className={`filter-pill${filter === f.key ? ' active' : ''}`}
                     onClick={() => changeFilter(f.key)}
                   >
-                    {t(f.label)}
+                    {f.key === 'image'
+                      ? String(lang).toLowerCase().startsWith('zh')
+                        ? '图片'
+                        : 'Images'
+                      : t(f.label)}
                   </button>
                 ))}
               </div>
@@ -2921,7 +2952,11 @@ export function Home() {
                       className={`filter-pill${filter === f.key ? ' active' : ''}`}
                       onClick={() => changeFilter(f.key)}
                     >
-                      {t(f.label)}
+                      {f.key === 'image'
+                        ? String(lang).toLowerCase().startsWith('zh')
+                          ? '图片'
+                          : 'Images'
+                        : t(f.label)}
                     </button>
                   ))}
                 </div>

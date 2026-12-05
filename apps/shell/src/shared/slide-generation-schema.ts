@@ -1,3 +1,5 @@
+import { SLIDE_TEMPLATE_IDS, TEXT_SLIDE_LAYOUT_IDS } from '@genoffice/pipelines/slides/draft-layout'
+
 const color = { type: 'string', pattern: '^#?[0-9A-Fa-f]{6}$' }
 const paragraphs = {
   type: 'array',
@@ -17,6 +19,11 @@ const paragraphs = {
             italic: { type: 'boolean' },
             color,
             font: { type: 'string' },
+            lang: {
+              type: 'string',
+              description:
+                'Optional language tag for native text wrapping, such as zh-CN or ja-JP.',
+            },
           },
           required: ['text'],
         },
@@ -38,7 +45,7 @@ export const SLIDE_PAGE_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          type: { type: 'string', enum: ['text', 'shape', 'image'] },
+          type: { type: 'string', enum: ['text', 'shape', 'image', 'chart', 'table'] },
           x: { type: 'number' },
           y: { type: 'number' },
           w: { type: 'number', minimum: 1 },
@@ -48,17 +55,49 @@ export const SLIDE_PAGE_SCHEMA = {
           fill: color,
           url: { type: 'string' },
           valign: { type: 'string', enum: ['top', 'middle', 'bottom'] },
+          kind: {
+            type: 'string',
+            description: 'Native chart kind returned by pptx.resolve_resource.',
+          },
+          categories: { type: 'array', items: { type: 'string' } },
+          series: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                name: { type: 'string' },
+                values: { type: 'array', items: { type: 'number' } },
+              },
+              required: ['name', 'values'],
+            },
+          },
+          cells: { type: 'array', items: { type: 'array', items: { type: 'string' } } },
         },
         required: ['type', 'x', 'y', 'w', 'h'],
         oneOf: [
           { properties: { type: { const: 'text' } }, required: ['paragraphs'] },
           { properties: { type: { const: 'shape' } }, required: ['shape'] },
           { properties: { type: { const: 'image' } }, required: ['url'] },
+          { properties: { type: { const: 'chart' } }, required: ['kind', 'categories', 'series'] },
+          { properties: { type: { const: 'table' } }, required: ['cells'] },
         ],
       },
     },
   },
   required: ['elements'],
+}
+const RESOURCE_PAGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    resourceId: {
+      type: 'string',
+      description: 'Exact concrete pm: resource page or component ID.',
+    },
+    slots: { type: 'object', description: 'Real values keyed by the source slot IDs.' },
+    data: { type: 'object', description: 'Data for a chart/table component.' },
+    box: { type: 'object', description: 'Optional component x,y,w,h in 1280x720 px.' },
+  },
+  required: ['resourceId'],
 }
 export const SLIDE_CREATE_FIELDS = {
   path: { type: 'string' },
@@ -71,9 +110,8 @@ export const SLIDE_CREATE_FIELDS = {
       properties: {
         layout: {
           type: 'string',
-          enum: ['cover', 'explain', 'compare', 'steps', 'practice', 'summary'],
-          description:
-            'Compare uses exactly two sections, steps uses two to four, and cover uses zero to two.',
+          enum: TEXT_SLIDE_LAYOUT_IDS,
+          description: 'Use the semantic role and section limits returned by pptx.get_template.',
         },
         title: { type: 'string' },
         sections: {
@@ -88,9 +126,27 @@ export const SLIDE_CREATE_FIELDS = {
       required: ['layout', 'title', 'sections'],
     },
   },
-  theme: { type: 'string', enum: ['classroom', 'report'] },
-  slides: { type: 'array', minItems: 1, items: SLIDE_PAGE_SCHEMA },
-  pages: { type: 'array', minItems: 1, items: SLIDE_PAGE_SCHEMA },
+  templateId: {
+    type: 'string',
+    enum: SLIDE_TEMPLATE_IDS,
+    description:
+      'Built-in template ID from pptx.search_templates and pptx.get_template; use with draftSlides.',
+  },
+  theme: {
+    type: 'string',
+    enum: SLIDE_TEMPLATE_IDS,
+    description: 'Legacy alias of templateId for semantic drafts.',
+  },
+  slides: {
+    type: 'array',
+    minItems: 1,
+    items: { oneOf: [SLIDE_PAGE_SCHEMA, RESOURCE_PAGE_SCHEMA] },
+  },
+  pages: {
+    type: 'array',
+    minItems: 1,
+    items: { oneOf: [SLIDE_PAGE_SCHEMA, RESOURCE_PAGE_SCHEMA] },
+  },
   spec: SLIDE_PAGE_SCHEMA,
   specJson: {
     type: 'string',

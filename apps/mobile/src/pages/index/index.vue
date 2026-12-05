@@ -22,7 +22,11 @@ import OfficeWebPreview from '../../components/OfficeWebPreview.vue'
 import { MobileBotClient, supportsBotBoard, botError } from '../../lib/bot-board.mjs'
 import MessageContent from '../../components/MessageContent.vue'
 import { createPushRegistration, noticeForAcceptedTask } from '../../lib/task-notice.mjs'
-import { documentFileType, ensureDocumentExtension } from '../../lib/document-file.mjs'
+import {
+  documentFileType,
+  ensureDocumentExtension,
+  artifactCapability,
+} from '../../lib/document-file.mjs'
 import {
   selectTask,
   taskTitle,
@@ -558,6 +562,29 @@ const previewImage = ref(''),
   pdfContent = ref(''),
   pdfPage = ref(0),
   pdfPages = ref(0)
+const imageArtifactId = ref(''),
+  imageZoom = ref(1),
+  imageRotation = ref(0)
+const imageArtifacts = computed(() =>
+  artifacts.value.filter((artifact) => artifactCapability(artifact).preview === 'image'),
+)
+const imagePosition = computed(() =>
+  imageArtifacts.value.findIndex((artifact) => artifact.id === imageArtifactId.value),
+)
+function imageScale(delta) {
+  imageZoom.value = Math.max(0.5, Math.min(4, imageZoom.value + delta))
+}
+function imageRotate() {
+  imageRotation.value = (imageRotation.value + 90) % 360
+}
+function moveImage(delta) {
+  const next = imageArtifacts.value[imagePosition.value + delta]
+  if (next) void openArtifact(next)
+}
+function mobileFileCapability(artifact) {
+  const cap = artifactCapability(artifact)
+  return `${cap.preview === 'metadata' ? '仅文件信息' : cap.preview === 'image' ? '图像预览' : cap.parser === 'plain' ? '文本预览' : '文档预览'} · ${cap.read === 'none' ? 'Agent 不可读' : 'Agent 可读'} · ${cap.edit === 'native' ? '电脑端可编辑' : cap.edit === 'import' ? '导入后编辑' : '只读'}`
+}
 async function turnPdf(delta) {
   try {
     const page = pdfPage.value + delta
@@ -1223,6 +1250,10 @@ async function openArtifact(artifact) {
   webDocument.value = null
   error.value = ''
   previewImage.value = ''
+  imageArtifactId.value = ''
+  imageZoom.value = 1
+  imageRotation.value = 0
+  previewText.value = ''
   pdfContent.value = ''
   pdfPage.value = 0
   pdfPages.value = 0
@@ -1232,9 +1263,33 @@ async function openArtifact(artifact) {
       ? '这份成果只完成了部分操作；若页面为空，请返回成果记录核对尚未写入的内容。'
       : ''
   try {
+    const capability = artifactCapability(artifact)
+    if (capability.preview === 'image') {
+      const file = capability.visionDirect
+        ? artifact
+        : await client.rpc('artifacts.preview', { sessionId: id, artifactId: artifact.id })
+      const bytes = await client.readArtifact(id, file)
+      if (!isCurrent(id, epoch)) return
+      let binary = ''
+      for (const byte of bytes) binary += String.fromCharCode(byte)
+      previewImage.value = `data:${file.mime};base64,${btoa(binary)}`
+      previewName.value = artifact.name
+      imageArtifactId.value = artifact.id
+      screen.value = 'preview'
+      return
+    }
+    if (capability.preview === 'metadata' && !documentFileType(artifact)) {
+      previewName.value = artifact.name
+      previewText.value = `${artifact.name}\n${Math.round((artifact.bytes || 0) / 1024)} KB\n${mobileFileCapability(artifact)}\n当前格式仅提供文件信息，不会执行或尝试解析未知内容。`
+      screen.value = 'preview'
+      return
+    }
     let portableReader = !!globalThis.BigDogNative
     // #ifdef H5
-    if (!globalThis.BigDogNative && documentFileType(artifact)) {
+    if (
+      !globalThis.BigDogNative &&
+      (documentFileType(artifact) || (capability.mobilePdfPreview && capability.parser !== 'plain'))
+    ) {
       webDocument.value = { session: id, artifact }
       previewName.value = artifact.name
       screen.value = 'preview'
@@ -1245,13 +1300,16 @@ async function openArtifact(artifact) {
     if (portableReader) {
       let file = artifact
       const type = documentFileType(artifact)
-      if (type && type !== 'pdf')
+      if (
+        (type && type !== 'pdf') ||
+        (capability.mobilePdfPreview && capability.parser !== 'plain')
+      )
         file = await client.rpc('artifacts.preview', { sessionId: id, artifactId: artifact.id })
       const bytes = await client.readArtifact(id, file)
       if (!isCurrent(id, epoch)) return
       previewName.value = artifact.name
       previewText.value = ''
-      if (file.mime.startsWith('text/') || /\.(md|txt|csv|json|html?)$/i.test(file.name))
+      if (file.mime.startsWith('text/') || artifactCapability(file).parser === 'plain')
         previewText.value = new TextDecoder().decode(bytes)
       else {
         let binary = ''
@@ -1268,9 +1326,7 @@ async function openArtifact(artifact) {
       return
     }
     const url = client.artifactUrl(id, artifact.id)
-    const textFile =
-      /^text\//.test(artifact.mime || '') ||
-      /\.(txt|md|json|csv|log|html?|xml)$/i.test(artifact.name)
+    const textFile = capability.parser === 'plain'
     if (textFile) {
       if (artifact.bytes > 2 * 1024 * 1024) throw new Error('FILE_TOO_LARGE')
       const result = await uniRequest({
@@ -1299,7 +1355,7 @@ async function openArtifact(artifact) {
     )
     if (result.statusCode !== 200) throw new Error('DOWNLOAD_FAILED')
     if (!isCurrent(id, epoch)) return
-    if (/^image\//.test(artifact.mime || '') || /\.(png|jpe?g|webp|gif)$/i.test(artifact.name)) {
+    if (capability.preview === 'image') {
       uni.previewImage({ urls: [result.tempFilePath], current: result.tempFilePath })
     } else {
       const fileType = documentFileType(artifact)
@@ -1576,7 +1632,8 @@ onUnmounted(() => {
           ><view class="settings-group">
             <button class="settings-row" @click="aboutOpen = true">
               <AppIcon name="info" /><text class="row-label">关于 AI 大狗</text
-              ><text class="settings-value">{{ mobileVersion }}</text><AppIcon name="chevron" />
+              ><text class="settings-value">{{ mobileVersion }}</text
+              ><AppIcon name="chevron" />
             </button>
             <button class="settings-row" @click="openLicenses">
               <text class="row-label">开源致谢</text><AppIcon name="chevron" />
@@ -1764,7 +1821,19 @@ onUnmounted(() => {
                 ? '图片预览'
                 : '文本预览'
           }}</text
-          ><template v-if="pdfPages"
+          ><template v-if="imageArtifactId"
+            ><button :disabled="imagePosition <= 0 || downloadingId" @click="moveImage(-1)">
+              上一张</button
+            ><button @click="imageScale(-0.25)">−</button
+            ><text>{{ Math.round(imageZoom * 100) }}%</text
+            ><button @click="imageScale(0.25)">＋</button><button @click="imageRotate">旋转</button
+            ><button
+              :disabled="imagePosition + 1 >= imageArtifacts.length || downloadingId"
+              @click="moveImage(1)"
+            >
+              下一张</button
+            ><text>{{ imagePosition + 1 }}/{{ imageArtifacts.length }}</text></template
+          ><template v-else-if="pdfPages"
             ><button :disabled="pdfPage === 0" @click="turnPdf(-1)">上一页</button
             ><text>{{ pdfPage + 1 }} / {{ pdfPages }}</text
             ><button :disabled="pdfPage + 1 >= pdfPages" @click="turnPdf(1)">
@@ -1772,7 +1841,7 @@ onUnmounted(() => {
             </button></template
           ></view
         >
-        <scroll-view scroll-y class="main-scroll"
+        <scroll-view scroll-y :scroll-x="Boolean(imageArtifactId)" class="main-scroll"
           ><view class="reading-column"
             ><text v-if="previewHint" class="preview-note">{{ previewHint }}</text
             ><image
@@ -1780,6 +1849,14 @@ onUnmounted(() => {
               :src="previewImage"
               mode="widthFix"
               class="preview-image"
+              :style="
+                imageArtifactId
+                  ? {
+                      width: `${Math.round(imageZoom * 100)}%`,
+                      transform: `rotate(${imageRotation}deg)`,
+                    }
+                  : {}
+              "
             /><OfficeWebPreview
               v-else-if="webDocument && selected?.id === webDocument.session"
               :key="webDocument.artifact.id"
@@ -1857,7 +1934,9 @@ onUnmounted(() => {
                 ><text class="session-title">{{ artifact.name }}</text
                 ><text class="muted"
                   >{{ Math.max(1, Math.round((artifact.bytes || 0) / 1024)) }} KB ·
-                  {{ downloadingId === artifact.id ? '正在打开…' : '查看' }}</text
+                  {{
+                    downloadingId === artifact.id ? '正在打开…' : mobileFileCapability(artifact)
+                  }}</text
                 ></view
               ><text class="chevron">›</text></view
             >

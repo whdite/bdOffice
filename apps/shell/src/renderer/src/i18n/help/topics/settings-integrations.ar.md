@@ -17,7 +17,7 @@
 
 ## عام
 
-- **إرسال إحصاءات استخدام مجهولة الهوية** — مفعّل افتراضيًا. يستخدم Google Analytics 4 ويرسل عنوان IP العام وبيانات النقل؛ أما محتوى المستندات وأسماء الملفات فلا تُجمع أبدًا، وكل حدث يحمل نوعًا فقط مثل «فُتح ملف .docx». يمكنك إيقافه هنا في أي وقت.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **موضع الشريط الجانبي للذكاء الاصطناعي** (يمين أو يسار)، و**حجم نص لوحة الذكاء الاصطناعي**، و**التدقيق الإملائي في محادثة الذكاء الاصطناعي**.
 - **فتح لوحة الذكاء الاصطناعي في المستندات الجديدة** — مُعطّل، فيبدأ المستند الجديد واللوحة مطوية على بُعد نقرة واحدة.
 - **حفظ جميع المستندات تلقائيًا** يفعّل الحفظ التلقائي افتراضيًا في كل محرر؛ ولا يزال بإمكانك إيقافه لنافذة واحدة.

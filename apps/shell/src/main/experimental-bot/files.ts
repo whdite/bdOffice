@@ -4,7 +4,8 @@ import { basename, join } from 'node:path'
 import JSZip from 'jszip'
 import { copyFileExclusive } from '@genoffice/electron-utils/copy-file'
 import { assertZipInflatesWithinLimits } from '@genoffice/zip-gate'
-import { attachmentFileType } from '../../shared/workspace-file-types'
+import { fileCapability } from '@genoffice/file-parse/file-types'
+import { inspectImageFile } from '@genoffice/file-parse/image-file'
 export const BOT_FILE_LIMIT = 16 * 1024 * 1024
 export const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const officeParts = {
@@ -13,45 +14,28 @@ const officeParts = {
   xlsm: 'xl/workbook.xml',
   pptx: 'ppt/presentation.xml',
 }
-function hasFileSignature(type: 'pdf' | 'png' | 'webp' | 'jpg' | 'jpeg', data: Buffer): boolean {
-  switch (type) {
-    case 'pdf':
-      return (
-        data.subarray(0, 5).equals(Buffer.from('%PDF-')) && data.subarray(-1024).includes('%%EOF')
-      )
-    case 'png':
-      return data.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
-    case 'webp':
-      return (
-        data.subarray(0, 4).equals(Buffer.from('RIFF')) &&
-        data.subarray(8, 12).equals(Buffer.from('WEBP'))
-      )
-    default:
-      return data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
-  }
-}
 export async function checkOfficeFile(name: string, bytes: Uint8Array): Promise<void> {
-  const type = attachmentFileType(name)
-  if (!type || bytes.length > BOT_FILE_LIMIT) throw new Error('invalid_office_file')
+  const cap = fileCapability(name),
+    type = cap.kind
+  if (!cap.botAttachment || bytes.length > BOT_FILE_LIMIT) throw new Error('invalid_office_file')
   try {
     if (type === 'docx' || type === 'xlsx' || type === 'xlsm' || type === 'pptx') {
       await assertZipInflatesWithinLimits(bytes)
       const zip = await JSZip.loadAsync(bytes)
       if (!zip.file('[Content_Types].xml') || !zip.file(officeParts[type])) throw new Error()
-    } else if (
-      type === 'txt' ||
-      type === 'md' ||
-      type === 'html' ||
-      type === 'csv' ||
-      type === 'json'
-    ) {
+    } else if (cap.parser === 'plain') {
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
       if (text.includes('\0')) throw new Error()
       if (type === 'json') JSON.parse(text)
-    } else {
+    } else if (cap.read === 'image') {
+      if (!inspectImageFile(name, bytes)) throw new Error()
+    } else if (type === 'pdf') {
       const data = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-      if (!hasFileSignature(type, data)) throw new Error()
-    }
+      if (!(
+        data.subarray(0, 5).equals(Buffer.from('%PDF-')) && data.subarray(-1024).includes('%%EOF')
+      ))
+        throw new Error()
+    } else throw new Error()
   } catch {
     throw new Error('invalid_office_file')
   }

@@ -17,7 +17,7 @@ Licht / Donker / Systeem volgen. Systeem volgen volgt het uiterlijk van het best
 
 ## Algemeen
 
-- **Anonieme gebruiksstatistieken verzenden** — standaard ingeschakeld. Gebruikt Google Analytics 4 en stuurt uw openbare IP en transportmetadata; documentinhoud en bestandsnamen worden nooit verzameld, en elke gebeurtenis draagt slechts een type zoals "een .docx geopend". U kunt dit hier op elk moment uitschakelen.
+- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
 - **Positie AI-zijbalk** (links of rechts), **Tekstgrootte AI-paneel** en **Spellingcontrole in AI-chat**.
 - **AI-paneel openen in nieuwe documenten** — uit, een nieuw document begint met het paneel ingeklapt, één klik verderop.
 - **Alle documenten automatisch opslaan** zet AutoSave standaard aan in elke editor; u kunt het voor één venster nog steeds uitschakelen.
