@@ -2,46 +2,41 @@
 
 ## 用户下载
 
-GitHub Releases 最新提供 Windows x64 1.1.5。[Android 0.1.8 APK](https://github.com/whdite/bdOffice/releases/download/v1.1.5/AI-BigDog-0.1.8-android.apk)。Android APK 使用原有应用 ID 与签名，支持覆盖升级。[macOS 与 Linux 历史安装包](https://github.com/whdite/bdOffice/releases/tag/v0.9.3)
+从 **[GitHub 最新 Release](https://github.com/whdite/bdOffice/releases/latest)** 或国内镜像 **[大狗Office 官方网站下载中心](https://bdoffice.deepthink-x.com/updates#downloads)** 获取当前最新签名安装包：
 
-从 [最新 Release](https://github.com/whdite/bdOffice/releases/latest) 选择与系统、CPU 架构匹配的安装包。国内用户也可使用[下载门户](https://bdoffice.deepthink-x.com/updates)。
+- **Windows 桌面版（x64 统一安装包）**：自 `v1.1.8` 起采用单一官方 Windows 安装包统一分发（内置桌面六合一工作台、CLI 与实验 Bot）。
+- **Android 协同轻客户端（APK）**：沿用一致的应用 ID 与签名密钥，支持直接覆盖升级（可从 [官网 Android 下载](https://bdoffice.deepthink-x.com/api/download/android) 或 [v1.1.5 随附 Android 0.1.8 APK](https://github.com/whdite/bdOffice/releases/tag/v1.1.5) 获取）。
+- **macOS（Apple Silicon ARM64）与 Linux（x64）历史构建**：可从 [v0.9.3 历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3) 获取，或检出本仓库 `main` 分支按 [源码构建说明](docs/BUILD.md) 本地编译打包。
 
-要自行构建应用，请检出本仓库的 `main` 分支并按平台准备构建环境。[源码构建](docs/BUILD.md)
+---
 
-每个安装包附带同名 `.minisig` 文件；`SHA256SUMS.txt` 和 `release-manifest.json` 也有各自签名。请先验证文件再安装。
+## Minisign 签名与 SHA-256 校验
 
-0.9.2 起使用新的固定 Minisign 公钥。原私钥无法恢复，本次轮换没有旧身份交叉签名；旧公钥保留用于历史版本。请先阅读[公钥轮换公告](SIGNING-KEYS.md)，下载节点管理员审查后主动更新信任配置。
+每个官方安装包均附带同名 `.minisig` 签名文件；`SHA256SUMS.txt` 和 `release-manifest.json` 亦分别附带各自签名。建议在安装前完成本地校验。
 
-Windows 1.1.5 沿用此签名身份。
-
-当前公钥：
+`0.9.2` 及之后发布的所有版本均使用以下固定 Minisign 公钥（历史密钥轮换说明见 [SIGNING-KEYS.md](SIGNING-KEYS.md)）：
 
 ```text
 RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
-使用 [Minisign 官方工具](https://jedisct1.github.io/minisign/) 验证，例如：
+使用 [Minisign 官方工具](https://jedisct1.github.io/minisign/) 验证安装包及清单（以 Windows 安装包为例）：
 
 ```sh
-minisign -Vm BigDogOffice-1.1.5-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.1.8-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm release-manifest.json -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
-签名验证只证明文件与签名相符；不要仅信任同一下载目录中可被一同替换的公钥。Minisign 不替代 Windows Authenticode、Apple Developer ID 或 Apple 公证。
+> **安全提示**：签名验证证明所下载二进制与官方发布密钥签发的摘要严格一致；切勿仅信任同一下载目录中可能被一并替换的未核对公钥文件。Minisign 文件签名不替代 Windows Authenticode 或 Apple Developer ID 公证，首次运行时操作系统仍可能显示未知发布者提示。
 
-## 下载服务器入口
+---
 
-- 最新版本元数据：`https://api.github.com/repos/whdite/bdOffice/releases/latest`
-- 最新安装包清单：`https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json`
-- 清单签名：在以上清单地址后追加 `.minisig`。
-- 固定版本资源：`https://github.com/whdite/bdOffice/releases/download/v1.1.5/<资产文件名>`。
+## 镜像节点与更新检查协议
 
-服务器应先验证清单签名，然后读取 `version` 和 `artifacts`。按 `platform`、`arch`、`format` 选择资源，使用清单中的 `url` 下载，并检查 `bytes`、`sha256` 和对应的 `signatureUrl`。Android 条目单独位于 `mobileArtifacts`，包含独立 `version`、`platform: android` 与 `format: apk`；同样核对大小、摘要和签名。桌面 `artifacts` 保持既有契约。清单不列出的平台表示该版本尚无可用安装包，不应自动回退成其他系统或旧版本。
+- **最新版本元数据**：`https://api.github.com/repos/whdite/bdOffice/releases/latest`
+- **最新签名安装包清单**：`https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json`
+- **最新清单签名**：`https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json.minisig`
 
-公开下载不需要 SSH 密钥或 GitHub Token；匿名 API 访问有速率限制。建议缓存已验证清单，但同步时应重新验证最新清单，并对比各包的 SHA-256。**同一版本也可能重发，不能仅按版本号跳过下载。** 验证新文件、大小、哈希及签名全部通过后，再替换本站对象及下载记录；不混用旧文件和新签名。不要使用 Git clone、仓库自动生成的 Source code 压缩包或私有 Actions 构建产物作为用户安装入口。
+下载镜像服务器同步时，必须**先使用固定公钥验证 `release-manifest.json.minisig`**，再读取 `version`、`artifacts`（桌面端）与 `mobileArtifacts`（Android 端），逐项比对文件字节长度、`sha256` 与独立 `.minisig` 签名，全部校验通过后方可登记或替换本地分发对象。切勿仅凭版本号相同而跳过 `sha256` 比对，也不要将 GitHub 自动生成的 `Source code` 压缩包当作用户安装包分发。
 
-0.8.6 起桌面应用在启动后和运行期间检查本仓库，使用顶部提示与「关于」检查更新。
-更新需要用户主动下载并安装，不静默下载、安装或重启。0.8.5 及更早版本须先手动安装当前版本，才能使用新通道。
-
-使用此更新通道的 Windows x64 客户端可收到 1.1.5 版本提示。此前同版本重发的说明保留在历史日志中。缓存节点如出现校验不符，应重新获取最新清单/资产，不能忽略错误继续安装。
-
-macOS 安装包目前只提供 Apple Silicon（ARM64），使用 ad-hoc 签名，未使用 Apple Developer ID 或 Apple 公证；可能被 Gatekeeper 拦截。不要将此包用于 Intel Mac。Windows 尚无 Authenticode 证书；文件签名验证不消除系统的未知发布者提示。
+桌面客户端在启动及运行期间只读检查更新清单，在顶部状态栏与「关于」页提示可用新版；**所有版本升级均由用户主动下载安装，绝不静默后台覆盖或强制重启**。
