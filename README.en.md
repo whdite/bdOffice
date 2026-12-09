@@ -71,7 +71,7 @@ Full CLI reference: [`packages/cli/README.md`](packages/cli/README.md) · Bundle
 
 ## Download & Cryptographic Verification
 
-The official Windows 1.1.9 release uses the unified installer. See the [1.1.9 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.1.9) for its current search and webpage reading capabilities. The public community source remains independently buildable.
+The official Windows 1.2.1 release uses a single installer. See the [1.2.1 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.2.1) for presentation design, native template resources, and AI workspace improvements.
 
 Download signed installers from **[GitHub Releases](https://github.com/whdite/bdOffice/releases/latest)** or the **[Download Portal](https://bdoffice.deepthink-x.com/updates#downloads)**. Every official artifact ships with `SHA256SUMS.txt`, `release-manifest.json`, and `.minisig` detached signatures signed by the pinned Minisign public key:
 
