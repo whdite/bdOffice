@@ -14,7 +14,7 @@
 ## 官方 Windows x64 应用内更新
 
 ```text
-ReleaseMonitor 发现适配当前通道的新版
+ReleaseMonitor 发现适配当前通道的新版（GitHub 故障时回退官网已签名清单）
   → 标题栏非阻塞通知 / 设置中的应用内更新
   → 重新验证 GitHub、官网统一发行的签名清单
   → 下载至大狗独立缓存，支持 Range 续传及已验证镜像切换

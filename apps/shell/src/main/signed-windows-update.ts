@@ -204,6 +204,103 @@ export async function resolveSignedWindowsUpdate(
   return { version, artifact, routes: valid.map((row) => row.route) }
 }
 
+/**
+ * The official website publishes the same pinned, signed Windows artifact.
+ * It is a discovery fallback, not an unsigned catalog or a new trust root.
+ */
+export async function checkOfficialPortalWindowsRelease(
+  installed: string,
+  channel: UpdateChannel,
+  signal: AbortSignal,
+): Promise<import('../shared/bigdog-release').BigDogReleaseStatus> {
+  const response = await fetch(PORTAL + '/api/releases', {
+    signal,
+    redirect: 'error',
+    headers: { Accept: 'application/json' },
+  })
+  const catalog = object(
+    JSON.parse((await readBounded(response, 2 * 1024 * 1024)).toString('utf8')),
+  )
+  if (!Array.isArray(catalog.releases))
+    throw new SignedUpdateError('metadata', 'Invalid official release catalog')
+  const candidates: Array<{ version: string; row: Record<string, unknown> }> = []
+  let knownWindows = false
+  let knownNewer = false
+  for (const entry of catalog.releases.map(object)) {
+    const version = entry.version
+    if (
+      typeof version !== 'string' ||
+      !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(version) ||
+      !['stable', 'beta'].includes(String(entry.channel)) ||
+      (channel === 'stable' && entry.channel !== 'stable') ||
+      !Array.isArray(entry.assets)
+    )
+      continue
+    const rows = entry.assets
+      .map(object)
+      .filter((row) => row.platform === 'windows' && row.arch === 'x64' && row.format === 'exe')
+    if (!rows.length) continue
+    knownWindows = true
+    if (!isNewerBigDogVersion(version, installed, channel)) continue
+    knownNewer = true
+    if (rows.length === 1) candidates.push({ version, row: rows[0]! })
+  }
+  if (!knownWindows)
+    throw new SignedUpdateError('metadata', 'No compatible Windows releases in the mirror')
+  candidates.sort((a, b) =>
+    isNewerBigDogVersion(a.version, b.version, 'beta')
+      ? -1
+      : isNewerBigDogVersion(b.version, a.version, 'beta')
+        ? 1
+        : 0,
+  )
+  for (const { version, row } of candidates.slice(0, 12)) {
+    signal.throwIfAborted()
+    try {
+      const [manifest, signature] = await Promise.all([
+        metadataBytes('portal', version, 'release-manifest.json', signal, 128 * 1024),
+        metadataBytes('portal', version, 'release-manifest.json.minisig', signal, 4096),
+      ])
+      const { artifact, route } = parseSignedWindowsManifest(
+        manifest,
+        signature,
+        version,
+        channel,
+        'portal',
+      )
+      if (
+        row.file_name !== artifact.name ||
+        row.size !== artifact.bytes ||
+        row.sha256 !== artifact.sha256 ||
+        row.downloadUrl !== new URL(route.installer).pathname
+      )
+        continue
+      const [installer, sidecar] = await Promise.all([
+        fetch(route.installer, { method: 'HEAD', signal, redirect: 'error' }),
+        fetch(route.signature, { method: 'HEAD', signal, redirect: 'error' }),
+      ])
+      const length = installer.headers.get('content-length')
+      const sigLength = sidecar.headers.get('content-length')
+      await Promise.all([installer.body?.cancel(), sidecar.body?.cancel()])
+      if (
+        installer.status === 200 &&
+        sidecar.status === 200 &&
+        (length == null || Number(length) === artifact.bytes) &&
+        (sigLength == null || (Number(sigLength) > 0 && Number(sigLength) <= 4096))
+      )
+        return { phase: 'available', version }
+    } catch {
+      signal.throwIfAborted()
+    }
+  }
+  if (knownNewer)
+    throw new SignedUpdateError(
+      'integrity',
+      'No newer mirror release passed signature and asset verification',
+    )
+  return { phase: 'current' }
+}
+
 async function fileInfo(file: string) {
   try {
     const info = await lstat(file)

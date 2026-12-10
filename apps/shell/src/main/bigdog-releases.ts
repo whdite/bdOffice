@@ -360,6 +360,15 @@ export function checkBigDogRelease(channel: UpdateChannel): Promise<BigDogReleas
         if (!response.headers.get('link')?.includes('rel="next"')) return latest
       }
     } catch {
+      if (process.platform === 'win32' && process.arch === 'x64') {
+        try {
+          const { checkOfficialPortalWindowsRelease } = await import('./signed-windows-update')
+          return await checkOfficialPortalWindowsRelease(app.getVersion(), channel, AbortSignal.timeout(15_000))
+        } catch {
+          // Both public sources failed. Never turn an unavailable signed
+          // release into "current" or offer an unverified installer.
+        }
+      }
       return { phase: 'error' }
     }
   })()
