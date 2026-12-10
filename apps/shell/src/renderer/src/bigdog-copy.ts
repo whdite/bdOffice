@@ -13,17 +13,19 @@ const EN = {
   licenses: 'Open-source licenses and third-party notices are included with the app.',
   releases: 'Software updates',
   releaseDescription:
-    'Check the selected channel for a version compatible with this device. Release notes and installers are available on GitHub.',
+    'Check the selected channel. Supported Windows builds download and verify the installer inside the app, then restart to install.',
   repository: `GitHub · ${BIGDOG_REPOSITORY}`,
   newVersion: 'Update available',
   dismissUpdate: 'Remind me next time',
   openReleases: 'View releases',
+  updateInApp: 'Update in app',
+  restartInstall: 'Restart & install',
   checkUpdates: 'Check for updates',
   checking: 'Checking…',
   upToDate: 'No newer compatible release is available in this channel.',
   checkFailed: 'Could not check for updates. Please try again or visit Releases.',
   available: (version: string) =>
-    `Version ${version} is available. Download the installer from Releases.`,
+    `Version ${version} is available.`,
   slides: [
     {
       title: 'Welcome to BigDog Office',
@@ -55,16 +57,18 @@ const ZH: BigDogCopy = {
   attribution: '基于 GenOffice 构建，感谢原项目团队与所有开源贡献者。',
   licenses: '开源许可证和第三方组件声明随应用提供。',
   releases: '版本更新',
-  releaseDescription: '按所选通道检查适用于本机的版本。更新说明和安装包可在 GitHub 发布页查看。',
+  releaseDescription: '按所选通道检查新版本。支持的 Windows 版本可在应用内下载并校验签名，保存工作后重启安装。',
   repository: `GitHub · ${BIGDOG_REPOSITORY}`,
   newVersion: '发现新版',
   dismissUpdate: '下次启动再提醒',
   openReleases: '查看发布版本',
+  updateInApp: '应用内更新',
+  restartInstall: '重启安装',
   checkUpdates: '检查更新',
   checking: '正在检查…',
   upToDate: '当前通道暂无适用于本机的更新版本。',
   checkFailed: '暂时无法检查更新，请重试或前往发布页面。',
-  available: (version) => `发现新版本 ${version}，可前往发布页面下载安装。`,
+  available: (version) => `发现新版本 ${version}。`,
   slides: [
     {
       title: '欢迎使用大狗Office',
@@ -106,15 +110,17 @@ const ZH_TW: BigDogCopy = {
   licenses: '開源授權與第三方元件聲明隨應用程式提供。',
   releases: '版本更新',
   releaseDescription:
-    '依所選通道檢查適用於這台裝置的版本。更新說明與安裝檔可在 GitHub 發布頁面查看。',
+    '依所選通道檢查新版。支援的 Windows 版本可在應用程式內下載並核驗簽名，儲存工作後重新啟動安裝。',
   newVersion: '發現新版',
   dismissUpdate: '下次啟動再提醒',
   openReleases: '查看發佈版本',
+  updateInApp: '應用程式內更新',
+  restartInstall: '重新啟動並安裝',
   checkUpdates: '檢查更新',
   checking: '正在檢查…',
   upToDate: '目前通道暫無適用於本機的更新版本。',
   checkFailed: '暫時無法檢查更新，請重試或前往發佈頁面。',
-  available: (version) => `發現新版本 ${version}，可前往發佈頁面下載安裝。`,
+  available: (version) => `發現新版本 ${version}。`,
   slides: [
     {
       title: '歡迎使用大狗Office',

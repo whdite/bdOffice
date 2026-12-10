@@ -69,6 +69,14 @@ export function accountErrorText(error: unknown, lang = 'en'): string {
     return zh
       ? '正在处理其他请求，请稍后再试。'
       : 'Another request is in progress. Please try again shortly.'
+  if (/api\.responses\.write/iu.test(detail))
+    return zh
+      ? '账户认证有效，但模型请求的执行线路不匹配，请更新客户端后重试，无需反复登录。'
+      : 'The account is signed in, but the model execution route is incompatible. Update the app and retry; repeated sign-in is not required.'
+  if (/responseStreamDisconnected|stream disconnected|connection reset|reconnecting/iu.test(detail))
+    return zh
+      ? '官方运行时的模型网络连接未能恢复。账户未退出，请检查网络后重试。'
+      : 'The official model connection could not recover. The account remains signed in; check the network and retry.'
   if (/permission|sandbox/iu.test(detail))
     return zh
       ? '安全连接尚未就绪，请重新连接账户。'

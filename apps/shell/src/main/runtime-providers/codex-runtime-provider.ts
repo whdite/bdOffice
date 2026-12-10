@@ -152,6 +152,9 @@ function privateCodexEnvironment(root: string): NodeJS.ProcessEnv {
     'CODEX_HOME',
     'OPENAI_API_KEY',
     'CODEX_API_KEY',
+    'CODEX_ACCESS_TOKEN',
+    'OPENAI_ACCESS_TOKEN',
+    'OPENAI_API_BASE',
     'OPENAI_BASE_URL',
     'OPENAI_ORG_ID',
     'OPENAI_PROJECT_ID',
@@ -484,6 +487,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       let pendingTools = 0
       const watchForProgress = () => {
         clearTimeout(timer)
+        timer = undefined
         if (settled || pendingTools || !active.turnId || this.generateTimeoutMs <= 0) return
         timer = setTimeout(() => {
           if (this.active !== active) return
@@ -553,6 +557,31 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         calls.set(callId, { signature, result })
         return result
       })
+      const earlyErrors: Array<JsonObject | null> = []
+      const handleTurnError = (params: JsonObject | null) => {
+        const eventTurnId = stringField(params, 'turnId')
+        if (active.turnId && eventTurnId && eventTurnId !== active.turnId) return
+        // The official Runtime retains the same turn while reconnecting.
+        // Never restart a model call or execute a tool again. Retry notices
+        // alone cannot extend the original inactivity deadline indefinitely.
+        if (params?.willRetry === true) {
+          if (active.cancelled) return
+          if (!timer) watchForProgress()
+          queue.push({ type: 'status', status: 'starting' })
+          return
+        }
+        if (active.cancelled) {
+          finish({ type: 'done', stopReason: 'cancelled' })
+          return
+        }
+        finish({
+          type: 'error',
+          error:
+            nestedString(params, 'error', 'message') ??
+            stringField(params, 'message') ??
+            'Codex Runtime failed.',
+        })
+      }
       unsubscribe = client.subscribe((notification) => {
         const params = asObject(notification.params)
         if (notification.method === '$transport/closed') {
@@ -635,13 +664,15 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         if (notification.method === 'error') {
           const eventThreadId = stringField(params, 'threadId')
           if (eventThreadId && eventThreadId !== threadId) return
-          finish({
-            type: 'error',
-            error:
-              nestedString(params, 'error', 'message') ??
-              stringField(params, 'message') ??
-              'Codex Runtime failed.',
-          })
+          // JSONL may deliver notifications before the turn/start promise has
+          // resumed. A different early turn must not fail this run.
+          if (!active.turnId && stringField(params, 'turnId')) {
+            if (earlyErrors.length >= 64) {
+              finish({ type: 'error', error: 'Too many unacknowledged Codex turn errors.' })
+            } else earlyErrors.push(params)
+            return
+          }
+          handleTurnError(params)
         }
       })
       const turn = await client.request(
@@ -651,6 +682,10 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       if (settled) return
       active.turnId = nestedString(turn, 'turn', 'id') ?? stringField(turn, 'turnId') ?? null
       if (!active.turnId) throw new Error('Codex did not create a turn.')
+      for (const notice of earlyErrors) {
+        handleTurnError(notice)
+        if (settled) return
+      }
       if (active.cancelled) {
         await client
           .request('turn/interrupt', { threadId, turnId: active.turnId }, 5_000)

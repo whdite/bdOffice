@@ -5,6 +5,12 @@ import legacyKey from '../../../../release-keys/bigdogoffice-legacy-through-0.9.
 
 /** Minisign ED packets sign BLAKE2b-512(file). The second signature binds the trusted comment. */
 export function verifyReleaseManifest(bytes: Buffer, sidecar: Buffer, legacy: boolean): string {
+  return verifyReleaseDigest(blake2b(bytes, { dkLen: 64 }), sidecar, legacy)
+}
+
+/** The file prehash can be computed incrementally for a large installer. */
+export function verifyReleaseDigest(digest: Uint8Array, sidecar: Buffer, legacy: boolean): string {
+  if (digest.byteLength !== 64) throw new Error('Invalid release digest')
   const publicKey = (legacy ? legacyKey : currentKey).trim().split(/\r?\n/)[1]!
   const key = Buffer.from(publicKey, 'base64')
   const lines = sidecar.toString('utf8').trimEnd().split(/\r?\n/)
@@ -25,7 +31,7 @@ export function verifyReleaseManifest(bytes: Buffer, sidecar: Buffer, legacy: bo
   const signature = packet.subarray(10)
   const comment = Buffer.from(lines[2].slice('trusted comment: '.length))
   if (
-    !verify(null, blake2b(bytes, { dkLen: 64 }), signer, signature) ||
+    !verify(null, digest, signer, signature) ||
     !verify(null, Buffer.concat([signature, comment]), signer, Buffer.from(lines[3]!, 'base64'))
   )
     throw new Error('Invalid release manifest signature')

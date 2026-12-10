@@ -432,7 +432,7 @@ export interface HomeApi {
   getUpdateState(): Promise<UpdateUiState | null>
   /** re-open the (minimized) update dialog; a not-yet-started download also starts */
   openUpdateDialog(): Promise<boolean>
-  onUpdateStateChanged(handler: (state: UpdateUiState) => void): () => void
+  onUpdateStateChanged(handler: (state: UpdateUiState | null) => void): () => void
   /** whether the first-run onboarding has been completed or skipped (persisted in userData/app-settings.json) */
   onboardingSeen(): Promise<boolean>
   /** mark onboarding done; the separate telemetry notice controls reporting */

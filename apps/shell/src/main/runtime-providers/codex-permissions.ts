@@ -2,6 +2,12 @@ import { resolve } from 'node:path'
 import type { JsonlAppServerClient } from './jsonl-client'
 
 export const CODEX_TEXT_PERMISSION_PROFILE = 'bigdog-office-text'
+// The official OpenAI provider's account-mode Responses route. Supplying the
+// public API base URL overrides Codex's auth-specific default and sends a
+// ChatGPT account request down the API-key route. Keep inherited custom
+// endpoints out of the account bridge without accessing or copying tokens.
+export const CODEX_ACCOUNT_RESPONSES_BASE_URL = 'https://chatgpt.com/backend-api/codex'
+
 
 /** No inherited :read-only profile: it permits reads across the filesystem. */
 export function codexPermissionOverrides(
@@ -20,6 +26,9 @@ export function codexPermissionOverrides(
     'features.shell_tool=false',
     'features.unified_exec=false',
     'features.shell_snapshot=false',
+    'model_provider="openai"',
+    'openai_base_url="' + CODEX_ACCOUNT_RESPONSES_BASE_URL + '"',
+    'chatgpt_base_url="https://chatgpt.com/backend-api/"',
     'web_search="disabled"',
     ...(platform === 'win32' ? ['windows.sandbox="elevated"'] : []),
   ]

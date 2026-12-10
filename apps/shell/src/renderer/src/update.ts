@@ -32,13 +32,13 @@ function render(state: UpdateUiState): void {
 
   switch (state.phase) {
     case 'available':
-      desc.textContent = s.desc
+      desc.textContent = state.detail ?? s.desc
       progress.style.display = 'none'
       action.style.display = ''
       action.textContent = s.download
       break
     case 'downloading': {
-      desc.textContent = s.desc
+      desc.textContent = state.detail ?? s.desc
       progress.style.display = 'flex'
       action.style.display = 'none'
       const pct = Math.max(0, Math.min(100, Math.round(state.percent)))
@@ -47,14 +47,20 @@ function render(state: UpdateUiState): void {
       percentText.textContent = `${pct}%`
       break
     }
+    case 'verifying':
+    case 'installing':
+      desc.textContent = state.detail ?? s.downloading
+      progress.style.display = 'none'
+      action.style.display = 'none'
+      break
     case 'downloaded':
-      desc.textContent = s.desc
+      desc.textContent = state.detail ?? s.desc
       progress.style.display = 'none'
       action.style.display = ''
       action.textContent = s.install
       break
     case 'error':
-      desc.textContent = s.failed
+      desc.textContent = state.detail ?? s.failed
       progress.style.display = 'none'
       action.style.display = ''
       action.textContent = s.retry
@@ -71,7 +77,7 @@ function render(state: UpdateUiState): void {
 action.addEventListener('click', () => {
   if (phase === 'downloaded') api.install()
   else if (phase === 'manual') api.openDownload()
-  else api.download()
+  else if (phase === 'available' || phase === 'error') api.download()
 })
 later.addEventListener('click', () => api.later())
 

@@ -18,7 +18,8 @@ export const UPDATE_CHANNELS = {
 /** 'manual' = automatic updating is not working for this version (repeated
  * failures, e.g. a signing-identity change the installed app refuses) — the
  * dialog guides the user to download the installer from the releases page */
-export type UpdatePhase = 'available' | 'downloading' | 'downloaded' | 'error' | 'manual'
+export type UpdatePhase =
+  'available' | 'downloading' | 'verifying' | 'downloaded' | 'installing' | 'error' | 'manual'
 
 /** window copy is localized in the main process (owner of UI language) */
 export interface UpdateUiStrings {
@@ -41,6 +42,8 @@ export interface UpdateUiState {
   currentVersion: string
   /** 0-100, meaningful while downloading */
   percent: number
+  /** Localized status or failure detail, never a path or a download URL. */
+  detail?: string
   /** BCP-47 tag for documentElement.lang (drives CJK font selection) */
   lang: string
   strings: UpdateUiStrings
@@ -49,7 +52,7 @@ export interface UpdateUiState {
 /** Settings → About reads the update state and re-opens the dialog on demand */
 export interface UpdateSettingsApi {
   getUpdateState(): Promise<UpdateUiState | null>
-  onUpdateStateChanged(handler: (state: UpdateUiState) => void): () => void
+  onUpdateStateChanged(handler: (state: UpdateUiState | null) => void): () => void
   /** re-open the update dialog; a download that has not started also starts */
   openUpdateDialog(): Promise<boolean>
 }

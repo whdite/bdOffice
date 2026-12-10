@@ -473,8 +473,8 @@ const homeApi: HomeApi = {
     const result: unknown = await ipcRenderer.invoke('update:open-for-update')
     return result === true
   },
-  onUpdateStateChanged(handler: (state: UpdateUiState) => void) {
-    const listener = (_e: IpcRendererEvent, state: UpdateUiState) => handler(state)
+  onUpdateStateChanged(handler: (state: UpdateUiState | null) => void) {
+    const listener = (_e: IpcRendererEvent, state: UpdateUiState | null) => handler(state)
     ipcRenderer.on('update:state-changed', listener)
     return () => ipcRenderer.removeListener('update:state-changed', listener)
   },

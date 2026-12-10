@@ -5,6 +5,10 @@ import { app, dialog, shell } from 'electron'
 import type { BrowserWindow } from 'electron'
 import { autoUpdater, CancellationToken } from 'electron-updater'
 import { installResumeDownload } from './update-resume'
+import { SignedUpdateFlow, type SignedUpdateSnapshot } from './signed-update-flow'
+import { launchSignedInstaller } from './signed-update-launch'
+import { pruneSignedUpdateCache } from './signed-windows-update'
+
 import type { UpdateInfo } from 'electron-updater'
 import { createI18n, getUiLang, htmlLang } from '@genoffice/i18n'
 import type {
@@ -20,6 +24,8 @@ import {
   pushUpdateState,
   setUpdateParentWindow,
   showUpdateWindow,
+  rememberUpdateOffer,
+  openKnownUpdateWindow,
 } from './update-window'
 
 /**
@@ -549,6 +555,60 @@ const CHANNEL_FEED: Record<UpdateChannel, string> = { stable: 'latest', beta: 'b
 // true once the packaged-run updater is configured; channel switches before
 // that (or in dev runs) must not touch electron-updater
 let updaterActive = false
+let signedPublicFlow: SignedUpdateFlow | null = null
+
+function signedUpdateDetail(state: SignedUpdateSnapshot): string | undefined {
+  const lang = getUiLang()
+  const zh = lang === 'zh' || lang === 'zh-TW'
+  if (state.phase === 'verifying') return zh ? '正在核验发行清单或安装包签名，请稍候…' : 'Verifying the signed release or installer…'
+  if (state.phase === 'downloaded') return zh ? '安装包已通过签名和 SHA-256 校验，保存工作后即可重启安装。' : 'The installer signature and SHA-256 are verified. Restart to install after saving your work.'
+  if (state.phase === 'installing') return zh ? '正在准备升级，请完成打开文档的保存确认。' : 'Preparing the upgrade. Complete any open-document save confirmation.'
+  if (state.phase === 'error' && state.errorCode === 'integrity') return zh ? '安装包签名或 SHA-256 不一致，已阻止安装。请重试。' : 'The installer signature or SHA-256 did not match. Installation was blocked.'
+  if (state.phase === 'error' && state.errorCode === 'metadata') return zh ? '暂时无法取得已签名的新版清单，请重试。' : 'The signed release manifest is unavailable. Please retry.'
+  if (state.phase === 'error' && state.errorCode === 'storage') return zh ? '更新缓存不可用，请检查磁盘空间后重试。' : 'The update cache is unavailable. Check disk space and retry.'
+  return undefined
+}
+
+function initSignedPublicUpdater(channel: UpdateChannel): void {
+  void pruneSignedUpdateCache(app.getPath('userData'), app.getVersion())
+  const actions = {
+    onDownload: () => { void signedPublicFlow?.download() },
+    onInstall: () => { void signedPublicFlow?.install() },
+    onLater: closeUpdateWindow,
+    onOpenDownload: () => { void shell.openExternal(bigDogReleasePage(signedPublicFlow?.snapshot()?.version)) },
+  }
+  signedPublicFlow = new SignedUpdateFlow({
+    installedVersion: app.getVersion(),
+    userData: app.getPath('userData'),
+    channel,
+    changed: (state) => {
+      if (!state) { clearUpdateState(); return }
+      rememberUpdateOffer({ ...initialState(state.version), phase: state.phase, percent: state.percent,
+        detail: signedUpdateDetail(state) }, actions)
+    },
+    requestQuit: () => { closeUpdateWindow(); app.quit() },
+    launch: (file) => launchSignedInstaller(file, process.execPath),
+    diagnostic: (code, detail) => console.warn('[signed-update]', code, detail),
+    launchFailed: async () => {
+      const lang = getUiLang()
+      await dialog.showMessageBox({ type: 'error', title: tUpd(lang, 'updTitle'),
+        message: lang === 'zh' || lang === 'zh-TW'
+          ? '无法启动已验证的更新安装器，未执行安装。请重新打开大狗后重试。'
+          : 'The verified installer could not be started. No installation was performed. Reopen the app to retry.',
+        buttons: ['OK'] })
+    },
+  })
+}
+
+export function observePublicRelease(status: BigDogReleaseStatus | null): void {
+  signedPublicFlow?.observe(status)
+}
+
+export function cancelSignedUpdateInstall(): void { signedPublicFlow?.cancelInstall() }
+export function hasPendingSignedUpdateInstall(): boolean { return signedPublicFlow?.hasPendingInstall() ?? false }
+export async function finishSignedUpdateInstall(): Promise<void> { await signedPublicFlow?.finishQuit() }
+export function stopSignedUpdateDownload(): void { signedPublicFlow?.stopDownload() }
+
 
 // The check in flight is quiet when a background timer started it: the package
 // then downloads in the background and the app installs it when it quits
@@ -589,6 +649,7 @@ function initialState(version: string): UpdateUiState {
 }
 
 export function applyUpdateChannel(channel: UpdateChannel): void {
+  signedPublicFlow?.setChannel(channel)
   if (!updaterActive) return
   resetDownloadFlow?.()
   // the user asked for this channel: it gets the card, not a quiet download
@@ -621,6 +682,10 @@ export async function checkForUpdatesNow(
     }
     if (!updaterActive) {
       const status = await publicCheck?.().catch((): BigDogReleaseStatus => ({ phase: 'error' }))
+      if (status?.phase === 'available' && signedPublicFlow) {
+        signedPublicFlow.observe(status)
+        if (openKnownUpdateWindow(false)) return
+      }
       if (status?.phase === 'current') {
         await dialog.showMessageBox({
           type: 'info',
@@ -713,7 +778,13 @@ export function initAutoUpdater(
   if (!app.isPackaged) return
   // Packages without a separately configured installer feed use the GitHub
   // Release monitor. Never discover/fall back to an upstream feed.
-  if (!updateFeedBaseUrl()) return
+  if (!updateFeedBaseUrl()) {
+    // Official unified Windows releases already carry a signed manifest and
+    // installer. Reuse those assets instead of requiring a second YAML feed.
+    if (process.platform === 'win32' && process.arch === 'x64')
+      initSignedPublicUpdater(initialChannel)
+    return
+  }
   const isLinuxAppImage = process.platform === 'linux' && Boolean(process.env.APPIMAGE)
   const isLinuxDeb =
     process.platform === 'linux' && !isLinuxAppImage && linuxPackageType() === 'deb'

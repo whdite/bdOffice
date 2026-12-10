@@ -37,7 +37,10 @@ export function ReleaseNotice() {
         title={copy.available(status.version)}
         onClick={() => {
           setError(false)
-          void window.aiOffice.openBigDogReleases(status.version).catch(() => setError(true))
+          void (async () => {
+            if (!(await window.aiOffice.openUpdateDialog?.()))
+              await window.aiOffice.openBigDogReleases(status.version)
+          })().catch(() => setError(true))
         }}
       >
         <span aria-hidden="true">↑</span> {copy.newVersion} {status.version}

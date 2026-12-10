@@ -47,6 +47,14 @@ function compare(a: Version, b: Version): number {
   return 0
 }
 
+/** Shared version gate for discovery and the signed installer download. */
+export function isNewerBigDogVersion(candidate: string, current: string, channel: UpdateChannel): boolean {
+  const next = parseVersion(candidate)
+  const installed = parseVersion(current)
+  return Boolean(next && installed && !candidate.includes('+') &&
+    (channel !== 'stable' || !next.pre.length) && compare(next, installed) > 0)
+}
+
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -129,7 +137,7 @@ export function selectBigDogRelease(
   return latest ? { phase: 'available', version: latest.version } : { phase: 'current' }
 }
 
-async function readBounded(response: Response, limit: number): Promise<Buffer> {
+export async function readBounded(response: Response, limit: number): Promise<Buffer> {
   if (!response.ok || !response.body) throw new Error('Release request failed')
   const reader = response.body.getReader(),
     chunks: Uint8Array[] = []
@@ -156,19 +164,20 @@ const assetHosts = new Set([
 ])
 
 /** The tag and filename come from our own rules. GitHub delegates asset delivery to its HTTPS CDN. */
-async function assetResponse(
+export async function assetResponse(
   version: string,
   name: string,
   method: 'GET' | 'HEAD',
   signal: AbortSignal,
+  headers?: Record<string, string>,
 ) {
   const url = `${BIGDOG_RELEASES_URL}/download/v${version}/${name}`
-  const response = await fetch(url, { method, signal, redirect: 'manual' })
+  const response = await fetch(url, { method, signal, redirect: 'manual', headers })
   if (response.status === 404 || response.status === 410) {
     await response.body?.cancel()
     return null
   }
-  if (response.status === 200) return response
+  if (response.status === 200 || response.status === 206) return response
   const location = response.headers.get('location')
   await response.body?.cancel()
   if (![301, 302, 303, 307, 308].includes(response.status) || !location)
@@ -182,7 +191,7 @@ async function assetResponse(
     !assetHosts.has(cdn.hostname)
   )
     throw new Error('Unexpected release asset host')
-  const result = await fetch(cdn.href, { method, signal, redirect: 'error' })
+  const result = await fetch(cdn.href, { method, signal, redirect: 'error', headers })
   if (!result.ok) {
     await result.body?.cancel()
     if (result.status === 404 || result.status === 410) return null

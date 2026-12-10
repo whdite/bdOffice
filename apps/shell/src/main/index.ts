@@ -500,7 +500,11 @@ import {
   setDockHost,
   takeTornTab,
 } from './detached-windows'
-import { applyUpdateChannel, checkForUpdatesNow, initAutoUpdater } from './updater'
+import {
+  applyUpdateChannel, checkForUpdatesNow, initAutoUpdater, observePublicRelease,
+  cancelSignedUpdateInstall, hasPendingSignedUpdateInstall, finishSignedUpdateInstall,
+  stopSignedUpdateDownload,
+} from './updater'
 import { isUpdateChannel, type UpdateChannel } from '../shared/update-api'
 import {
   WORKSPACE_AGENT_CHANNELS,
@@ -5551,6 +5555,7 @@ function createShellWindow(): void {
     reset: () => {
       shellQuitTracker().reset()
       quitIntent.cancel()
+      cancelSignedUpdateInstall()
     },
   })
 
@@ -7677,7 +7682,7 @@ function detachTabToWindow(id: string): void {
   const win = createDetachedEditorWindow({
     ...record,
     applyMenuFor,
-    onCloseCancelled: () => quitIntent.cancel(),
+    onCloseCancelled: () => { quitIntent.cancel(); cancelSignedUpdateInstall() },
   })
   win.focus()
 }
@@ -7742,7 +7747,7 @@ function tearOffTabToWindow(id: string, x: number, y: number): boolean {
   createDetachedEditorWindow({
     ...record,
     applyMenuFor,
-    onCloseCancelled: () => quitIntent.cancel(),
+    onCloseCancelled: () => { quitIntent.cancel(); cancelSignedUpdateInstall() },
     tearOffAt: { x, y },
   })
   return true
@@ -7840,7 +7845,7 @@ function tabMenuActions(): TabMenuActions {
       const win = createDetachedEditorWindow({
         ...record,
         applyMenuFor,
-        onCloseCancelled: () => quitIntent.cancel(),
+        onCloseCancelled: () => { quitIntent.cancel(); cancelSignedUpdateInstall() },
       })
       const area = screen.getDisplayMatching(shellWindow.getBounds()).workArea
       const half = Math.floor(area.width / 2)
@@ -9311,6 +9316,7 @@ app.whenReady().then(async () => {
   initDesktopTelemetry()
   startSheetsCaptureServer()
   releaseMonitor = new ReleaseMonitor(currentUpdateChannel(), checkBigDogRelease, (status) => {
+    observePublicRelease(status)
     if (status?.phase === 'error') diagnosticError('update_check_failed')
     if (shellWindow && !shellWindow.isDestroyed())
       shellWindow.webContents.send(HOME_CHANNELS.bigDogReleaseChanged, status)
@@ -9431,6 +9437,7 @@ app.whenReady().then(async () => {
     autoUpdateCheckEnabled,
     silentInstallUpdateEnabled,
   )
+  observePublicRelease(releaseMonitor.snapshot())
   if (app.isPackaged && autoUpdateCheckEnabled()) releaseMonitor.start()
   // resource watchdog: a renderer that stays hot for minutes gets diagnostics
   // recorded and the user an offer to close the document (headless exports
@@ -9596,11 +9603,19 @@ app.on('will-quit', (event) => {
 })
 
 // after every window has closed, so the shell window's own 'closed' republish cannot revive the file
-app.on('will-quit', () => {
+app.on('will-quit', (event) => {
   fileIndexer?.stop()
   fileIndexStore?.close()
   for (const watcher of folderWatchers.values()) watcher.close()
   controlServer?.close()
   // a second instance that lost the lock quits too; it must not delete the running editor's list
   if (ownsOpenDocumentsRegistry) clearOpenDocuments(OPEN_DOCUMENTS_PATH())
+  // An earlier will-quit handler may be waiting for runtime shutdown.
+  // Only the final approved quit can launch the verified installer.
+  if (!event.defaultPrevented) {
+    if (hasPendingSignedUpdateInstall()) {
+      event.preventDefault()
+      void finishSignedUpdateInstall().finally(() => setImmediate(() => app.quit()))
+    } else stopSignedUpdateDownload()
+  }
 })

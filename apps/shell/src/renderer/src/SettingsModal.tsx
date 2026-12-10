@@ -46,7 +46,7 @@ import { EnvironmentPanel } from './settings/EnvironmentPanel'
 import { RemotePanel } from './settings/RemotePanel'
 import { environmentCopy } from '../../shared/environment-copy'
 import type { BigDogReleaseStatus } from '../../shared/bigdog-release'
-import type { UpdateChannel } from '../../shared/update-api'
+import type { UpdateChannel, UpdateUiState } from '../../shared/update-api'
 import appIcon from './assets/app-icon.svg'
 import { Beaker20Regular } from '@fluentui/react-icons'
 import { IntegrationsPane, skillUpdateDue } from './IntegrationsPane'
@@ -1148,8 +1148,22 @@ export function SettingsModal({
   const [appVersion, setAppVersion] = useState('')
   const brand = bigDogCopy(lang)
   const [releaseStatus, setReleaseStatus] = useState<BigDogReleaseStatus | null>(null)
+  const [updateState, setUpdateState] = useState<UpdateUiState | null>(null)
   const [releaseBusy, setReleaseBusy] = useState(false)
   const [releaseError, setReleaseError] = useState('')
+  useEffect(() => {
+    let alive = true
+    let received = false
+    const unsubscribe = window.aiOffice.onUpdateStateChanged?.((state) => {
+      received = true
+      if (alive) setUpdateState(state)
+    })
+    void window.aiOffice.getUpdateState?.().then((state) => {
+      if (alive && !received) setUpdateState(state)
+    }).catch(() => {})
+    return () => { alive = false; unsubscribe?.() }
+  }, [])
+
   const [generalFeedback, setGeneralFeedback] = useState<AiStatus | null>(null)
   const [generalBusy, setGeneralBusy] = useState(false)
   const generalRevision = useRef(0)
@@ -1818,6 +1832,15 @@ export function SettingsModal({
                     >
                       {releaseBusy ? brand.checking : brand.checkUpdates}
                     </button>
+                    {updateState && (
+                      <button className="set-btn"
+                        onClick={() => {
+                          setReleaseError('')
+                          void window.aiOffice.openUpdateDialog().catch(() => setReleaseError(brand.checkFailed))
+                        }}>
+                        {updateState.phase === 'downloaded' ? brand.restartInstall : brand.updateInApp}
+                      </button>
+                    )}
                     <button
                       className="set-btn"
                       onClick={() => {
@@ -1847,13 +1870,16 @@ export function SettingsModal({
                   </div>
                   <p role={releaseError || releaseStatus?.phase === 'error' ? 'alert' : 'status'}>
                     {releaseError ||
+                      (updateState && updateState.phase === 'downloading'
+                        ? updateState.strings.downloading + ' ' + Math.round(updateState.percent) + '%'
+                        : updateState?.detail ||
                       (releaseStatus?.phase === 'available'
                         ? brand.available(releaseStatus.version)
                         : releaseStatus?.phase === 'current'
                           ? brand.upToDate
                           : releaseStatus?.phase === 'error'
                             ? brand.checkFailed
-                            : '')}
+                            : ''))}
                   </p>
                 </div>
               </>

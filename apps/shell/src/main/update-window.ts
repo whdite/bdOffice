@@ -63,20 +63,31 @@ function registerSettingsIpc(): void {
   // been minimized) and, when nothing has started yet, start the download.
   // Returns false while no update is known — the settings button stays
   // hidden in that state, so callers treat it as a no-op.
-  ipcMain.handle(UPDATE_CHANNELS.openForUpdate, (): boolean => {
-    if (!currentState) return false
-    if (updateWin && !updateWin.isDestroyed()) {
-      updateWin.show()
-      updateWin.focus()
-    } else {
-      const parent = parentWindow()
-      if (parent) showUpdateWindow(parent, currentState, actions ?? dummyActions)
-    }
-    if (currentState.phase === 'available' || currentState.phase === 'error') actions?.onDownload()
-    return true
-  })
+  ipcMain.handle(UPDATE_CHANNELS.openForUpdate, () => openKnownUpdateWindow(true))
 }
 registerSettingsIpc()
+
+/** Background discovery remembers the offer without stealing focus. */
+export function rememberUpdateOffer(state: UpdateUiState, windowActions: UpdateActions): void {
+  currentState = state
+  actions = windowActions
+  if (updateWin && !updateWin.isDestroyed())
+    updateWin.webContents.send(UPDATE_CHANNELS.changed, currentState)
+  broadcastState()
+}
+
+export function openKnownUpdateWindow(startDownload: boolean): boolean {
+  if (!currentState || !actions) return false
+  if (updateWin && !updateWin.isDestroyed()) {
+    updateWin.show()
+    updateWin.focus()
+  } else {
+    showUpdateWindow(parentWindow(), currentState, actions)
+  }
+  if (startDownload && (currentState.phase === 'available' || currentState.phase === 'error'))
+    actions.onDownload()
+  return true
+}
 
 /**
  * The dialog's own channels. They stay here: only renderer/update.html loads
@@ -87,10 +98,22 @@ registerSettingsIpc()
 function registerIpc(): void {
   if (ipcRegistered) return
   ipcRegistered = true
-  ipcMain.handle(UPDATE_CHANNELS.download, () => actions?.onDownload())
-  ipcMain.handle(UPDATE_CHANNELS.install, () => actions?.onInstall())
-  ipcMain.handle(UPDATE_CHANNELS.later, () => actions?.onLater())
-  ipcMain.handle(UPDATE_CHANNELS.openDownload, () => actions?.onOpenDownload())
+  // Only the dedicated update renderer can initiate a download/install;
+  // document and shell renderers may show the offer but cannot execute it.
+  const trusted = (event: Electron.IpcMainInvokeEvent) =>
+    !!updateWin && !updateWin.isDestroyed() && event?.sender === updateWin.webContents
+  ipcMain.handle(UPDATE_CHANNELS.download, (event) => {
+    if (trusted(event)) actions?.onDownload()
+  })
+  ipcMain.handle(UPDATE_CHANNELS.install, (event) => {
+    if (trusted(event)) actions?.onInstall()
+  })
+  ipcMain.handle(UPDATE_CHANNELS.later, (event) => {
+    if (trusted(event)) actions?.onLater()
+  })
+  ipcMain.handle(UPDATE_CHANNELS.openDownload, (event) => {
+    if (trusted(event)) actions?.onOpenDownload()
+  })
 }
 
 /** keeps the handler total when actions are missing (cannot happen today) */
