@@ -159,7 +159,7 @@ minisign -Vm <下载的安装包文件名> -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8
 
 ### 从源码运行
 
-官方 Windows 1.2.1 安装包统一分发。本次 PPT 自动设计、原生模板资源和 AI 会话体验的更新见 [1.2.1 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.2.1)。
+官方 Windows 1.2.2 安装包统一分发。本次修复安装身份冲突、旧版迁移、技能本地化及 Windows 菜单点击，详见 [1.2.2 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.2.2)。本仓库独立维护公开源码；下方源码构建以当前公开源码为准，不包含私有发行源码。
 
 环境要求：**Node.js 24.14+**、**npm 10+**、支持 2024 Edition 的 **Rust stable** 工具链及对应系统原生 C++ 构建工具（详见 [各平台构建说明](docs/BUILD.md)）。
 

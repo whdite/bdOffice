@@ -71,7 +71,7 @@ Full CLI reference: [`packages/cli/README.md`](packages/cli/README.md) · Bundle
 
 ## Download & Cryptographic Verification
 
-The official Windows 1.2.1 release uses a single installer. See the [1.2.1 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.2.1) for presentation design, native template resources, and AI workspace improvements.
+The official Windows 1.2.2 release uses a single installer. See the [1.2.2 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.2.2) for independent installer identity, legacy migration, localized skill labels, and native menu hit testing. This repository maintains the public source independently; source builds below use the public tree, not the private release source.
 
 Download signed installers from **[GitHub Releases](https://github.com/whdite/bdOffice/releases/latest)** or the **[Download Portal](https://bdoffice.deepthink-x.com/updates#downloads)**. Every official artifact ships with `SHA256SUMS.txt`, `release-manifest.json`, and `.minisig` detached signatures signed by the pinned Minisign public key:
 
