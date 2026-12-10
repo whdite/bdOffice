@@ -1,14 +1,73 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react'
 import { createPortal } from 'react-dom'
 import type { Lang } from '@genoffice/i18n'
+import {
+  skillDisplayTitle,
+  skillDisplayDescription,
+  type SkillPresentationEntry,
+} from '@genoffice/agent-core'
 import { AI_SKILLS_LABELS } from './strings-ai-skills'
 import { useDismissablePopover } from './popover-dismiss'
 import './ai-skills.css'
 
 /** one installed skill as the menu shows it */
-export interface AiSkillsMenuEntry {
-  name: string
-  description: string
+export type AiSkillsMenuEntry = SkillPresentationEntry
+
+type SkillLoader = () => Promise<readonly AiSkillsMenuEntry[]>
+type TitleMap = ReadonlyMap<string, string>
+const emptyTitles: TitleMap = new Map()
+const titlesByLanguage = new Map<Lang, TitleMap>()
+const titleListeners = new Set<() => void>()
+const pendingTitleLoads = new Map<Lang, Promise<readonly AiSkillsMenuEntry[]>>()
+
+function subscribeTitles(listener: () => void): () => void {
+  titleListeners.add(listener)
+  return () => titleListeners.delete(listener)
+}
+
+function loadSkillLabels(
+  lang: Lang,
+  listSkills: SkillLoader,
+): Promise<readonly AiSkillsMenuEntry[]> {
+  const pending = pendingTitleLoads.get(lang)
+  if (pending) return pending
+  const request = Promise.resolve()
+    .then(listSkills)
+    .then((skills) => {
+      titlesByLanguage.set(
+        lang,
+        new Map(skills.map((skill) => [skill.name, skillDisplayTitle(skill)])),
+      )
+      for (const listener of titleListeners) listener()
+      return skills
+    })
+    .finally(() => pendingTitleLoads.delete(lang))
+  pendingTitleLoads.set(lang, request)
+  return request
+}
+
+/** Every composer renderer shares one installed title lookup per language. */
+function useSkillTitles(lang: Lang, names: readonly string[], listSkills?: SkillLoader): TitleMap {
+  const titles = useSyncExternalStore(
+    subscribeTitles,
+    () => titlesByLanguage.get(lang) ?? emptyTitles,
+    () => emptyTitles,
+  )
+  const loaderRef = useRef(listSkills)
+  loaderRef.current = listSkills
+  useEffect(() => {
+    if (names.length && loaderRef.current && !titlesByLanguage.has(lang))
+      void loadSkillLabels(lang, loaderRef.current).catch(() => {})
+  }, [lang, names.length])
+  return titles
 }
 
 /**
@@ -50,14 +109,28 @@ export function AiSkillsMenu({
   const close = useCallback(() => setOpen(false), [])
   useDismissablePopover(open, close, { inside: () => [btnRef.current, popRef.current] })
 
+  const loaderRef = useRef(listSkills)
+  loaderRef.current = listSkills
   const showSkills = useCallback(() => {
     setPage('skills')
     setQuery('')
     setSkills(null)
-    listSkills()
-      .then((list) => setSkills(list))
-      .catch(() => setSkills([]))
-  }, [listSkills])
+  }, [])
+  useEffect(() => {
+    if (!open || page !== 'skills') return
+    let current = true
+    setSkills(null)
+    void loadSkillLabels(lang, loaderRef.current)
+      .then((list) => {
+        if (current) setSkills(list)
+      })
+      .catch(() => {
+        if (current) setSkills([])
+      })
+    return () => {
+      current = false
+    }
+  }, [open, page, lang])
 
   const toggle = () => {
     if (!open) {
@@ -101,8 +174,10 @@ export function AiSkillsMenu({
     if (!skills) return null
     const q = query.trim().toLowerCase()
     if (!q) return skills
-    return skills.filter(
-      (s) => s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q),
+    return skills.filter((s) =>
+      [s.name, s.description, skillDisplayTitle(s), skillDisplayDescription(s)].some((value) =>
+        value.toLowerCase().includes(q),
+      ),
     )
   }, [skills, query])
 
@@ -201,14 +276,14 @@ export function AiSkillsMenu({
                         aria-checked={on}
                         className={`ai-plus-skill${on ? ' on' : ''}`}
                         onClick={() => onToggle(s.name)}
-                        title={s.description}
+                        title={skillDisplayDescription(s)}
                       >
                         <span className="ai-plus-avatar" aria-hidden>
-                          {s.name.slice(0, 1).toUpperCase()}
+                          {skillDisplayTitle(s).slice(0, 1).toUpperCase()}
                         </span>
                         <span className="ai-plus-skill-text">
-                          <span className="ai-plus-skill-name">{s.name}</span>
-                          <span className="ai-plus-skill-desc">{s.description}</span>
+                          <span className="ai-plus-skill-name">{skillDisplayTitle(s)}</span>
+                          <span className="ai-plus-skill-desc">{skillDisplayDescription(s)}</span>
                         </span>
                         {on && (
                           <svg
@@ -260,12 +335,15 @@ export function AiSkillChips({
   lang,
   names,
   onRemove,
+  listSkills,
 }: {
   readonly lang: Lang
   readonly names: readonly string[]
+  readonly listSkills?: SkillLoader | undefined
   readonly onRemove?: ((name: string) => void) | undefined
 }): React.JSX.Element | null {
   const strings = AI_SKILLS_LABELS[lang]
+  const titles = useSkillTitles(lang, names, listSkills)
   if (names.length === 0) return null
   return (
     <div
@@ -273,9 +351,14 @@ export function AiSkillChips({
       aria-label={strings.attachedTitle}
     >
       {names.map((name) => (
-        <span key={name} className="ai-skill-chip" title={name}>
+        <span
+          key={name}
+          className="ai-skill-chip"
+          title={titles.get(name) ?? name}
+          data-skill-id={name}
+        >
           <PenIcon />
-          <span className="ai-skill-chip-name">{name}</span>
+          <span className="ai-skill-chip-name">{titles.get(name) ?? name}</span>
           {onRemove && (
             <button
               type="button"

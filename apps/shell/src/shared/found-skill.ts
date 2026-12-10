@@ -33,3 +33,14 @@ export interface RecommendedSkill extends FoundSkill {
   /** missing: not installed; installed: same version in our folder; outdated: ours is older */
   state: 'missing' | 'installed' | 'outdated'
 }
+
+/** Do not give a user-edited or third-party skill a misleading built-in label. */
+export function installedSkillPresentation(
+  skill: Pick<FoundSkill, 'name' | 'description'>,
+  catalog: RecommendedSkill | undefined,
+): { title: string; description: string } {
+  return {
+    title: catalog?.matchesInstalled ? catalog.title || skill.name : skill.name,
+    description: catalog?.matchesInstalled ? catalog.description : skill.description,
+  }
+}

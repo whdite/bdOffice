@@ -333,7 +333,8 @@ body.overlay-title-bar .tab-bar-drag-spacer {
 }
 
 .tab-new-btn,
-.tab-overflow-btn {
+.tab-overflow-btn,
+.tab-app-menu-btn {
   -webkit-app-region: no-drag;
   position: relative;
   flex-shrink: 0;
@@ -352,6 +353,7 @@ body.overlay-title-bar .tab-bar-drag-spacer {
 
 .tab-new-btn:hover,
 .tab-overflow-btn:hover,
+.tab-app-menu-btn:hover,
 .tab-chat-btn:hover,
 .tab-chat-btn.active {
   background: rgba(0, 0, 0, 0.08);
@@ -435,7 +437,8 @@ body.overlay-title-bar .tab-bar-drag-spacer {
 }
 
 [data-theme='dark'] .tab-new-btn:hover,
-[data-theme='dark'] .tab-overflow-btn:hover {
+[data-theme='dark'] .tab-overflow-btn:hover,
+[data-theme='dark'] .tab-app-menu-btn:hover {
   background: rgba(255, 255, 255, 0.1);
 }
 
@@ -458,6 +461,7 @@ body.overlay-title-bar .tab-bar-drag-spacer {
   }
   :root:not([data-theme='light']):not([data-theme='dark']) .tab-new-btn:hover,
   :root:not([data-theme='light']):not([data-theme='dark']) .tab-overflow-btn:hover,
+  :root:not([data-theme='light']):not([data-theme='dark']) .tab-app-menu-btn:hover,
   :root:not([data-theme='light']):not([data-theme='dark']) .tab-chat-btn:hover,
   :root:not([data-theme='light']):not([data-theme='dark']) .tab-chat-btn.active {
     background: rgba(255, 255, 255, 0.1);

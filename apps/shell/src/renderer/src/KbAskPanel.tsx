@@ -727,8 +727,7 @@ export function KbAskPanel({
     )
   }
 
-  const listSkillsForMenu = async () =>
-    (await window.aiOffice.skillsList()).map(({ name, description }) => ({ name, description }))
+  const listSkillsForMenu = async () => window.aiOffice.skillsList()
   const toggleSkill = (name: string) =>
     setAttachedSkills((prev) =>
       prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name],
@@ -959,7 +958,9 @@ export function KbAskPanel({
         {messages.map((m, i) => (
           <div key={i} className={`kb-ask-msg kb-ask-${m.role}${m.isError ? ' kb-ask-error' : ''}`}>
             {m.role === 'user' && m.attachments && <AskAttachments items={m.attachments} />}
-            {m.role === 'user' && m.skills && <AiSkillChips lang={lang} names={m.skills} />}
+            {m.role === 'user' && m.skills && (
+              <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={m.skills} />
+            )}
             {m.role === 'assistant' && m.toolNotes.length > 0 && (
               <div className="kb-ask-tools">
                 {m.toolNotes.map((note, j) => (
@@ -1161,7 +1162,12 @@ export function KbAskPanel({
                 onRemove={removeAttachment}
                 removeLabel={t('askRemoveAttachment')}
               />
-              <AiSkillChips lang={lang} names={attachedSkills} onRemove={toggleSkill} />
+              <AiSkillChips
+                listSkills={listSkillsForMenu}
+                lang={lang}
+                names={attachedSkills}
+                onRemove={toggleSkill}
+              />
             </>
           }
           footerStart={

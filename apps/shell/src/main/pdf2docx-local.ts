@@ -36,7 +36,15 @@ function ensureOcrEngine(): OcrEngine | null {
   const helper = process.platform === 'darwin' ? 'vision-ocr' : 'win-ocr.exe'
   const create = process.platform === 'darwin' ? createVisionOcrEngine : createWindowsOcrEngine
   const candidates = [
-    ...(process.resourcesPath ? [join(process.resourcesPath, 'ocr', helper)] : []),
+    ...(process.resourcesPath
+      ? [
+          join(
+            process.resourcesPath,
+            'ocr',
+            process.platform === 'win32' ? 'bigdogoffice-win-ocr.exe' : helper,
+          ),
+        ]
+      : []),
     join(here, '../../../../packages/pdf2docx/ocr-helper', helper),
   ]
   ocrEngine = null

@@ -1951,8 +1951,4 @@ declare global {
   }
 }
 
-export interface UserSkillEntry {
-  name: string
-  description: string
-  relevant: boolean
-}
+export type UserSkillEntry = import('@genoffice/agent-core').InstalledSkillEntry

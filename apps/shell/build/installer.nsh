@@ -9,8 +9,12 @@
 !include "WinMessages.nsh"
 !include "StrFunc.nsh"
 !include "nsProcess.nsh"
+!include "LogicLib.nsh"
+!include "install-identity.nsh"
+!include "windows-associations.nsh"
+!include "FileAssociation.nsh"
 
-!macro GenOfficeKillHelper NAME
+!macro BigDogKillHelper NAME
   ${nsProcess::FindProcess} "${NAME}" $R0
   ${if} $R0 == 0
     ${nsProcess::KillProcess} "${NAME}" $R0
@@ -22,7 +26,84 @@
 ; (CREATE_NEW_CONSOLE + SW_HIDE); Windows Terminal as default host ignores
 ; SW_HIDE, so every silent update flashed a PowerShell window. nsProcess does
 ; the same work in-process. Used by both the installer and the uninstaller.
+!ifndef BUILD_UNINSTALLER
+Var BigDogForeignPath
+!macro BigDogProtectDestination
+  !insertmacro BigDogForeignDestination HKCU /currentuser $BigDogForeignPath
+  ${If} $BigDogForeignPath == "0"
+    !insertmacro BigDogForeignDestination HKLM /allusers $BigDogForeignPath
+  ${EndIf}
+  ${If} $BigDogForeignPath == "1"
+    MessageBox MB_ICONSTOP "The selected folder belongs to GenOffice or an unverified legacy installation. Choose a separate BigDogOffice installation directory." /SD IDOK
+    !insertmacro BigDogCleanupMigrationSeed HKCU
+    ${If} ${UAC_IsAdmin}
+      !insertmacro BigDogCleanupMigrationSeed HKLM
+    ${EndIf}
+    SetErrorLevel 2
+    Quit
+  ${EndIf}
+!macroend
+
+!macro customInit
+  !insertmacro BigDogReadOwnedLegacy HKCU /currentuser $BigDogLegacyUserPath
+  !insertmacro BigDogReadOwnedLegacy HKLM /allusers $BigDogLegacyMachinePath
+  !insertmacro BigDogSeedOwnedLegacy HKCU $BigDogLegacyUserPath
+  ${If} ${UAC_IsAdmin}
+    !insertmacro BigDogSeedOwnedLegacy HKLM $BigDogLegacyMachinePath
+  ${EndIf}
+  !insertmacro initMultiUser
+  !ifndef INSTALL_MODE_PER_ALL_USERS
+    !ifndef ONE_CLICK
+      ; Normal elevation handles a verified legacy machine install.
+      ${If} $BigDogLegacyMachinePath != ""
+      ${AndIf} $hasPerUserInstallation == "0"
+      ${AndIf} $hasPerMachineInstallation == "0"
+        StrCpy $hasPerMachineInstallation "1"
+        StrCpy $installMode "all"
+      ${EndIf}
+    !endif
+  !endif
+  !insertmacro BigDogProtectDestination
+!macroend
+
+!macro customInstallMode
+  ${If} $BigDogLegacyMachinePath != ""
+  ${AndIf} $BigDogLegacyUserPath == ""
+  ${AndIf} $hasPerUserInstallation == "0"
+    StrCpy $isForceMachineInstall "1"
+  ${ElseIf} $BigDogLegacyUserPath != ""
+  ${AndIf} $BigDogLegacyMachinePath == ""
+  ${AndIf} $hasPerMachineInstallation == "0"
+    StrCpy $isForceCurrentInstall "1"
+  ${EndIf}
+!macroend
+
+!macro customPageAfterChangeDir
+  Page custom BigDogCheckDirectoryPage
+  Function BigDogCheckDirectoryPage
+    !insertmacro BigDogProtectDestination
+    Abort
+  FunctionEnd
+!macroend
+
+!define MUI_CUSTOMFUNCTION_ABORT BigDogAbortMigration
+!macro customHeader
+  Function BigDogAbortMigration
+    !insertmacro BigDogCleanupMigrationSeed HKCU
+    ${If} ${UAC_IsAdmin}
+      !insertmacro BigDogCleanupMigrationSeed HKLM
+    ${EndIf}
+  FunctionEnd
+  Function .onInstFailed
+    Call BigDogAbortMigration
+  FunctionEnd
+!macroend
+!endif
+
 !macro customCheckAppRunning
+  !ifndef BUILD_UNINSTALLER
+    !insertmacro BigDogProtectDestination
+  !endif
   ${nsProcess::FindProcess} "${APP_EXECUTABLE_FILENAME}" $R0
   ${if} $R0 == 0
     ${if} ${isUpdated}
@@ -65,8 +146,8 @@
   ${endIf}
   ; the stock macro closed every process under $INSTDIR; a killed app can
   ; orphan its helpers, which keep their binaries locked
-  !insertmacro GenOfficeKillHelper "xlsx-sidecar.exe"
-  !insertmacro GenOfficeKillHelper "win-ocr.exe"
+  !insertmacro BigDogKillHelper "bigdogoffice-xlsx-sidecar.exe"
+  !insertmacro BigDogKillHelper "bigdogoffice-win-ocr.exe"
   ${nsProcess::Unload}
 !macroend
 
@@ -75,11 +156,11 @@
 ; Scope templates to our ProgIDs (electron-builder uses fileAssociations.name).
 ; A shared .ext\ShellNew would overwrite Office/WPS templates. OOXML files
 ; must be copied from valid packages, never created with NullFile.
-!macro GenOfficeRegisterShellNew EXT PROGID
+!macro BigDogRegisterShellNew EXT PROGID
   WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}\${PROGID}\ShellNew" "FileName" "$INSTDIR\resources\shell-new\blank.${EXT}"
 !macroend
 
-!macro GenOfficeUnregisterShellNew EXT PROGID
+!macro BigDogUnregisterShellNew EXT PROGID
   ; Only remove our own registration, including when uninstalling for an update.
   ReadRegStr $0 SHELL_CONTEXT "Software\Classes\.${EXT}\${PROGID}\ShellNew" "FileName"
   ${If} $0 == "$INSTDIR\resources\shell-new\blank.${EXT}"
@@ -89,21 +170,44 @@
 !macroend
 
 !macro customInstall
-  ; CLI PATH activation remains explicit in Settings > Integrations.
-  !insertmacro GenOfficeRegisterShellNew "docx" "Word Document"
-  !insertmacro GenOfficeRegisterShellNew "xlsx" "Excel Workbook"
-  !insertmacro GenOfficeRegisterShellNew "pptx" "PowerPoint Presentation"
+  ; New files and the new uninstall identity exist before migration is committed.
+  ${If} $installMode == "all"
+    !insertmacro BigDogCommitLegacyMigration HKLM /allusers
+  ${Else}
+    !insertmacro BigDogCommitLegacyMigration HKCU /currentuser
+  ${EndIf}
+  !insertmacro BigDogRegisterCapabilities
+  !insertmacro BigDogAssociationRows BigDogRegisterAssociation
+  ; Remove the old template entry only if its file is actually ours.
+  !insertmacro BigDogUnregisterShellNew "docx" "Word Document"
+  !insertmacro BigDogUnregisterShellNew "xlsx" "Excel Workbook"
+  !insertmacro BigDogUnregisterShellNew "pptx" "PowerPoint Presentation"
+  !insertmacro BigDogRegisterShellNew "docx" "BigDogOffice.docx"
+  !insertmacro BigDogRegisterShellNew "xlsx" "BigDogOffice.xlsx"
+  !insertmacro BigDogRegisterShellNew "pptx" "BigDogOffice.pptx"
   !insertmacro UPDATEFILEASSOC
+  !insertmacro BigDogCleanupMigrationSeed HKCU
+  ${If} ${UAC_IsAdmin}
+    !insertmacro BigDogCleanupMigrationSeed HKLM
+  ${EndIf}
 !macroend
 
 !macro customUnInstall
   Push "$INSTDIR\resources\cli"
   Call un.GenOfficeRemoveFromUserPath
   Push $0
-  !insertmacro GenOfficeUnregisterShellNew "docx" "Word Document"
-  !insertmacro GenOfficeUnregisterShellNew "xlsx" "Excel Workbook"
-  !insertmacro GenOfficeUnregisterShellNew "pptx" "PowerPoint Presentation"
+  !insertmacro BigDogUnregisterShellNew "docx" "BigDogOffice.docx"
+  !insertmacro BigDogUnregisterShellNew "xlsx" "BigDogOffice.xlsx"
+  !insertmacro BigDogUnregisterShellNew "pptx" "BigDogOffice.pptx"
   Pop $0
+  !insertmacro BigDogAssociationRows BigDogUnregisterAssociation
+  ${IfNot} ${isUpdated}
+    ; Old user-selected ProgIDs may still refer to our last release. Remove
+    ; only the aliases whose open command is still this installation.
+    !insertmacro BigDogAssociationRows BigDogUnregisterLegacyDefault
+    !insertmacro BigDogAssociationRows BigDogUnregisterLegacyClass
+  ${EndIf}
+  !insertmacro BigDogUnregisterCapabilities
   !insertmacro UPDATEFILEASSOC
 !macroend
 

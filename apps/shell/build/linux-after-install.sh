@@ -2,12 +2,12 @@
 # deb/rpm post-install. Replaces electron-builder's default template, so its
 # chrome-sandbox and AppArmor steps are repeated here (genoffice#2150).
 set -e
-app="/opt/GenOffice"
+app="/opt/大狗Office"
 # Chromium aborts when the SUID helper exists without 4755; Chrome's deb sets it unconditionally.
 [ -f "$app/chrome-sandbox" ] && { chown root:root "$app/chrome-sandbox" 2>/dev/null || true; chmod 4755 "$app/chrome-sandbox" 2>/dev/null || true; }
 # Ubuntu 24.04+ restricts unprivileged userns; --skip-kernel-load doubles as the abi/4.0 check.
 profile_src="$app/resources/apparmor-profile"
-profile_dst="/etc/apparmor.d/genoffice"
+profile_dst="/etc/apparmor.d/bigdogoffice"
 if [ -f "$profile_src" ] && apparmor_status --enabled >/dev/null 2>&1; then
   if apparmor_parser --skip-kernel-load --debug "$profile_src" >/dev/null 2>&1; then
     cp -f "$profile_src" "$profile_dst"
@@ -21,7 +21,7 @@ fi
 # icons (spreadsheet, presentation, text, pdf...) for all 21 types we claim
 # (genoffice#2126). Dropping the line lets each type fall back to its
 # freedesktop generic-icon; the glob/MimeType associations are untouched.
-mime="/usr/share/mime/packages/genoffice.xml"
+mime="/usr/share/mime/packages/bigdogoffice.xml"
 if [ -f "$mime" ] && grep -q '<icon name="x-office-document"' "$mime"; then
   sed -i '/<icon name="x-office-document"/d' "$mime"
 fi
@@ -38,9 +38,9 @@ if [ -d "$shell_new" ]; then
   mkdir -p "$templates_dir"
   for ext in docx xlsx pptx; do
     case "$ext" in
-      docx) name="GenOffice Document.docx" ;;
-      xlsx) name="GenOffice Spreadsheet.xlsx" ;;
-      pptx) name="GenOffice Presentation.pptx" ;;
+      docx) name="大狗Office Document.docx" ;;
+      xlsx) name="大狗Office Spreadsheet.xlsx" ;;
+      pptx) name="大狗Office Presentation.pptx" ;;
     esac
     # cp -f is the fallback for a busybox install(1) without -m. A template
     # that cannot be written must not fail the whole package install.

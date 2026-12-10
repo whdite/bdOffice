@@ -19,22 +19,8 @@ export function bigdogofficeUserDataDir(env: NodeJS.ProcessEnv): string {
   return join(base, '大狗Office')
 }
 
-/**
- * Every directory a live GenOffice may have published its registries under: the
- * packaged profile, then the dev profiles.
- *
- * The dev profile has been spelled two ways. It was `<name> Dev` until
- * genoffice#1879 moved the shell to `<name>-Dev` — a space breaks XDG config
- * entries, which are meant to be one token (genoffice#1817) — and the shell renames the
- * old directory on first run after that. Both spellings are scanned here, new
- * first, because a profile that was never migrated still has to be reachable:
- * a custom `GENOFFICE_USER_DATA`, a checkout whose shell has not run since the
- * rename, or a migration that could not move a busy directory.
- *
- * Both readers used to spell this list out on their own, and genoffice#1879
- * changed the shell without either of them, so the CLI went on looking for a
- * directory nothing wrote to any more.
- */
+/** Only branded live registries; an explicit profile is still supported.
+ * Do not discover an independent GenOffice installation's sessions. */
 export function genofficeUserDataDirs(env: NodeJS.ProcessEnv): string[] {
   if (env.GENOFFICE_USER_DATA) return [env.GENOFFICE_USER_DATA]
   const packaged = genofficeUserDataDir(env)
@@ -42,8 +28,7 @@ export function genofficeUserDataDirs(env: NodeJS.ProcessEnv): string[] {
     packaged,
     `${packaged}-Dev`,
     `${packaged} Dev`,
-    join(dirname(packaged), 'GenOffice-Dev'),
-    join(dirname(packaged), 'GenOffice Dev'),
+    join(dirname(packaged), 'BigDogOffice-Dev'),
   ]
 }
 

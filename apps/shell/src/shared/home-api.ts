@@ -275,11 +275,7 @@ export interface DefaultAppStatus {
   manualOnly: boolean
 }
 
-export interface UserSkillEntry {
-  name: string
-  description: string
-  relevant: boolean
-}
+export type UserSkillEntry = import('@genoffice/agent-core').InstalledSkillEntry
 
 export interface HomeApi {
   /** unified recents across document types, newest first (paged) */

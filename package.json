@@ -13,6 +13,10 @@
     "packages/*"
   ],
   "scripts": {
+    "test:install-identity": "python tools/test-windows-install-identity.py",
+    "test:windows-titlebar": "node tools/test-windows-titlebar-menu.mjs --negative-control --skills",
+    "test:skill-presentation": "node --import tsx tools/test-skill-presentation.ts",
+    "test:brand-assets": "node tools/test-brand-assets.mjs",
     "postinstall": "install-electron",
     "dev": "concurrently -k -n docs,sheets,slides,pdf,markdown,html,shell -c blue,green,yellow,red,cyan,white,magenta \"npm run dev:renderer -w @genoffice/docs\" \"npm run dev:renderer -w @genoffice/sheets\" \"npm run dev:renderer -w @genoffice/slides\" \"npm run dev:renderer -w @genoffice/pdf\" \"npm run dev:renderer -w @genoffice/markdown\" \"npm run dev:renderer -w @genoffice/html\" \"cross-env DOCS_RENDERER_URL=http://localhost:5173 SHEETS_RENDERER_URL=http://localhost:5174 SLIDES_RENDERER_URL=http://localhost:5175 PDF_RENDERER_URL=http://localhost:5176 MARKDOWN_RENDERER_URL=http://localhost:5177 HTML_RENDERER_URL=http://localhost:5178 npm run dev -w @genoffice/shell\"",
     "predev": "node tools/build-stale-preloads.mjs",

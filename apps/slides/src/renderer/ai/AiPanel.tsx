@@ -1825,8 +1825,7 @@ export function AiPanel({
     )
   }
 
-  const listSkillsForMenu = async () =>
-    (await window.slidesApi.skillsList()).map(({ name, description }) => ({ name, description }))
+  const listSkillsForMenu = async () => window.slidesApi.skillsList()
   const toggleSkill = (name: string) =>
     setAttachedSkills((prev) =>
       prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name],
@@ -2357,7 +2356,7 @@ export function AiPanel({
                   <SentAttachments atts={entry.attachments} previews={attachmentPreviews} />
                 )}
                 {entry.role === 'user' && entry.skills && (
-                  <AiSkillChips lang={lang} names={entry.skills} />
+                  <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
                 )}
                 {entry.tools && entry.tools.length > 0 && <ToolChipList tools={entry.tools} />}
                 {entry.text && (
@@ -2427,7 +2426,7 @@ export function AiPanel({
                 <SentAttachments atts={entry.attachments} previews={attachmentPreviews} />
               )}
               {entry.role === 'user' && entry.skills && (
-                <AiSkillChips lang={lang} names={entry.skills} />
+                <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
               )}
               {entry.role === 'assistant' && !entry.text && entry.streaming ? (
                 <span className="ai-typing-row">
@@ -2593,7 +2592,12 @@ export function AiPanel({
               onTogglePause={msgQueue.togglePaused}
               onMove={msgQueue.move}
             />
-            <AiSkillChips lang={lang} names={attachedSkills} onRemove={toggleSkill} />
+            <AiSkillChips
+              listSkills={listSkillsForMenu}
+              lang={lang}
+              names={attachedSkills}
+              onRemove={toggleSkill}
+            />
             {attachments.length > 0 && (
               <div className="ai-attachments" onScroll={onAttachmentsScroll}>
                 {attachments.map((a) =>

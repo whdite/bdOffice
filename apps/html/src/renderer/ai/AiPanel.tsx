@@ -426,8 +426,7 @@ export function AiPanel({
     )
   }
 
-  const listSkillsForMenu = async () =>
-    (await window.htmlApi.skillsList()).map(({ name, description }) => ({ name, description }))
+  const listSkillsForMenu = async () => window.htmlApi.skillsList()
   const toggleSkill = (name: string) =>
     setAttachedSkills((prev) =>
       prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name],
@@ -1368,7 +1367,9 @@ export function AiPanel({
                     <AttachmentList atts={entry.attachments} previews={attachmentPreviews} />
                   </div>
                 )}
-                {entry.skills && <AiSkillChips lang={lang} names={entry.skills} />}
+                {entry.skills && (
+                  <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
+                )}
                 <span dir="auto">{entry.text}</span>
                 {own.map((r, k) =>
                   r.qa ? (
@@ -1645,7 +1646,12 @@ export function AiPanel({
             onSend={sendQueue}
           />
         )}
-        <AiSkillChips lang={lang} names={attachedSkills} onRemove={toggleSkill} />
+        <AiSkillChips
+          listSkills={listSkillsForMenu}
+          lang={lang}
+          names={attachedSkills}
+          onRemove={toggleSkill}
+        />
         {attachments.length > 0 && (
           <div className="ai-attachments">
             <AttachmentList

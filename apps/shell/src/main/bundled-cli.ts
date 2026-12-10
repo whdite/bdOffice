@@ -17,7 +17,11 @@ export function bundledCliPaths(layout: BundledCliLayout): CliRunnerPaths {
   const repository = resolve(layout.appPath, '../..')
   const name = layout.platform === 'win32' ? 'xlsx-sidecar.exe' : 'xlsx-sidecar'
   const sidecar = layout.packaged
-    ? join(layout.resourcesPath, 'native', name)
+    ? join(
+        layout.resourcesPath,
+        'native',
+        layout.platform === 'win32' ? 'bigdogoffice-xlsx-sidecar.exe' : name,
+      )
     : join(repository, 'apps', 'sheets', 'native', 'xlsx-engine', 'target', 'release', name)
   return {
     executable: layout.executable,

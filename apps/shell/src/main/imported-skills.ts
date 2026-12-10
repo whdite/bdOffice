@@ -1,3 +1,5 @@
+import { installedSkillPresentation } from '../shared/found-skill'
+import type { InstalledSkillEntry } from '@genoffice/agent-core'
 import {
   cpSync,
   existsSync,
@@ -419,6 +421,30 @@ function recommendedLabels(recommendedDir: string): CatalogLabels {
   } catch {
     return {}
   }
+}
+
+/** The chat composer uses the same verified catalog labels as Settings,
+ * without changing machine IDs, raw descriptions, or the SKILL.md body. */
+export async function installedSkillEntries(
+  userDataDir: string,
+  recommendedDir?: string,
+): Promise<InstalledSkillEntry[]> {
+  const installed = await usableSkills(userDataDir)
+  const catalog = new Map(
+    recommendedDir && installed.length
+      ? (await recommendedSkills(recommendedDir, userDataDir)).map((skill) => [skill.name, skill])
+      : [],
+  )
+  return installed.map((skill) => {
+    const presentation = installedSkillPresentation(skill, catalog.get(skill.name))
+    return {
+      name: skill.name,
+      description: skill.description,
+      relevant: skill.relevance.relevant,
+      title: presentation.title,
+      displayDescription: presentation.description,
+    }
+  })
 }
 
 /**

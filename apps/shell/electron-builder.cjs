@@ -413,7 +413,6 @@ function ensureThirdPartyNotices() {
 // 97-2003 .doc/.dot it would hijack the system editor, so Windows leaves those
 // out (mac/Linux still declare them for Open With). GenOffice opens .doc/.dot
 // through its own Open dialog on every platform.
-const WIN_OPEN_WITH_ONLY_EXTS = new Set(['txt', 'json', 'doc', 'dot', 'ppt'])
 const FILE_ASSOCIATIONS = [
   {
     ext: 'docx',
@@ -612,7 +611,7 @@ const coordinatorResources = {
 }
 
 const config = {
-  appId: 'com.genoffice.app',
+  appId: 'com.deepthinkx.bigdogoffice',
   productName: '大狗Office',
   // Resolved from the installed electron package so dependency bumps can
   // never leave a stale hard-coded pin behind (packaging would silently ship
@@ -697,7 +696,7 @@ const config = {
     },
     {
       from: '../../packages/pdf2docx/ocr-helper/win-ocr.exe',
-      to: 'ocr/win-ocr.exe',
+      to: 'ocr/bigdogoffice-win-ocr.exe',
     },
     {
       from: '../../node_modules/@genspark/cli',
@@ -756,12 +755,12 @@ const config = {
   // build/ as <icon>.icns for the mac CFBundleDocumentTypes entry and
   // <icon>.ico for the NSIS DefaultIcon registry value. Without it both
   // platforms fall back to the app icon, so every associated file shows the
-  // bare GenOffice logo instead of a per-type document icon. The icns/ico
+  // bare application logo instead of a per-type document icon. The icns/ico
   // pairs are generated from the shell renderer's file-type tiles by
   // tools/gen-file-association-icons.mjs.
-  fileAssociations: FILE_ASSOCIATIONS,
   npmRebuild: false,
   mac: {
+    fileAssociations: FILE_ASSOCIATIONS,
     // Two separate arch packages (NOT universal): arm64 keeps the exact
     // artifact names and update-feed entries it always had, x64 (opt-in via
     // GENOFFICE_MAC_X64=1, see includeMacX64 above) adds Intel support with
@@ -806,17 +805,31 @@ const config = {
         arch: [winArch],
       },
     ],
-    fileAssociations: FILE_ASSOCIATIONS.filter((a) => !WIN_OPEN_WITH_ONLY_EXTS.has(a.ext)),
+    // Windows associations are registered explicitly by build/installer.nsh.
     extraResources: [
       // NSIS otherwise extracts and then copies every gateway dependency individually.
       { ...coordinatorResources, filter: ['**/*', '!mingle{,/**/*}'] },
       {
         from: WIN_SIDECAR,
-        to: 'native/xlsx-sidecar.exe',
+        to: 'native/bigdogoffice-xlsx-sidecar.exe',
       },
       {
         from: WIN_CLIPBOARD_HELPER,
         to: 'native/win-clipboard-helper.exe',
+      },
+      {
+        from: 'build',
+        to: 'file-icons',
+        filter: [
+          'docx.ico',
+          'xlsx.ico',
+          'pptx.ico',
+          'pdf.ico',
+          'md.ico',
+          'txt.ico',
+          'json.ico',
+          'html.ico',
+        ],
       },
       {
         from: 'build/shell-new',
@@ -835,43 +848,38 @@ const config = {
   // ELF check). That flag is config support only: no second Linux pass runs
   // anywhere yet, so the arm64 artifacts are not produced by this repo.
   linux: {
+    fileAssociations: FILE_ASSOCIATIONS,
     // AppImage (self-contained, any distro) + deb (apt install, pulls in the
     // GTK/NSS runtime deps) + rpm (dnf/zypper install on Fedora / RHEL /
-    // openSUSE). Default artifact names are kept on purpose —
-    // 大狗Office-<v>.AppImage / genoffice_<v>_amd64.deb — because the public
-    // README download links and the already-published linux-v0.5.149 release
-    // use them. The arm64 targets reuse the ${arch}-templated deb/rpm names
-    // (genoffice_<v>_arm64.deb).
+    // openSUSE). BigDogOffice has its own package and artifact names; do not
+    // supersede an upstream GenOffice package.
     target: [
       { target: 'AppImage', arch: [linuxArm64 ? 'arm64' : 'x64'] },
       { target: 'deb', arch: [linuxArm64 ? 'arm64' : 'x64'] },
       { target: 'rpm', arch: [linuxArm64 ? 'arm64' : 'x64'] },
     ],
-    // deb control metadata; values match the manually published 0.5.149 deb
-    // so apt sees the new packages as the same lineage. Homepage comes from
-    // package.json "homepage"; the Package field is pinned in the deb block
-    // below (packageName is a per-target option, rejected here by the schema).
+    // Branded deb/rpm metadata. The package name is set per target below.
     maintainer: 'BigDogOffice',
     vendor: 'BigDogOffice',
     category: 'Office',
     // Icon SET directory, not the single 1024px png: electron-builder does
     // not resize a lone png, so deb/rpm would install only
-    // hicolor/1024x1024/apps/genoffice.png — a size absent from the hicolor
+    // hicolor/1024x1024/apps/bigdogoffice.png — a size absent from the hicolor
     // theme index, leaving GNOME/KDE launchers on the generic fallback icon
     // (genspark-ai/genoffice#90). The set ships every standard raster size.
     icon: 'build/icons',
     // mac and win name the binary from productName; linux instead derives it
     // from package.json "name", and "@genoffice/shell" sanitizes to the
     // invalid "@genofficeshell". Setting it explicitly also makes the
-    // generated genoffice.desktop match the WM_CLASS Electron reports (it
+    // generated bigdogoffice.desktop match the WM_CLASS Electron reports (it
     // takes that from the executable basename), so the running window links
     // back to its launcher entry.
-    executableName: 'genoffice',
+    executableName: 'bigdogoffice',
     // Electron takes its X11 app_id from package.json "desktopName"
-    // (genoffice.desktop); syncDesktopName makes electron-builder name the
+    // (bigdogoffice.desktop); syncDesktopName makes electron-builder name the
     // .desktop file and its StartupWMClass from the same value. Without it
     // StartupWMClass falls back to productName ("大狗Office"), which does not
-    // match the "genoffice" WM_CLASS the window actually reports — and X11
+    // match the "bigdogoffice" WM_CLASS the window actually reports — and X11
     // compares case-sensitively, so the taskbar shows an unlinked window.
     syncDesktopName: true,
     extraResources: [
@@ -892,18 +900,15 @@ const config = {
       },
     ],
   },
-  // Same "@genoffice/shell" problem as executableName above: the default deb
+  // Keep the package name independent of the upstream project. The default deb
   // artifact name derives from package.json "name", and the scope's "/" makes
   // fpm treat "@genoffice" as a directory. Spell the published name out
-  // (genoffice_<version>_amd64.deb, matching the linux-v0.5.149 release).
-  // packageName pins the control Package field to the same value the 0.5.149
-  // deb shipped with — apt treats a different Package name as an unrelated
-  // install, breaking upgrades. Without it, fpm receives productName
-  // "大狗Office" and only happens to downcase it to the right value.
+  // using a branded artifact and package name.
+  // Do not reuse the upstream Debian package identity, even on a local build.
   deb: {
     artifactName: 'BigDogOffice-${version}-${arch}.deb',
-    packageName: 'genoffice',
-    // expose the genoffice command line shipped inside the app
+    packageName: 'bigdogoffice',
+    // CLI PATH activation remains explicit.
     afterInstall: 'build/linux-after-install.sh',
     afterRemove: 'build/linux-after-remove.sh',
   },
@@ -926,7 +931,7 @@ const config = {
   // (AppImage + deb) and the promote workflow needs no rpm alias.
   rpm: {
     artifactName: 'BigDogOffice-${version}-${arch}.rpm',
-    packageName: 'genoffice',
+    packageName: 'bigdogoffice',
     publish: null,
     afterInstall: 'build/linux-after-install.sh',
     afterRemove: 'build/linux-after-remove.sh',
@@ -1009,7 +1014,7 @@ if (updateUrl) {
 
 // CI's "-c.extraMetadata.version=..." CLI override deep-merges with this block,
 // so the version and all injected feature settings survive together.
-const extraMetadata = {}
+const extraMetadata = { name: 'bigdogoffice', desktopName: 'bigdogoffice.desktop' }
 if (process.env.BIGDOG_OFFICIAL_TELEMETRY === '1') extraMetadata.bigdogTelemetry = { schema: 1 }
 if (fontCdnUrl) extraMetadata.genofficeFontCdn = { baseUrl: fontCdnUrl }
 if (Object.keys(extraMetadata).length) config.extraMetadata = extraMetadata

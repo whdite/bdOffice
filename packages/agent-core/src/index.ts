@@ -142,3 +142,6 @@ export type {
   TaskExecutionEnd,
 } from './task-execution'
 export { createEditorSaveSkill, withEditorSaveSkill, type EditorSaveBridge } from './editor-save'
+
+export { skillDisplayTitle, skillDisplayDescription } from './skill-presentation'
+export type { InstalledSkillEntry, SkillPresentationEntry } from './skill-presentation'

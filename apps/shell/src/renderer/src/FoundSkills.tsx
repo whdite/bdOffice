@@ -24,7 +24,11 @@ import '@genoffice/ui/markdown.css'
 import { useModalFocus } from './use-modal-focus'
 import { useI18n, type StringKey, type TFunc } from './locale'
 import { settingsCopy } from './settings-copy'
-import type { FoundSkill, RecommendedSkill } from '../../shared/found-skill'
+import {
+  installedSkillPresentation,
+  type FoundSkill,
+  type RecommendedSkill,
+} from '../../shared/found-skill'
 import './settings-skills.css'
 
 /**
@@ -162,8 +166,13 @@ export function FoundSkills({ t }: { t: TFunc }) {
       categoryOf(offered) !== currentCategory
     )
       return []
-    const title = presentation?.title || skill.name
-    const description = presentation?.description ?? skill.description
+    const { title, description } =
+      shown === 'recommended'
+        ? {
+            title: offered?.title || skill.name,
+            description: offered?.description ?? skill.description,
+          }
+        : installedSkillPresentation(skill, offered)
     if (
       needle &&
       ![title, skill.name, description].some((v) => v.toLocaleLowerCase().includes(needle))

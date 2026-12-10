@@ -2941,12 +2941,7 @@ export function WorkspaceChat({
                   {presentation === 'home' && (
                     <AiSkillsMenu
                       lang={lang}
-                      listSkills={async () =>
-                        (await window.aiOffice.skillsList()).map(({ name, description }) => ({
-                          name,
-                          description,
-                        }))
-                      }
+                      listSkills={() => window.aiOffice.skillsList()}
                       selected={attachedSkills}
                       onToggle={(name) =>
                         setAttachedSkills((previous) =>
@@ -2963,6 +2958,7 @@ export function WorkspaceChat({
                 </div>
                 {attachedSkills.length > 0 && (
                   <AiSkillChips
+                    listSkills={() => window.aiOffice.skillsList()}
                     names={attachedSkills}
                     lang={lang}
                     onRemove={(name) =>

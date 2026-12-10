@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, posix } from 'node:path'
+import { dirname, join, posix, win32 } from 'node:path'
 import { decodeCommandOutput } from '@genoffice/electron-utils'
 import type { DefaultAppStatus } from '../shared/home-api'
 
@@ -12,7 +12,7 @@ interface OfficeType {
   ext: string
   uti: string
   mime: string
-  /** Windows ProgId written by the NSIS installer = fileAssociations[].name in electron-builder.cjs */
+  /** Windows ProgId owned exclusively by the BigDogOffice NSIS installer */
   progId: string
 }
 
@@ -21,35 +21,35 @@ export const OFFICE_TYPES: readonly OfficeType[] = [
     ext: 'docx',
     uti: 'org.openxmlformats.wordprocessingml.document',
     mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    progId: 'Word Document',
+    progId: 'BigDogOffice.docx',
   },
   {
     ext: 'xlsx',
     uti: 'org.openxmlformats.spreadsheetml.sheet',
     mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-    progId: 'Excel Workbook',
+    progId: 'BigDogOffice.xlsx',
   },
   {
     ext: 'xlsm',
     uti: 'org.openxmlformats.spreadsheetml.sheet.macroenabled',
     mime: 'application/vnd.ms-excel.sheet.macroEnabled.12',
-    progId: 'Excel Macro-Enabled Workbook',
+    progId: 'BigDogOffice.xlsm',
   },
   {
     ext: 'xls',
     uti: 'com.microsoft.excel.xls',
     mime: 'application/vnd.ms-excel',
-    progId: 'Excel 97-2003 Workbook',
+    progId: 'BigDogOffice.xls',
   },
   {
     ext: 'pptx',
     uti: 'org.openxmlformats.presentationml.presentation',
     mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
-    progId: 'PowerPoint Presentation',
+    progId: 'BigDogOffice.pptx',
   },
 ]
 
-const LINUX_DESKTOP_ID = 'genoffice.desktop'
+const LINUX_DESKTOP_ID = 'bigdogoffice.desktop'
 const WINDOWS_DEFAULT_APPS_URL = 'ms-settings:defaultapps'
 
 // Read Unicode registry strings in one process. reg.exe uses the machine's
@@ -65,7 +65,8 @@ $rows = @(foreach ($ext in @(${OFFICE_TYPES.map((type) => `'${type.ext}'`).join(
   if (-not $id) { $id = Read-AssociationValue "HKEY_CLASSES_ROOT\\.$ext" '' }
   if ($id -isnot [string]) { $id = $null }
   $label = if ($id) { Read-AssociationValue "HKEY_CLASSES_ROOT\\$id" '' } else { $null }
-  [pscustomobject]@{ id = $id; name = $label }
+  $command = if ($id) { Read-AssociationValue "HKEY_CLASSES_ROOT\\$id\\shell\\open\\command" '' } else { $null }
+  [pscustomobject]@{ id = $id; name = $label; command = $command }
 })
 ConvertTo-Json -InputObject $rows -Compress
 `
@@ -255,7 +256,23 @@ export function createDefaultAppService(deps: DefaultAppDeps): DefaultAppService
         )
           throw new Error('invalid_association_status')
         const owners = rows.map((row) => row.id || null)
-        const st = summarize(owners, (id) => OFFICE_TYPES.some((t) => t.progId === id))
+        const executable = win32.normalize(deps.exePath).toLowerCase()
+        const own = new Set(
+          rows
+            .filter((row) => {
+              if (!row.id) return false
+              if (OFFICE_TYPES.some((t) => t.progId === row.id)) return true
+              // Signed UserChoice values may still name legacy generic ProgIDs.
+              // Consider them ours only when the complete command points to this installation.
+              if (typeof row.command !== 'string') return false
+              const match = /^(?:"([^"]+)"|(.+?))\s+"%1"\s*$/.exec(row.command)
+              return Boolean(
+                match && win32.normalize(match[1] ?? match[2]!).toLowerCase() === executable,
+              )
+            })
+            .map((row) => row.id),
+        )
+        const st = summarize(owners, (id) => own.has(id))
         const names = st.others.map((id) => {
           const label = rows.find((row) => row.id === id)?.name
           return typeof label === 'string' && label.trim() && !label.includes('\uFFFD') ? label : id

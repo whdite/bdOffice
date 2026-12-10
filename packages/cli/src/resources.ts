@@ -63,7 +63,15 @@ export function xlsxSidecarPath(): string | null {
   const executable = process.platform === 'win32' ? 'xlsx-sidecar.exe' : 'xlsx-sidecar'
   const packaged = packagedResourcesDir()
   const candidates = [
-    ...(packaged ? [join(packaged, 'native', executable)] : []),
+    ...(packaged
+      ? [
+          join(
+            packaged,
+            'native',
+            process.platform === 'win32' ? 'bigdogoffice-xlsx-sidecar.exe' : executable,
+          ),
+        ]
+      : []),
     ...(repoRoot()
       ? [join(repoRoot()!, 'apps/sheets/native/xlsx-engine/target/release', executable)]
       : []),
@@ -75,7 +83,9 @@ export function ocrHelperPath(): string | null {
   const helper = process.platform === 'darwin' ? 'vision-ocr' : 'win-ocr.exe'
   const packaged = packagedResourcesDir()
   const candidates = [
-    ...(packaged ? [join(packaged, 'ocr', helper)] : []),
+    ...(packaged
+      ? [join(packaged, 'ocr', process.platform === 'win32' ? 'bigdogoffice-win-ocr.exe' : helper)]
+      : []),
     ...(repoRoot() ? [join(repoRoot()!, 'packages/pdf2docx/ocr-helper', helper)] : []),
   ]
   return candidates.find((p) => existsSync(p)) ?? null

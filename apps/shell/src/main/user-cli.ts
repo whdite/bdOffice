@@ -1,7 +1,7 @@
 import { app, ipcMain, type IpcMainInvokeEvent } from 'electron'
 import { delimiter, dirname, resolve } from 'node:path'
 import { HomeCliError, inPlaceTarget, validateHomeCliArgs } from './home-cli'
-import { readSkillBody, usableSkills } from './imported-skills'
+import { installedSkillEntries, readSkillBody, usableSkills } from './imported-skills'
 import type { CliRunner } from './mcp/cli-runner'
 import { randomUUID } from 'node:crypto'
 import { HomeCliRuns } from './home-cli-runs'
@@ -36,6 +36,8 @@ import { HomeCliRuns } from './home-cli-runs'
 const MAX_STD_CHARS = 32_000
 
 export interface UserSkillsDeps {
+  /** Same resource directory used by the Settings skill catalog. */
+  recommendedSkillsDir?: string
   /** lazy: built on first use, so registering costs nothing */
   cliRunner: () => CliRunner
   /** the user's folder roots (save folder + added folders) */
@@ -55,11 +57,7 @@ export function allowedRootsFor(
 }
 
 /** what the renderer's skills skill reads back from `ai:skills-list` */
-export interface UserSkillEntry {
-  name: string
-  description: string
-  relevant: boolean
-}
+export type UserSkillEntry = import('@genoffice/agent-core').InstalledSkillEntry
 
 /** validate the argv the model sent; throws with the reason when it is not one */
 export function validateCliArgs(args: unknown): string[] {
@@ -91,14 +89,9 @@ function clip(text: string): string {
 export function registerUserSkillsIpc(deps: UserSkillsDeps): void {
   const runner = (): CliRunner => deps.cliRunner()
 
-  ipcMain.handle('ai:skills-list', async (): Promise<UserSkillEntry[]> => {
-    const skills = await usableSkills(app.getPath('userData'))
-    return skills.map(({ name, description, relevance }) => ({
-      name,
-      description,
-      relevant: relevance.relevant,
-    }))
-  })
+  ipcMain.handle('ai:skills-list', (): Promise<UserSkillEntry[]> =>
+    installedSkillEntries(app.getPath('userData'), deps.recommendedSkillsDir),
+  )
 
   ipcMain.handle('ai:skill-text', async (_e, name: unknown): Promise<string> => {
     if (typeof name !== 'string' || name.trim() === '') {

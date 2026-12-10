@@ -375,8 +375,7 @@ export function AiChatPanel({
     void window.desktopApi.openSourcePath(path)
   })
 
-  const listSkillsForMenu = async () =>
-    (await window.desktopApi.skillsList()).map(({ name, description }) => ({ name, description }))
+  const listSkillsForMenu = async () => window.desktopApi.skillsList()
 
   const send = (): void => {
     if (!canSend) return
@@ -491,7 +490,7 @@ export function AiChatPanel({
                   <SentAttachments atts={entry.attachments} previews={attachmentPreviews} />
                 )}
                 {entry.role === 'user' && entry.skills && (
-                  <AiSkillChips lang={lang} names={entry.skills} />
+                  <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
                 )}
                 {entry.tools.length > 0 && <ToolChipList tools={entry.tools} />}
                 {entry.text && (
@@ -525,7 +524,9 @@ export function AiChatPanel({
                 {entry.attachments && entry.attachments.length > 0 && (
                   <SentAttachments atts={entry.attachments} previews={attachmentPreviews} />
                 )}
-                {entry.skills && <AiSkillChips lang={lang} names={entry.skills} />}
+                {entry.skills && (
+                  <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
+                )}
                 <span dir="auto">{entry.text}</span>
                 {entry.undelivered && (
                   <div className="ai-msg-undelivered">
@@ -685,7 +686,12 @@ export function AiChatPanel({
                   </span>
                 </div>
               )}
-              <AiSkillChips lang={lang} names={attachedSkills} onRemove={onToggleSkill} />
+              <AiSkillChips
+                listSkills={listSkillsForMenu}
+                lang={lang}
+                names={attachedSkills}
+                onRemove={onToggleSkill}
+              />
               {attachments.length > 0 && (
                 <div className="ai-attachments" onScroll={onAttachmentsScroll}>
                   {attachments.map((attachment) =>

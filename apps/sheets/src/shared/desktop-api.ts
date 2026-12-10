@@ -3834,8 +3834,4 @@ export type WorkbookConnectionsResult = z.infer<typeof workbookConnectionsResult
 export type WorkbookRefreshRequest = z.infer<typeof workbookRefreshRequestSchema>
 export type WorkbookRefreshResult = z.infer<typeof workbookRefreshResultSchema>
 
-export interface UserSkillEntry {
-  name: string
-  description: string
-  relevant: boolean
-}
+export type UserSkillEntry = import('@genoffice/agent-core').InstalledSkillEntry

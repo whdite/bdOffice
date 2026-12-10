@@ -44,7 +44,6 @@ import {
 } from '../shared/assistant-task-api'
 import { execSync } from 'node:child_process'
 import {
-  cpSync,
   existsSync,
   mkdtempSync,
   lstatSync,
@@ -555,11 +554,14 @@ for (const stream of [process.stdout, process.stderr]) {
 // the installed profile into a deliberately selected scratch profile.
 const quitIntent = new QuitIntent(process.platform)
 const explicitProfile = process.env.GENOFFICE_USER_DATA?.trim()
-if (!app.isPackaged || explicitProfile)
-  app.setPath(
-    'userData',
-    explicitProfile ? resolve(explicitProfile) : join(app.getPath('appData'), 'GenOffice Dev'),
-  )
+// The branded profile is stable across the installer identity migration.
+// Never read/copy another installed application's GenOffice or AI Office profile.
+const profileDir = explicitProfile
+  ? resolve(explicitProfile)
+  : join(app.getPath('appData'), app.isPackaged ? '大狗Office' : 'BigDogOffice-Dev')
+app.setPath('userData', profileDir)
+app.setPath('sessionData', profileDir)
+if (process.platform === 'win32') app.setAppUserModelId('com.deepthinkx.bigdogoffice')
 
 /**
  * `--headless-export <file> --to <format> --out <path> [--json]`: one document, no
@@ -584,18 +586,8 @@ if (headlessArgv.kind !== 'none') {
   app.dock?.hide()
 }
 
-// Product renames changed Electron's default userData path. Preserve settings,
-// recent files, projects, and AI credentials only for interactive launches.
-if (app.isPackaged && !explicitProfile && headlessArgv.kind === 'none') {
-  const newDir = app.getPath('userData')
-  const newEmpty = !existsSync(newDir) || readdirSync(newDir).length === 0
-  if (newEmpty) {
-    const legacyDir = ['GenOffice', 'AI Office']
-      .map((name) => join(app.getPath('appData'), name))
-      .find((dir) => existsSync(dir))
-    if (legacyDir) cpSync(legacyDir, newDir, { recursive: true })
-  }
-}
+// The installed 大狗Office profile already has its own directory. A fresh
+// installation remains fresh rather than importing GenOffice's credentials/history.
 
 // module build outputs: packaged builds carry them as extraResources
 // (resources/modules/*, resources/native/*); dev/unpacked resolves them
@@ -627,7 +619,11 @@ const HTML_OUT = app.isPackaged
   ? join(process.resourcesPath, 'modules', 'html')
   : join(APPS_ROOT, 'html', 'out')
 const SIDECAR_BIN = app.isPackaged
-  ? join(process.resourcesPath, 'native', SIDECAR_EXE)
+  ? join(
+      process.resourcesPath,
+      'native',
+      process.platform === 'win32' ? 'bigdogoffice-xlsx-sidecar.exe' : SIDECAR_EXE,
+    )
   : join(APPS_ROOT, 'sheets', 'native', 'xlsx-engine', 'target', 'release', SIDECAR_EXE)
 
 configureDocsRuntime({
@@ -9162,6 +9158,9 @@ registerEditorApprovalIpc(ipcMain, APP_SETTINGS_PATH, {
 })
 registerDocsIpc()
 registerHomeIpc()
+const recommendedSkillsDir = app.isPackaged
+  ? join(process.resourcesPath, 'cli', 'skills', 'recommended')
+  : join(APPS_ROOT, '..', 'skills', 'recommended')
 registerIntegrationsIpc({
   settingsPath: APP_SETTINGS_PATH,
   window: () => shellWindow,
@@ -9174,14 +9173,13 @@ registerIntegrationsIpc({
   cliPackageJson: app.isPackaged
     ? join(process.resourcesPath, 'cli', 'package.json')
     : join(APPS_ROOT, '..', 'packages', 'cli', 'package.json'),
-  recommendedSkillsDir: app.isPackaged
-    ? join(process.resourcesPath, 'cli', 'skills', 'recommended')
-    : join(APPS_ROOT, '..', 'skills', 'recommended'),
+  recommendedSkillsDir,
 })
 registerTabsIpc()
 registerWorkspaceAgentIpc()
 registerDroppedFilesIpc()
 registerUserSkillsIpc({
+  recommendedSkillsDir,
   cliRunner: bundledCliRunner,
   folderRoots: folderRootPaths,
   senderFile: (wcId) =>

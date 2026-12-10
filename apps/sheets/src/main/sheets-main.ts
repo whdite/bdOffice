@@ -5881,7 +5881,12 @@ function resolveSidecarPath(): string {
   const executable = process.platform === 'win32' ? 'xlsx-sidecar.exe' : 'xlsx-sidecar'
   if (runtime.sidecarPath) return runtime.sidecarPath
   if (process.env.XLSX_SIDECAR_PATH) return process.env.XLSX_SIDECAR_PATH
-  if (app.isPackaged) return join(process.resourcesPath, 'native', executable)
+  if (app.isPackaged)
+    return join(
+      process.resourcesPath,
+      'native',
+      process.platform === 'win32' ? 'bigdogoffice-xlsx-sidecar.exe' : executable,
+    )
   return join(app.getAppPath(), 'native', 'xlsx-engine', 'target', 'release', executable)
 }
 

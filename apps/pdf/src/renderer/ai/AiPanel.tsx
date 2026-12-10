@@ -604,8 +604,7 @@ export function AiPanel({
     )
   }
 
-  const listSkillsForMenu = async () =>
-    (await window.pdfApi.skillsList()).map(({ name, description }) => ({ name, description }))
+  const listSkillsForMenu = async () => window.pdfApi.skillsList()
   const toggleSkill = (name: string) =>
     setAttachedSkills((prev) =>
       prev.includes(name) ? prev.filter((n) => n !== name) : [...prev, name],
@@ -804,7 +803,9 @@ export function AiPanel({
             return (
               <div key={i} className="ai-msg ai-msg-user">
                 {entry.scope && <AiScopeQuote scope={entry.scope} />}
-                {entry.skills && <AiSkillChips lang={lang} names={entry.skills} />}
+                {entry.skills && (
+                  <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
+                )}
                 <span dir="auto">{entry.text}</span>
                 {entry.undelivered && (
                   <div className="ai-msg-undelivered">
@@ -895,7 +896,12 @@ export function AiPanel({
           header={
             (hasScopeSelection || attachedSkills.length > 0) && (
               <>
-                <AiSkillChips lang={lang} names={attachedSkills} onRemove={toggleSkill} />
+                <AiSkillChips
+                  listSkills={listSkillsForMenu}
+                  lang={lang}
+                  names={attachedSkills}
+                  onRemove={toggleSkill}
+                />
                 {hasScopeSelection && (
                   <div className="ai-scope-row">
                     <span className="ai-scope-hint">
