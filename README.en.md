@@ -71,7 +71,7 @@ Full CLI reference: [`packages/cli/README.md`](packages/cli/README.md) · Bundle
 
 ## Download & Cryptographic Verification
 
-The official Windows 1.2.3 release uses a single installer. See the [1.2.3 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.2.3) for the repaired ChatGPT/Codex account bridge and signed in-app Windows updates. This repository maintains the public source independently; source builds below use the public tree, not the private release source.
+Windows 1.2.5 supports importing PPTX and POTX templates and improves legacy file support, large spreadsheets and editing fidelity. Read the [1.2.5 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.2.5). Source builds use the independently maintained public tree in this repository.
 
 Download signed installers from **[GitHub Releases](https://github.com/whdite/bdOffice/releases/latest)** or the **[Download Portal](https://bdoffice.deepthink-x.com/updates#downloads)**. Every official artifact ships with `SHA256SUMS.txt`, `release-manifest.json`, and `.minisig` detached signatures signed by the pinned Minisign public key:
 

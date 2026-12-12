@@ -10,7 +10,7 @@
 
 ---
 
-最新官方发行：[Windows 1.2.3](https://github.com/whdite/bdOffice/releases/tag/v1.2.3)，Android 沿用 0.1.8。自 1.2.3 起，适用的新版本支持应用内签名更新。
+最新官方发行：[Windows 1.2.5](https://github.com/whdite/bdOffice/releases/tag/v1.2.5)，Android 沿用 0.1.8。Windows 1.2.3 用户可在应用内检查更新。
 
 ## Minisign 签名与 SHA-256 校验
 
@@ -25,7 +25,7 @@ RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 使用 [Minisign 官方工具](https://jedisct1.github.io/minisign/) 验证安装包及清单（以 Windows 安装包为例）：
 
 ```sh
-minisign -Vm BigDogOffice-1.2.3-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.2.5-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 minisign -Vm release-manifest.json -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
