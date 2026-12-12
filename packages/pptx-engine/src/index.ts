@@ -22,6 +22,7 @@ import {
   type TextStyleLevels,
 } from './placeholder'
 import { isPresetShapeType } from './preset-shape-types'
+export { isPresetShapeType }
 import { custGeomXml, parseCustGeom, validCustGeomPath, type CustGeomPath } from './custgeom'
 import { nextSlideId } from './slide-ids'
 import {
@@ -49,6 +50,7 @@ import {
   type SlideTransitionKind,
   type StrokePatch,
 } from './generate'
+import { schemeClrNodeXml, type SchemeColorSpec } from './scheme-color'
 import {
   buildTableXml,
   nextCNvPrId,
@@ -86,7 +88,12 @@ import {
   type NewChartKind,
   type NewChartOptions,
 } from './chart-insert'
-import { parseLayoutPlaceholders, placeholderSpXml, prepareInsertSlideWithLayout } from './layout'
+import {
+  parseLayoutPlaceholders,
+  placeholderSpXml,
+  prepareInsertSlideWithLayout,
+  type LayoutPlaceholder,
+} from './layout'
 import {
   chooseLayout,
   collectPart,
@@ -111,6 +118,7 @@ export {
   syncRedactExt,
 } from './redaction-xml'
 export { cleanupSupersededSlideResources }
+export { removeRelationshipAndCollectOwnedTarget } from './resource-cleanup'
 export type { ResourceCleanupStats } from './resource-cleanup'
 export {
   animClassOf,
@@ -134,7 +142,13 @@ export {
   type AnimTrigger,
   type SlideAnimation,
 } from './animation'
-export { PackageArchive, PPTX_ZIP_LIMITS, assertZipWithinLimits } from './zip'
+export {
+  PackageArchive,
+  PPTX_ZIP_LIMITS,
+  assertZipWithinLimits,
+  relsPathFor,
+  resolveTarget,
+} from './zip'
 export {
   listEmbeddedFonts,
   eotToSfnt,
@@ -179,6 +193,12 @@ export {
   type SlideTransitionKind,
   type StrokePatch,
 } from './generate'
+export {
+  LINKABLE_SCHEME_SLOTS,
+  schemeClrNodeXml,
+  schemeFillXml,
+  type SchemeColorSpec,
+} from './scheme-color'
 export {
   addElement,
   addPicture,
@@ -370,6 +390,7 @@ export {
   findTableElementInSlide,
   ensureTableStyleXml,
   TABLE_STYLE_PRESETS,
+  type TableBorderPreset,
   type TableStyleEdit,
   type TableStylePreset,
 } from './table-edit'
@@ -908,11 +929,12 @@ function patchAnchorXml(
 ): string {
   const branches = alternateContentBranches(xml)
   if (!branches) return patch(xml)
-  const fromFallback = el.type === 'text' || el.type === 'shape' || el.type === 'picture'
+  const mathChoice = (el.type === 'text' || el.type === 'shape') && (el as TextElement).text?.paragraphs.some((p) => p.runs.some((r) => r.rawXml?.includes('<a14:m')))
+  const fromFallback = !mathChoice && (el.type === 'text' || el.type === 'shape' || el.type === 'picture')
   const own =
     (fromFallback
       ? branches.find((b) => b.fallback)
-      : branches.find((b) => !b.fallback && b.tag === 'p:graphicFrame')) ?? branches[0]!
+      : branches.find((b) => !b.fallback && b.tag === (mathChoice ? 'p:sp' : 'p:graphicFrame'))) ?? branches[0]!
   let out = ''
   let cursor = 0
   for (const b of branches) {
@@ -1193,14 +1215,18 @@ export function editPictureSrcRect(
 export function setShapePresetGeometry(slide: Slide, elementId: string, prst: string): boolean {
   if (!isPresetShapeType(prst)) return false
   const el = slide.elements.find((e) => e.id === elementId)
-  if (!el || (el.type !== 'text' && el.type !== 'shape')) return false
+  if (!el || (el.type !== 'text' && el.type !== 'shape' && el.type !== 'picture')) return false
   const xml = swapGeometryXml(patchedElementXml(el), presetGeomXml(prst))
   if (xml == null) return false
-  el.dirty = el.dirtyTransform = el.dirtyFill = el.dirtyStroke = false
+  el.dirty = el.dirtyTransform = el.dirtyFill = el.dirtyStroke = el.dirtySrcRect = false
   el.dirtyPPr = undefined
   el.anchor.originalXml = xml
-  const shape = el as TextElement
-  shape.presetGeometry = prst
+  const shape = el as TextElement | import('./types').PictureElement
+  if (el.type === 'picture' && prst === 'rect') {
+    delete shape.presetGeometry
+  } else {
+    shape.presetGeometry = prst
+  }
   delete shape.adjust
   delete shape.customGeometry
   slide.structureDirty = true
@@ -1208,8 +1234,8 @@ export function setShapePresetGeometry(slide: Slide, elementId: string, prst: st
 }
 
 /**
- * Replace a shape's geometry with a freeform path ("Edit Points"): <a:prstGeom>
- * or the previous <a:custGeom> becomes a single-path <a:custGeom> whose w/h are
+ * Replace a shape's or picture's geometry with a freeform path ("Edit Points"):
+ * <a:prstGeom> or the previous <a:custGeom> becomes a single-path <a:custGeom> whose w/h are
  * the path space (callers pass the element extents so points are EMU). The
  * model's customGeometry is re-parsed from the written XML so the render matches
  * a reopen byte for byte. Byte surgery baked directly into originalXml.
@@ -1221,22 +1247,25 @@ export function setShapeCustomGeometry(
 ): boolean {
   if (!validCustGeomPath(geom)) return false
   const el = slide.elements.find((e) => e.id === elementId)
-  if (!el || (el.type !== 'text' && el.type !== 'shape')) return false
+  if (!el || (el.type !== 'text' && el.type !== 'shape' && el.type !== 'picture')) return false
   const xml = swapGeometryXml(patchedElementXml(el), custGeomXml(geom))
   if (xml == null) return false
-  el.dirty = el.dirtyTransform = el.dirtyFill = el.dirtyStroke = false
+  el.dirty = el.dirtyTransform = el.dirtyFill = el.dirtyStroke = el.dirtySrcRect = false
   el.dirtyPPr = undefined
   el.anchor.originalXml = xml
-  applyCustomGeometryModel(el as TextElement, xml)
+  applyCustomGeometryModel(el as TextElement | import('./types').PictureElement, xml)
   slide.structureDirty = true
   return true
 }
 
-function applyCustomGeometryModel(shape: TextElement, xml: string): void {
+function applyCustomGeometryModel(
+  shape: TextElement | import('./types').PictureElement,
+  xml: string,
+): void {
   const { cx, cy } = shape.transform.offset
   delete shape.presetGeometry
   delete shape.adjust
-  delete shape.noGeometry
+  if (shape.type !== 'picture') delete shape.noGeometry
   shape.customGeometry = parseCustGeom(xml, cx, cy)
 }
 
@@ -1288,13 +1317,13 @@ export function setShapeAdjustValues(
 ): boolean {
   if (!validAdjust(adjust)) return false
   const el = slide.elements.find((e) => e.id === elementId)
-  if (!el || (el.type !== 'text' && el.type !== 'shape')) return false
+  if (!el || (el.type !== 'text' && el.type !== 'shape' && el.type !== 'picture')) return false
   const xml = swapAvLstXml(patchedElementXml(el), adjust)
   if (xml == null) return false
-  el.dirty = el.dirtyTransform = el.dirtyFill = el.dirtyStroke = false
+  el.dirty = el.dirtyTransform = el.dirtyFill = el.dirtyStroke = el.dirtySrcRect = false
   el.dirtyPPr = undefined
   el.anchor.originalXml = xml
-  ;(el as TextElement).adjust = { ...adjust }
+  ;(el as TextElement | import('./types').PictureElement).adjust = { ...adjust }
   slide.structureDirty = true
   return true
 }
@@ -1665,6 +1694,27 @@ export function setElementEffects(slide: Slide, elementId: string, patch: Effect
 }
 
 /**
+ * A theme-linked solid fill: the slot and shade modifiers are written as a
+ * schemeClr node, `color` is the resolved colour the model shows until the next read.
+ */
+export interface SchemeFillPatch extends SchemeColorSpec {
+  color: string
+}
+
+const RESOLVED_HEX = /^#?[0-9a-f]{6}$/i
+
+/** The resolved #RRGGBB shade a theme-linked pick must carry; refused before anything changes. */
+function assertResolvedHex(color: unknown, what: string): void {
+  if (typeof color !== 'string' || !RESOLVED_HEX.test(color)) {
+    throw new Error(`${what} needs color, the resolved #RRGGBB shade`)
+  }
+}
+
+export function isSchemeFillPatch(fill: unknown): fill is SchemeFillPatch {
+  return typeof fill === 'object' && fill !== null && 'scheme' in fill
+}
+
+/**
  * Shape fill (top-level or one-level group child). The XML patch is baked into
  * the owning fragment so a dropped picture fill can immediately release its
  * obsolete relationship and unshared media.
@@ -1673,7 +1723,7 @@ export function setElementFill(
   opened: OpenedPptx,
   slide: Slide,
   elementId: string,
-  fill: string | GradientFillPatch,
+  fill: string | GradientFillPatch | SchemeFillPatch,
   opts: { groupId?: string } = {},
 ): boolean {
   let grp: GroupElement | undefined
@@ -1693,8 +1743,15 @@ export function setElementFill(
     if (!el || (el.type !== 'text' && el.type !== 'shape')) return false
   }
 
-  const model =
-    typeof fill === 'string'
+  if (isSchemeFillPatch(fill)) assertResolvedHex(fill.color, 'a theme-linked fill')
+  // A theme-linked pick writes a schemeClr (refused up front when the slot or a
+  // modifier is out of range); every other pick writes what it always did.
+  const patch: FillPatch = isSchemeFillPatch(fill) ? { schemeClrXml: schemeClrNodeXml(fill) } : fill
+  // The fill is written into the element bytes here, as for every pick; the model
+  // colour is only for display.
+  const model = isSchemeFillPatch(fill)
+    ? { type: 'solid' as const, color: fill.color.startsWith('#') ? fill.color : `#${fill.color}` }
+    : typeof fill === 'string'
       ? fill === 'none'
         ? { type: 'none' as const }
         : { type: 'solid' as const, color: fill }
@@ -1710,13 +1767,13 @@ export function setElementFill(
         })()
   const previousXml = patchSlideXml(slide)
   if (grp && child) {
-    if (!patchGroupChildXml(grp, child, (xml) => patchElementFill(xml, fill))) return false
+    if (!patchGroupChildXml(grp, child, (xml) => patchElementFill(xml, patch))) return false
     ;(child as TextElement).fill = model
   } else if (el) {
     el.anchor.originalXml = patchAnchorXml(
       el,
       patchedElementXml(el),
-      (x) => patchElementFill(x, fill),
+      (x) => patchElementFill(x, patch),
       true,
     )
     ;(el as TextElement).fill = model
@@ -2366,8 +2423,15 @@ export function insertSlideWithLayout(
   opened: OpenedPptx,
   sourceIndex: number,
   layoutPath: string,
+  placeholders?: readonly LayoutPlaceholder[],
 ): Slide | null {
-  const newPath = prepareInsertSlideWithLayout(opened.archive, opened.deck, sourceIndex, layoutPath)
+  const newPath = prepareInsertSlideWithLayout(
+    opened.archive,
+    opened.deck,
+    sourceIndex,
+    layoutPath,
+    placeholders,
+  )
   if (!newPath) return null
   const slide = parseSlideFromArchive(opened.archive, newPath)
   if (!slide) return null
@@ -3183,16 +3247,26 @@ export interface ElementFontPatch {
   underline?: boolean
   /** #RRGGBB (explicit color: clears theme-link/inheritance flags) */
   color?: string
+  /** A theme-linked pick; color carries the resolved shade. */
+  colorScheme?: SchemeColorSpec
 }
 
 /** Per-run size rewrite (relative grow/shrink); undefined = the run inherits its size. */
 export type FontSizeMap = (pt: number | undefined) => number
+
+/** A theme-linked text colour needs its resolved shade and a valid slot; throws before any change. */
+function checkFontColorScheme(patch: ElementFontPatch): void {
+  if (!patch.colorScheme) return
+  assertResolvedHex(patch.color, 'colorScheme')
+  schemeClrNodeXml(patch.colorScheme)
+}
 
 function applyFontPatch(
   paragraphs: Paragraph[],
   patch: ElementFontPatch,
   sizeMap?: FontSizeMap,
 ): void {
+  const colorNodeXml = patch.colorScheme ? schemeClrNodeXml(patch.colorScheme) : undefined
   for (const p of paragraphs) {
     // Empty paragraph (e.g. a blank table cell): leave an empty marker run so the
     // format persists and text typed later inherits it
@@ -3245,6 +3319,7 @@ function applyFontPatch(
         delete r.colorFollowsTheme
         delete r.colorInherited
         delete r.colorNodeXml
+        if (colorNodeXml) r.colorNodeXml = colorNodeXml
       }
     }
   }
@@ -3255,7 +3330,9 @@ export function setElementFont(
   elementId: string,
   patch: ElementFontPatch,
   sizeMap?: FontSizeMap,
+  cells?: readonly { row: number; col: number }[],
 ): boolean {
+  checkFontColorScheme(patch)
   const el = slide.elements.find((e) => e.id === elementId)
   if (!el) return false
   const apply = (paragraphs: Paragraph[]) => applyFontPatch(paragraphs, patch, sizeMap)
@@ -3268,11 +3345,13 @@ export function setElementFont(
   }
   if (el.type === 'table') {
     const table = el as TableElement
+    const selected = cells ? new Set(cells.map(({ row, col }) => `${row}:${col}`)) : null
     let changed = false
     for (let r = 0; r < table.rows.length; r++) {
       const row = table.rows[r]!
       for (let c = 0; c < row.length; c++) {
         const cell = row[c]!
+        if (selected && !selected.has(`${r}:${c}`)) continue
         if (cell.merged || !cell.text?.paragraphs.length) continue
         apply(cell.text.paragraphs)
         if (editTableCellText(slide, elementId, r, c, cell.text.paragraphs)) changed = true
@@ -4690,6 +4769,7 @@ export function setGroupChildFont(
   patch: ElementFontPatch,
   sizeMap?: FontSizeMap,
 ): boolean {
+  checkFontColorScheme(patch)
   const found = findGroupChild(slide, groupId, childId)
   const child = found?.child
   if (!child || (child.type !== 'text' && child.type !== 'shape')) return false
@@ -4800,7 +4880,8 @@ export function setGroupChildShapeAdjustValues(
   if (!validAdjust(adjust)) return false
   const found = findGroupChild(slide, groupId, childId)
   const child = found?.child
-  if (!child || (child.type !== 'text' && child.type !== 'shape')) return false
+  if (!child || (child.type !== 'text' && child.type !== 'shape' && child.type !== 'picture'))
+    return false
   let swapped = false
   const ok = patchGroupChildXml(found!.grp, child, (xml) => {
     const next = swapAvLstXml(xml, adjust)
@@ -4808,7 +4889,7 @@ export function setGroupChildShapeAdjustValues(
     return next ?? xml
   })
   if (!ok || !swapped) return false
-  ;(child as TextElement).adjust = { ...adjust }
+  ;(child as TextElement | import('./types').PictureElement).adjust = { ...adjust }
   slide.structureDirty = true
   return true
 }
@@ -4823,7 +4904,8 @@ export function setGroupChildShapePresetGeometry(
   if (!/^[A-Za-z0-9]+$/.test(prst)) return false
   const found = findGroupChild(slide, groupId, childId)
   const child = found?.child
-  if (!child || (child.type !== 'text' && child.type !== 'shape')) return false
+  if (!child || (child.type !== 'text' && child.type !== 'shape' && child.type !== 'picture'))
+    return false
   let swapped = false
   const ok = patchGroupChildXml(found!.grp, child, (xml) => {
     const next = swapGeometryXml(xml, presetGeomXml(prst))
@@ -4831,8 +4913,12 @@ export function setGroupChildShapePresetGeometry(
     return next ?? xml
   })
   if (!ok || !swapped) return false
-  const shape = child as TextElement
-  shape.presetGeometry = prst
+  const shape = child as TextElement | import('./types').PictureElement
+  if (child.type === 'picture' && prst === 'rect') {
+    delete shape.presetGeometry
+  } else {
+    shape.presetGeometry = prst
+  }
   delete shape.adjust
   delete shape.customGeometry
   slide.structureDirty = true
@@ -4849,14 +4935,15 @@ export function setGroupChildShapeCustomGeometry(
   if (!validCustGeomPath(geom)) return false
   const found = findGroupChild(slide, groupId, childId)
   const child = found?.child
-  if (!child || (child.type !== 'text' && child.type !== 'shape')) return false
+  if (!child || (child.type !== 'text' && child.type !== 'shape' && child.type !== 'picture'))
+    return false
   let written: string | null = null
   const ok = patchGroupChildXml(found!.grp, child, (xml) => {
     written = swapGeometryXml(xml, custGeomXml(geom))
     return written ?? xml
   })
   if (!ok || written == null) return false
-  applyCustomGeometryModel(child as TextElement, written)
+  applyCustomGeometryModel(child as TextElement | import('./types').PictureElement, written)
   slide.structureDirty = true
   return true
 }

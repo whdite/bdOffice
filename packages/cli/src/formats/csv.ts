@@ -1,9 +1,9 @@
 import {
   decodeCsvBuffer,
   parseCsv,
-  sniffDelimiter,
+  resolveImportDelimiter,
 } from '@genoffice/xlsx-gateway/gateway/csv-import'
-import { csvToXlsxBuffer } from '@genoffice/xlsx-gateway/gateway/csv-import-xlsx'
+import { csvToXlsxBufferForOpen } from '@genoffice/xlsx-gateway/gateway/csv-import-xlsx'
 
 export interface CsvInfo {
   rows: number
@@ -11,9 +11,9 @@ export interface CsvInfo {
   delimiter: string
 }
 
-export function csvInfo(bytes: Uint8Array): CsvInfo {
+export function csvInfo(bytes: Uint8Array, forcedDelimiter?: string): CsvInfo {
   const text = decodeCsvBuffer(bytes)
-  const delimiter = sniffDelimiter(text)
+  const delimiter = forcedDelimiter ?? resolveImportDelimiter(text)
   const rows = parseCsv(text, delimiter)
   return {
     rows: rows.length,
@@ -22,8 +22,12 @@ export function csvInfo(bytes: Uint8Array): CsvInfo {
   }
 }
 
-export async function csvToXlsx(bytes: Uint8Array, sheetName: string): Promise<Uint8Array> {
-  const buf = await csvToXlsxBuffer(decodeCsvBuffer(bytes), sheetName)
+export async function csvToXlsx(
+  bytes: Uint8Array,
+  sheetName: string,
+  delimiter?: string,
+): Promise<Uint8Array> {
+  const { buffer: buf } = await csvToXlsxBufferForOpen(decodeCsvBuffer(bytes), sheetName, delimiter)
   return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
 }
 

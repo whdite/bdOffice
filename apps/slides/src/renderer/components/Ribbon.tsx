@@ -44,6 +44,7 @@ import {
   IconNavPane,
   IconOutlineView,
   IconPageColor,
+  IconSlideLayout,
   IconApplyAll,
   IconPageSize,
   IconPlayCurrent,
@@ -1092,6 +1093,10 @@ export function Ribbon({
   onToggleThumbs,
   aiOpen,
   onToggleAi,
+  onOpenTemplateLibrary,
+  templateLibraryBusy,
+  templateLibraryLabel,
+  baseTemplateLabel,
   onAiPreset,
   onPickShape,
   onInsertImage,
@@ -1655,6 +1660,10 @@ export function Ribbon({
     onTextColor,
     onTextToggle,
     onToggleAi,
+    onOpenTemplateLibrary,
+    templateLibraryBusy,
+    templateLibraryLabel,
+    baseTemplateLabel,
     onToggleFormat,
     onToggleScreenRecord,
     recording,
@@ -1920,6 +1929,30 @@ export function Ribbon({
           />
         ) : tab === 'design' ? (
           <>
+            {onOpenTemplateLibrary && (
+              <>
+                <Group label={templateLibraryLabel ?? 'Templates'}>
+                  <button
+                    className={`rb-big ppt-template-entry${baseTemplateLabel ? ' active' : ''}`}
+                    disabled={!hasDoc || templateLibraryBusy}
+                    onClick={onOpenTemplateLibrary}
+                    data-tip={baseTemplateLabel ?? templateLibraryLabel}
+                    aria-label={
+                      baseTemplateLabel
+                        ? `${templateLibraryLabel} · ${baseTemplateLabel}`
+                        : templateLibraryLabel
+                    }
+                  >
+                    <span className="rb-big-icon ppt-template-entry-icon">
+                      <IconSlideLayout size={BIG} />
+                      {baseTemplateLabel && <span className="ppt-template-entry-dot" />}
+                    </span>
+                    <span>{templateLibraryLabel ?? 'Templates'}</span>
+                  </button>
+                </Group>
+                <div className="ribbon-sep" />
+              </>
+            )}
             <Group label={t('ribbonGroupThemes')}>
               <div className="theme-gallery">
                 {THEME_PRESETS.map((tp) => (

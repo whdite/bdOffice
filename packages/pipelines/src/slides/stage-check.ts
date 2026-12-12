@@ -6,7 +6,7 @@
  */
 import type { OutlineIssue, OutlinePage } from './outline'
 import { PLACEHOLDER } from './outline'
-import type { PageSpec } from './page-spec'
+import type { PageSpec, SpecGradientFill } from './page-spec'
 
 export function pageText(spec: PageSpec): string {
   const parts: string[] = []
@@ -35,9 +35,17 @@ export function pageColors(spec: PageSpec): string[] {
   const add = (c: string | undefined) => {
     if (c) seen.add(rgb(c))
   }
-  add(spec.background)
+  const addFill = (f: string | SpecGradientFill | undefined) => {
+    if (!f) return
+    if (typeof f === 'string') add(f)
+    else for (const s of f.stops) add(s.color)
+  }
+  addFill(spec.background)
   for (const el of spec.elements) {
-    if (el.type === 'image') continue
+    if (el.type === 'image') {
+      add(el.glow?.color)
+      continue
+    }
     if (el.type === 'chart') {
       for (const color of el.colorScheme ?? []) add(color)
       continue
@@ -46,12 +54,15 @@ export function pageColors(spec: PageSpec): string[] {
       add(el.headerFill)
       add(el.headerColor)
       add(el.bodyColor)
+      add(el.bodyFill)
+      add(el.borderColor)
       continue
     }
     if (el.type === 'shape') {
-      add(el.fill)
+      addFill(el.fill)
       add(el.stroke?.color)
     }
+    add(el.glow?.color)
     for (const p of el.paragraphs ?? []) for (const r of p.runs) add(r.color)
   }
   return [...seen]

@@ -25,6 +25,8 @@ export interface ChatAttachment {
   /** Lowercase extension, no dot */
   ext?: string
   sizeBytes?: number
+  /** Product-local presentation template reference, not a filesystem path. */
+  templateReference?: { id: string; layer: 'base' | 'style' | 'design'; nameZh?: string }
 }
 
 // ────────────────────────────────────────────────────────────

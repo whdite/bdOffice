@@ -17,6 +17,7 @@ import {
   setTableRowHeight,
   TABLE_STYLE_PRESETS,
   EMU_PER_PT,
+  type TableBorderPreset,
   type TableElement,
   type TableMergeOp,
   type TableStructureOp,
@@ -221,6 +222,14 @@ register({
 // a preset name pins its fixed-color style definition into tableStyles.xml
 // (built-in GUIDs track theme colors, so colors would drift), and applying a
 // preset clears direct cell formatting like PowerPoint's style gallery does.
+const VALID_BORDER_PRESETS = new Set<TableBorderPreset>([
+  'all',
+  'none',
+  'horizontal',
+  'headerBottom',
+  'outer',
+])
+
 const HEX_RE = /^#[0-9A-Fa-f]{6}$/
 const STYLE_FIELDS = [
   'styleId',
@@ -304,8 +313,10 @@ function resolveTableStyle(op: Op): ResolvedTableStyle {
       )
     }
   }
-  if (op.borderPreset != null && op.borderPreset !== 'all' && op.borderPreset !== 'none') {
-    throw new GuidedError('op "setTableStyle": borderPreset must be "all" or "none".')
+  if (op.borderPreset != null && !VALID_BORDER_PRESETS.has(op.borderPreset as TableBorderPreset)) {
+    throw new GuidedError(
+      'op "setTableStyle": borderPreset must be "all", "none", "horizontal", "headerBottom", or "outer".',
+    )
   }
   return {
     edit: {
@@ -324,7 +335,7 @@ function resolveTableStyle(op: Op): ResolvedTableStyle {
       ...(op.borderWidthPt != null
         ? { borderWidthEmu: Math.round(Number(op.borderWidthPt) * EMU_PER_PT) }
         : {}),
-      ...(op.borderPreset != null ? { borderPreset: op.borderPreset as 'all' | 'none' } : {}),
+      ...(op.borderPreset != null ? { borderPreset: op.borderPreset as TableBorderPreset } : {}),
       ...(op.cells != null ? { cells: resolveStyleCells(op.cells) } : {}),
     },
   }

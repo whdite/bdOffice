@@ -1,3 +1,5 @@
+import { extensionsForEditor } from '@genoffice/file-parse/file-types'
+
 /**
  * Format capability registry — the MCP layer's single source of truth for
  * "which document formats each editor can open, save and export".
@@ -58,7 +60,7 @@ export const FORMAT_FAMILIES: readonly FormatFamily[] = [
     // .odt/.ott, legacy Word .doc/.dot and .hwpx/.hwp open as converted copies and save as
     // .docx, so they are open-only formats: they must not appear in editorSave
     // (GenOffice never writes ODF, Word 97-2003 or HWP)
-    editorOpen: ['docx', 'odt', 'ott', 'doc', 'dot', 'hwpx', 'hwp'],
+    editorOpen: extensionsForEditor('docs'),
     editorSave: ['docx'],
     editorExport: ['pdf'],
     mcp: { generate: 'docx', save: ['docx'], read: 'docx' },
@@ -66,14 +68,13 @@ export const FORMAT_FAMILIES: readonly FormatFamily[] = [
   {
     family: 'xlsx',
     label: 'spreadsheet',
-    // .tsv opens as a converted copy and saves as .xlsx, so it is an open-only
-    // format: it must not appear in editorSave. .ods is open-only for the same
-    // reason, and GenOffice never writes ODF.
-    editorOpen: ['xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'ods', 'ots'],
-    // the interactive Save As also offers .xlsm/.csv; the explicit-path save the
+    // Legacy binary and ODF workbooks save a native XLSX working copy.
+    // CSV and TSV retain their own delimited representation in the editor.
+    editorOpen: extensionsForEditor('sheets'),
+    // the interactive Save As also offers .xlsm/.csv/.tsv; the explicit-path save the
     // MCP bridge uses writes .xlsx only (sheets-main.ts forces the extension),
     // so mcp.save stays xlsx until that pipeline is widened
-    editorSave: ['xlsx', 'xlsm', 'csv'],
+    editorSave: ['xlsx', 'xlsm', 'csv', 'tsv'],
     editorExport: ['pdf'],
     mcp: { generate: 'xlsx', save: ['xlsx'] },
   },
@@ -82,7 +83,7 @@ export const FORMAT_FAMILIES: readonly FormatFamily[] = [
     label: 'presentation',
     // .odp/.otp and legacy .ppt open as converted copies and save as .pptx —
     // open-only for the same reason as .odt/.ods/.doc
-    editorOpen: ['pptx', 'odp', 'otp', 'ppt'],
+    editorOpen: extensionsForEditor('slides'),
     editorSave: ['pptx'],
     editorExport: ['pdf'],
     mcp: { generate: 'pptx', save: ['pptx'] },
@@ -92,14 +93,14 @@ export const FORMAT_FAMILIES: readonly FormatFamily[] = [
   {
     family: 'md',
     label: 'Markdown document',
-    editorOpen: ['md', 'markdown'],
+    editorOpen: extensionsForEditor('markdown'),
     editorSave: ['md', 'markdown'],
     editorExport: ['docx', 'pdf'],
   },
   {
     family: 'html',
     label: 'HTML page',
-    editorOpen: ['html', 'htm'],
+    editorOpen: extensionsForEditor('html'),
     editorSave: ['html', 'htm'],
     editorExport: ['docx', 'pdf'],
   },

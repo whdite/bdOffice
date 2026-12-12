@@ -2,6 +2,8 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import { PdfLoadError } from '@genoffice/pdf2docx'
+import { FILE_CAPABILITIES } from '@genoffice/file-parse/file-types'
+import { rewriteDelimitedSource } from '@genoffice/xlsx-gateway/gateway/delimited-save'
 import { flagBool, flagString, type ParsedArgs } from '../args'
 import { csvToXlsx, sheetNameFromStem } from '../formats/csv'
 import { convertHwp } from '../formats/hwp'
@@ -22,25 +24,16 @@ const MAX_HWP_INPUT_BYTES = 512 * 1024 * 1024
 /** Conversions that run in this process. */
 const NODE_ROUTES: Record<string, readonly string[]> = {
   pdf: ['docx', 'pptx', 'xlsx', 'md'],
-  csv: ['xlsx'],
-  xls: ['xlsx'],
-  xlsb: ['xlsx'],
-  ods: ['xlsx'],
-  ots: ['xlsx'],
-  odt: ['docx'],
-  ott: ['docx'],
-  hwpx: ['docx'],
-  hwp: ['docx'],
-  doc: ['docx'],
-  dot: ['docx'],
-  odp: ['pptx'],
-  otp: ['pptx'],
-  ppt: ['pptx'],
+  ...Object.fromEntries(
+    FILE_CAPABILITIES.flatMap((cap) =>
+      cap.targetFormat ? cap.extensions.map((ext) => [ext, [cap.targetFormat!]]) : [],
+    ),
+  ),
   md: ['docx', 'html'],
   markdown: ['docx', 'html'],
   docx: ['md'],
-  xlsx: ['csv'],
-  xlsm: ['csv'],
+  xlsx: ['csv', 'tsv'],
+  xlsm: ['csv', 'tsv'],
 }
 
 /**
@@ -183,17 +176,31 @@ async function run(
     }
     return { bytes: await markdownToDocx(text, { file: input, ctx }), detail: { title } }
   }
-  if (from === 'csv') {
+  if (from === 'csv' || from === 'tsv') {
     const sheet = sheetNameFromStem(basename(input, extname(input)))
-    return { bytes: await csvToXlsx(readInput(input), sheet), detail: { sheet } }
+    return {
+      bytes: await csvToXlsx(readInput(input), sheet, from === 'tsv' ? '\t' : undefined),
+      detail: { sheet },
+    }
   }
-  if (to === 'csv') {
+  if (to === 'csv' || to === 'tsv') {
     const { csv, ...detail } = await sheetToCsv(input, {
       sheet: flagString(args, 'sheet'),
       neutralizeFormulas: flagBool(args, 'neutralize-formulas'),
     })
     // UTF-8 BOM, as the app writes it, so Excel opens the file without a wizard
-    return { bytes: Buffer.from('\ufeff' + csv, 'utf-8'), detail }
+    return {
+      bytes:
+        to === 'tsv'
+          ? rewriteDelimitedSource(undefined, csv, {
+              extension: 'tsv',
+              preserveCoordinates: false,
+              changed: () => true,
+              maxChars: 64_000_000,
+            })
+          : Buffer.from('\ufeff' + csv, 'utf-8'),
+      detail,
+    }
   }
   if (to === 'md') return docxToMarkdown(readInput(input), ctx)
   if (from === 'odt' || from === 'ott') {

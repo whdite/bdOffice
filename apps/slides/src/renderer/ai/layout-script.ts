@@ -74,6 +74,7 @@ export type SlideEditOp = (
   | { kind: 'style'; id: string; style: SlideStylePatch }
   | { kind: 'fill'; id: string; fill: string }
   | { kind: 'stroke'; id: string; stroke: { color: string; widthPt: number } | null }
+  | { kind: 'reorder'; id: string; direction: 'front' | 'back' | 'forward' | 'backward' }
 ) & {
   /** Group child: dispatched with groupId so the IPC patches the child slice inside the group */
   groupId?: string
@@ -91,11 +92,11 @@ export interface LayoutScriptResult {
   error?: string
 }
 
-/** #RRGGBB (# optional) → normalized with # prefix; invalid returns null */
+/** #RRGGBB or #RRGGBBAA (# optional) -> normalized with # prefix; invalid returns null */
 function normalizeHex(v: unknown): string | null {
   if (typeof v !== 'string') return null
   const s = v.trim()
-  if (!/^#?[0-9a-fA-F]{6}$/.test(s)) return null
+  if (!/^#?[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(s)) return null
   return s.startsWith('#') ? s : `#${s}`
 }
 
@@ -315,6 +316,24 @@ export function runLayoutScript(
     edits.push({ kind: 'stroke', id: key, stroke: { color: hex, widthPt }, ...grp })
   }
 
+  /** Z-order adjustment for top-level elements: 'front' | 'back' | 'forward' | 'backward' */
+  const reorder = (id: unknown, direction: unknown) => {
+    const key = String(id)
+    const el = guard('reorder', id)
+    if (el.groupId || el.inGroup) {
+      throw new Error(`reorder("${key}"): z-order changes apply only to top-level elements`)
+    }
+    if (
+      direction !== 'front' &&
+      direction !== 'back' &&
+      direction !== 'forward' &&
+      direction !== 'backward'
+    ) {
+      throw new Error(`reorder("${key}"): direction must be front, back, forward, or backward`)
+    }
+    edits.push({ kind: 'reorder', id: key, direction })
+  }
+
   // Entries are count-capped AND byte-capped: 50 entries of unbounded size
   // let a script push 100+ MB of text into the next model request. The
   // serializer is size-bounded: it stops at the entry cap instead of
@@ -346,6 +365,7 @@ export function runLayoutScript(
       setStyle,
       setFill,
       setStroke,
+      reorder,
       log,
     })
   } catch (err) {

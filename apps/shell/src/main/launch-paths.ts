@@ -9,7 +9,7 @@ import { EDITOR_FILE_EXTENSIONS, OPENABLE_FILE_EXTENSIONS } from '@genoffice/fil
 export const LAUNCHABLE_EXTS = EDITOR_FILE_EXTENSIONS
 
 const SUPPORTED_LAUNCH_RE = new RegExp(`\\.(${OPENABLE_FILE_EXTENSIONS.join('|')})$`, 'i')
-const UNSUPPORTED_LAUNCH_RE = /\.(rtf|pps|xlsb|pages|key|numbers)$/i
+const UNSUPPORTED_LAUNCH_RE = /\.(rtf|pps|pages|key|numbers)$/i
 
 interface LaunchPayload {
   launchPaths?: unknown

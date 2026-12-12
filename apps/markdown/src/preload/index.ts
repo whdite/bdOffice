@@ -17,6 +17,7 @@ import type {
 
 const api: MarkdownApi = {
   consumePending: () => ipcRenderer.invoke(MARKDOWN_CHANNELS.consumePending),
+  reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
   openSourcePath: (path: string) => ipcRenderer.invoke('home:open-path', path),
   resolveWikiLinks: (request) => ipcRenderer.invoke(MARKDOWN_CHANNELS.resolveWikiLinks, request),
   rememberWikiFragment: (path, fragment) =>

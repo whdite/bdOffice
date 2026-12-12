@@ -91,7 +91,7 @@ import { PHASED_APPEND } from './editor/streaming-tail-guard'
 import { setSpacingControl, spacingControlOf, type SpacingControl } from './editor/cjk-punct-shrink'
 import { PERM_REGIONS_LOAD } from './editor/perm-regions'
 import { SECTION_GUARD_PASS } from './editor/section-edit-guard'
-import { docTextLength, docWeight, openTierFor } from './large-document'
+import { docParagraphCount, docTextLength, docWeight, openTierFor } from './large-document'
 import { documentToMarkdown } from './export-markdown'
 import { docStyleCss } from './doc-style-css'
 import { setMathLimits } from './editor/math-defaults'
@@ -149,7 +149,7 @@ import { defaultParagraphStyleId } from './style-gallery'
 import { pruneUnreferencedNumbering } from './numbering-actions'
 import { applySectPrRewrites, type SectPrRewrite } from './sectpr-rewrite'
 import { createSaveSerializer } from './save-until-persisted'
-import { checkMissingFonts, collectDocFonts } from './font-check'
+import { checkMissingFonts, collectDocFonts, collectDocTextFonts } from './font-check'
 import { loadBundledStandIns } from './line-metrics'
 import { isBundledFont, isFontAvailable, setDocFontTable } from './text-layout/font-rules'
 import { fontSubstituteOf } from './font-substitutes'
@@ -672,7 +672,7 @@ export async function loadFile(
     if (tier === 'refuse') {
       const msg = t('appDocTooLargeBlocks', {
         name: result.name,
-        blocks: parsed.blocks.length,
+        blocks: docParagraphCount(parsed.blocks),
         chars: docTextLength(parsed.blocks),
       })
       ctx.setStatus(msg)
@@ -712,7 +712,7 @@ export async function loadFile(
     noteDocumentSwapped()
     ctx.setDoc({
       parsed,
-      filePath: result.template ? null : result.path,
+      filePath: result.template || result.importedFrom ? null : result.path,
       fileName: result.template ? t('appUntitledDocx') : result.name,
       hash: result.hash,
       encrypted: result.encrypted,
@@ -818,17 +818,20 @@ export async function loadFile(
     // Recovery content still only exists in the autosave copy. Keep it dirty
     // until an explicit/automatic save lands it on the original path.
     ctx.dirtyRef.current = openedFileStartsDirty(result)
-    const missing = checkMissingFonts(collectDocFonts(parsed), fontSubstituteOf)
+    const missing = checkMissingFonts(collectDocTextFonts(parsed), fontSubstituteOf)
     // one status line per open: the Read Mode explanation outranks the rest
     const verticalText = readSections(parsed).some((s) => s.settings.textDirection)
     if (tier === 'readOnly') {
-      ctx.setStatus(t('appDocLargeReadOnly', { blocks: parsed.blocks.length }))
+      ctx.setStatus(t('appDocLargeReadOnly', { blocks: docParagraphCount(parsed.blocks) }))
     } else if (tier === 'lite') {
-      ctx.setStatus(t('appDocLargeSpellOff', { blocks: parsed.blocks.length }))
+      ctx.setStatus(t('appDocLargeSpellOff', { blocks: docParagraphCount(parsed.blocks) }))
     } else if (verticalText) {
       ctx.setStatus(t('appVerticalTextNotice'))
     } else if (macrosLeft) {
       ctx.setStatus(t('appTemplateMacrosDropped'))
+    } else if (result.importedFrom) {
+      const source = result.importedFrom.split(/[\\/]/).pop() ?? result.importedFrom
+      ctx.setStatus([t('appOpenedFile', { name: `${source} → ${result.name}` }), ...(result.importWarnings ?? [])].join(' · '))
     } else if (missing.length > 0) {
       const names = missing
         .slice(0, 3)

@@ -1,4 +1,5 @@
 import { SLIDE_TEMPLATE_IDS, TEXT_SLIDE_LAYOUT_IDS } from '@genoffice/pipelines/slides/draft-layout'
+import { USER_TEMPLATE_PAGE_FIELDS } from '@genoffice/pipelines/slides/user-template-contract'
 
 const color = { type: 'string', pattern: '^#?[0-9A-Fa-f]{6}$' }
 const paragraphs = {
@@ -101,6 +102,16 @@ const RESOURCE_PAGE_SCHEMA = {
 }
 export const SLIDE_CREATE_FIELDS = {
   path: { type: 'string' },
+  userTemplateId: {
+    type: 'string',
+    description: 'Exact My templates ID from pptx.list_user_templates. Use with templatePages.',
+  },
+  templatePages: {
+    type: 'array',
+    minItems: 1,
+    maxItems: 50,
+    items: { type: 'object', properties: USER_TEMPLATE_PAGE_FIELDS, required: ['title'] },
+  },
   draftSlides: {
     type: 'array',
     minItems: 1,

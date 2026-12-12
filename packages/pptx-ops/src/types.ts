@@ -87,6 +87,7 @@ export type ScriptEditOp = (
   | { kind: 'style'; style: ScriptStylePatch }
   | { kind: 'fill'; fill: string }
   | { kind: 'stroke'; stroke: { color: string; widthPt: number } | null }
+  | { kind: 'reorder'; direction: 'front' | 'back' | 'forward' | 'backward' }
 ) & { id: string; groupId?: string }
 
 export interface ApplyEditScriptOp {

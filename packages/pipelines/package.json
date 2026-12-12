@@ -8,8 +8,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./slides": "./src/slides/index.ts",
+    "./slides/draft-layout": "./src/slides/draft-layout.ts",
+    "./slides/visual-preview-library": "./src/slides/visual-preview-library.ts",
     "./slides/layout-audit": "./src/slides/layout-audit.ts",
-    "./slides/draft-layout": "./src/slides/draft-layout.ts"
+    "./slides/user-template-contract": "./src/slides/user-template-contract.ts",
+    "./slides/user-templates": "./src/slides/user-templates.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

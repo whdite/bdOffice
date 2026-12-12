@@ -170,6 +170,7 @@ import {
   paragraphPermMarkers,
   restoreParagraphPermMarkers,
 } from './perm-ranges'
+import { restoreLostInlineControls } from './inline-sdt-restore'
 import { saveMathPr, type MathPrEdit } from './math-pr'
 
 /**
@@ -1005,6 +1006,7 @@ export async function saveDocx(
   const { documentXml, originalBytes, bodyContentStart, bodyContentEnd } = parsed.internal
   const { elements, opaqueRegions } = parsed.extras
   const scrubPersonalInfo = options.removePersonalInfo ?? parsed.removePersonalInfo ?? false
+  const scrubDates = parsed.removeDateAndTime ?? false
 
   const visibleOriginalOrder = parsed.blocks.filter((b) => !b.hidden).map((b) => b.docxIndex)
   const isUnchanged =
@@ -1158,12 +1160,14 @@ export async function saveDocx(
   )
   const styleUpserts = [...(options.styleUpserts ?? []), ...headingUpserts, ...hfUpserts]
 
-  // Pre-rendered xml blocks (a rebuilt table's model xml) carry bookmark ids an
-  // editor-side allocator minted above the original document's: seed past those
-  // too, or a generated paragraph's bookmark would collide with one of them.
+  // A rebuilt table or pasted numbering field can already own bookmark IDs
+  // above the original document's. Reserve them before generating new bookmarks.
   const preRenderedXml = finalBlocks
-    .filter((b) => b.kind === 'xml')
-    .map((b) => b.xml)
+    .flatMap((b) => {
+      if (b.kind === 'xml') return b.xml
+      if (b.kind === 'generated') return b.block.runs.flatMap((r) => r.mathTypeFieldXml ?? [])
+      return []
+    })
     .join('')
   const genCtx = {
     headingStyleIds,
@@ -2391,11 +2395,7 @@ export async function saveDocx(
     }
     if (fb.revision && !new RegExp(`^<w:${fb.revision.kind}(?:\\s|>)`).test(xml)) {
       const revision = fb.revision
-      const attrs =
-        ` w:id="${escapeXmlAttr(revision.id ?? '0')}"` +
-        ` w:author="${escapeXmlAttr(revision.author)}"` +
-        (revision.date ? ` w:date="${escapeXmlAttr(revision.date)}"` : '') +
-        (revision.dateUtc ? ` w16du:dateUtc="${escapeXmlAttr(revision.dateUtc)}"` : '')
+      const attrs = revisionAttributes(revision)
       // Word's shape for a whole text paragraph is the run marks plus the
       // record on the paragraph mark (w:pPr/w:rPr) — a w:ins wrapper around
       // w:p is the shape for tables, and neither Word nor LibreOffice
@@ -2428,6 +2428,8 @@ export async function saveDocx(
   }
   // before regrouping: `placed` indexes `parts` as built above
   if (documentXml.includes('<w:perm')) rehomeLostPermMarkers(parts, placed, elements, documentXml)
+  if (documentXml.includes('<w:sdt'))
+    restoreLostInlineControls(parts, placed, elements, documentXml)
   if (options.groups?.length || options.carried?.length) {
     const lead = detachedOpaque.length
     const at = <T extends { block: number }>(item: T): T => ({ ...item, block: item.block + lead })
@@ -3149,6 +3151,7 @@ export async function saveDocx(
     }
   }
   if (scrubPersonalInfo) await scrubPersonalMetadata(out)
+  if (scrubDates) await scrubCommentAndRevisionDates(out)
   // metadata scrubs come after every generated/copied part is in place, so a
   // customXml store the save itself created (bibliography sources) is covered too
   if (options.removeParts) await applyRemoveParts(out, options.removeParts)
@@ -3954,6 +3957,38 @@ async function scrubPersonalMetadata(zip: JSZip): Promise<void> {
   }
 }
 
+const COMMENTS_EXTENSIBLE_NAMESPACE = 'http://schemas.microsoft.com/office/word/2018/wordml/cex'
+
+/** drop the qualified attributes of these namespaces' prefixes (elements stay) */
+function removeQualifiedAttributes(
+  xml: string,
+  namespaces: readonly string[],
+  localNames: readonly string[],
+): string {
+  const prefixes = namespacePrefixes(xml, namespaces).filter(Boolean)
+  if (prefixes.length === 0) return xml
+  const attribute = new RegExp(
+    `\\s(?:${prefixes.map(regexEscape).join('|')}):(?:${localNames.map(regexEscape).join('|')})\\s*=\\s*(["'])[\\s\\S]*?\\1`,
+    'g',
+  )
+  return mapXmlStartTags(xml, (tag) => tag.replace(attribute, ''))
+}
+
+/**
+ * settings.xml removeDateAndTime: Word saves comments and tracked changes with no
+ * w:date (none of the user files carrying the flag has one) and no comment
+ * dateUtc. Only the attributes go; a content control's <w:date> element stays.
+ */
+async function scrubCommentAndRevisionDates(zip: JSZip): Promise<void> {
+  for (const [name, entry] of Object.entries(zip.files)) {
+    if (entry.dir || !/^word\/.*\.xml$/i.test(name)) continue
+    const original = await entry.async('string')
+    let scrubbed = removeQualifiedAttributes(original, WORDPROCESSINGML_NAMESPACES, ['date'])
+    scrubbed = removeQualifiedAttributes(scrubbed, [COMMENTS_EXTENSIBLE_NAMESPACE], ['dateUtc'])
+    if (scrubbed !== original) zip.file(name, scrubbed, { date: entry.date })
+  }
+}
+
 /** set or remove <w:titlePg/> ("different first page"), before w:docGrid per schema order */
 /** drop a sectPr's header/footer reference of one variant (default also covers Word's odd and untyped) */
 export function removeHfReference(
@@ -4094,7 +4129,44 @@ export function nextBookmarkIdAllocator(documentXml: string): (name: string) => 
  * drops the paragraph, reject keeps it. An existing record of the same kind
  * is left alone.
  */
-function markParagraphRevision(paragraphXml: string, kind: 'ins' | 'del', attrs: string): string {
+const RUN_TAG = /<(\/?)w:r(?=[\s>/])[^>]*?(\/?)>/g
+
+/** one paragraph with no paragraph inside it */
+export function isLoneParagraph(xml: string): boolean {
+  return /^<w:p[\s>]/.test(xml) && !/<w:p[\s>]/.test(xml.slice(4))
+}
+
+/** each outermost run of a fragment between `open` and `close` */
+export function wrapRuns(xml: string, open: string, close: string): string {
+  let out = ''
+  let kept = 0
+  let depth = 0
+  for (const tag of xml.matchAll(RUN_TAG)) {
+    const closing = tag[1] === '/'
+    if (tag[2] === '/' || (closing && depth === 0)) continue
+    if (!closing && depth++ === 0) {
+      out += xml.slice(kept, tag.index) + open
+      kept = tag.index
+    } else if (closing && --depth === 0) {
+      const end = tag.index + tag[0].length
+      out += xml.slice(kept, end) + close
+      kept = end
+    }
+  }
+  return out + xml.slice(kept)
+}
+
+export const revisionAttributes = (revision: RevisionInfo): string =>
+  ` w:id="${escapeXmlAttr(revision.id ?? '0')}"` +
+  ` w:author="${escapeXmlAttr(revision.author)}"` +
+  (revision.date ? ` w:date="${escapeXmlAttr(revision.date)}"` : '') +
+  (revision.dateUtc ? ` w16du:dateUtc="${escapeXmlAttr(revision.dateUtc)}"` : '')
+
+export function markParagraphRevision(
+  paragraphXml: string,
+  kind: 'ins' | 'del',
+  attrs: string,
+): string {
   const record = `<w:${kind}${attrs}/>`
   const selfClosed = /^<w:p\/>/.test(paragraphXml)
   const open = selfClosed ? '<w:p>' : paragraphXml.slice(0, paragraphXml.indexOf('>') + 1)

@@ -969,13 +969,36 @@ export class ProjectStore {
       }
       if (msg.attachments !== undefined) {
         record.attachments = msg.attachments.slice(0, MAX_ATTACHMENTS_PER_MESSAGE).map((a) => ({
-          ...a,
           name: clampChatField(a.name, ATTACHMENT_FIELD_MAX_CHARS),
+          ...(typeof a.sizeBytes === 'number' && Number.isFinite(a.sizeBytes) && a.sizeBytes >= 0
+            ? { sizeBytes: a.sizeBytes }
+            : {}),
           ...(a.path !== undefined
             ? { path: clampChatField(a.path, ATTACHMENT_FIELD_MAX_CHARS) }
             : {}),
           ...(a.ext !== undefined
             ? { ext: clampChatField(a.ext, ATTACHMENT_FIELD_MAX_CHARS) }
+            : {}),
+          ...(a.templateReference &&
+          typeof a.templateReference.id === 'string' &&
+          a.templateReference.id.length <= 260 &&
+          (/^(?:pm:(?:layout|deck|style|example)\/|builtin:)/.test(a.templateReference.id) ||
+            (a.templateReference.layer === 'base' && /^user:[a-f0-9]{64}$/.test(a.templateReference.id))) &&
+          ['base', 'style', 'design'].includes(a.templateReference.layer)
+            ? {
+                templateReference: {
+                  id: a.templateReference.id,
+                  layer: a.templateReference.layer,
+                  ...(typeof a.templateReference.nameZh === 'string'
+                    ? {
+                        nameZh: clampChatField(
+                          a.templateReference.nameZh,
+                          ATTACHMENT_FIELD_MAX_CHARS,
+                        ),
+                      }
+                    : {}),
+                },
+              }
             : {}),
         }))
       }

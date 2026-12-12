@@ -62,7 +62,7 @@ import { basename, delimiter, dirname, extname, join, relative, resolve } from '
 import { tmpdir } from 'node:os'
 import { exportViaApp } from '@genoffice/cli/app-export'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import {
   BrowserWindow,
   Menu,
@@ -199,7 +199,8 @@ import {
   firstPartyTelemetryPost,
 } from './desktop-telemetry'
 import type { TelemetryErrorCode } from '../shared/telemetry-protocol'
-import { handleDroppedFiles } from './dropped-files'
+import { handleDroppedFiles, type FileOpenReceipt } from './dropped-files'
+import { DOCUMENT_OPEN_OUTCOME_CHANNEL, setDocumentOpenOutcomeListener, type DocumentOpenOutcomeReport } from '@genoffice/electron-utils/document-open-outcome'
 import { QuitIntent } from './quit-intent'
 import { checkBigDogRelease } from './bigdog-releases'
 import { ReleaseMonitor } from './release-monitor'
@@ -305,6 +306,7 @@ import {
   setSlidesShowBleed,
   slidesFileRenamed,
 } from '../../../slides/src/main/slides-main'
+import { getFontMetrics as slidesFontMetrics } from '../../../slides/src/main/session-state'
 import {
   configurePdfRuntime,
   flushPdfSave,
@@ -387,6 +389,7 @@ import type { TabKind } from '../shared/tabs-api'
 import { TABS_CHANNELS } from '../shared/tabs-api'
 import { showErrorDialog } from './error-dialog'
 import { startRendererWatchdog } from './renderer-watchdog'
+import { handleRendererGone } from './renderer-gone'
 import {
   capStatPaths,
   matchesExtFamily,
@@ -410,6 +413,7 @@ import {
   IMAGE_FILE_EXTENSIONS,
   DIRECT_VISION_MIMES,
   FILE_FILTER_GROUPS,
+  extensionsForEditor,
 } from '@genoffice/file-parse/file-types'
 import { openFilePreview, decodeLocalImage } from './file-preview'
 import { isSameFileCaseRename, pdfSaveAsTarget, isValidRawRenameName } from './rename-validation'
@@ -915,6 +919,10 @@ const tMain = createI18n({
     watchdogWait: '继续等待',
     watchdogClose: '关闭文档',
     watchdogIgnore: '本次不再提醒',
+    rendererGoneTitle: '文档意外停止',
+    rendererGoneBody:
+      '“{title}” 意外关闭（{reason}）。很大的文档可能需要比这台电脑剩余更多的内存。可以重新打开再试，或关闭它。诊断信息已记录。', // public-hygiene: allow
+    rendererGoneReopen: '重新打开',
     errFolderRootUnusable: '无法读取所选文件夹',
     menuFile: '文件',
     menuSectionNew: '新建',
@@ -1036,6 +1044,10 @@ const tMain = createI18n({
     watchdogWait: 'Keep Waiting',
     watchdogClose: 'Close Document',
     watchdogIgnore: "Don't Remind Again",
+    rendererGoneTitle: 'A document stopped unexpectedly',
+    rendererGoneBody:
+      '“{title}” closed unexpectedly ({reason}). A very large document can need more memory than this computer has free. Reopen it to try again, or close it. Diagnostics have been recorded.',
+    rendererGoneReopen: 'Reopen',
     errFolderRootUnusable: 'The selected folder cannot be read',
     menuFile: 'File',
     menuSectionNew: 'New',
@@ -1167,6 +1179,10 @@ const tMain = createI18n({
     watchdogWait: 'Tiếp tục chờ',
     watchdogClose: 'Đóng tài liệu',
     watchdogIgnore: 'Không nhắc lại nữa',
+    rendererGoneTitle: 'Tài liệu đã dừng đột ngột',
+    rendererGoneBody:
+      '“{title}” đã đóng đột ngột ({reason}). Một tài liệu rất lớn có thể cần nhiều bộ nhớ hơn mức máy tính này còn trống. Hãy mở lại để thử lần nữa hoặc đóng nó. Thông tin chẩn đoán đã được ghi lại.',
+    rendererGoneReopen: 'Mở lại',
     errFolderRootUnusable: 'Không thể đọc thư mục đã chọn',
     menuFile: 'Tệp',
     menuSectionNew: 'Mới',
@@ -1298,6 +1314,10 @@ const tMain = createI18n({
     watchdogWait: 'Beklemeye Devam Et',
     watchdogClose: 'Belgeyi Kapat',
     watchdogIgnore: 'Bir Daha Hatırlatma',
+    rendererGoneTitle: 'Bir belge beklenmedik şekilde durdu',
+    rendererGoneBody:
+      '“{title}” beklenmedik şekilde kapandı ({reason}). Çok büyük bir belge, bu bilgisayarın boş belleğinden fazlasına ihtiyaç duyabilir. Yeniden denemek için tekrar açın veya kapatın. Tanılama bilgileri kaydedildi.',
+    rendererGoneReopen: 'Yeniden Aç',
     errFolderRootUnusable: 'Seçilen klasör okunamıyor',
     menuFile: 'Dosya',
     menuSectionNew: 'Yeni',
@@ -1428,6 +1448,10 @@ const tMain = createI18n({
     watchdogWait: 'Várakozás folytatása',
     watchdogClose: 'Dokumentum bezárása',
     watchdogIgnore: 'Ne emlékeztessen többé',
+    rendererGoneTitle: 'Egy dokumentum váratlanul leállt',
+    rendererGoneBody:
+      '„{title}” váratlanul bezárult ({reason}). Egy nagyon nagy dokumentumnak több memória kellhet, mint amennyi ezen a gépen szabad. Nyissa meg újra, vagy zárja be. A diagnosztikai adatok rögzítve.',
+    rendererGoneReopen: 'Újranyitás',
     errFolderRootUnusable: 'A kijelölt mappa nem olvasható',
     menuFile: 'Fájl',
     menuSectionNew: 'Új',
@@ -1559,6 +1583,10 @@ const tMain = createI18n({
     watchdogWait: '待つ',
     watchdogClose: 'ドキュメントを閉じる',
     watchdogIgnore: '今回は再通知しない',
+    rendererGoneTitle: 'ドキュメントが予期せず停止しました',
+    rendererGoneBody:
+      '「{title}」が予期せず閉じました（{reason}）。非常に大きなドキュメントは、このコンピューターの空きメモリより多くを必要とする場合があります。もう一度開くか、閉じてください。診断情報を記録しました。',
+    rendererGoneReopen: 'もう一度開く',
     errFolderRootUnusable: '選択したフォルダーを読み取れません',
     menuFile: 'ファイル',
     menuSectionNew: '新規作成',
@@ -1690,6 +1718,10 @@ const tMain = createI18n({
     watchdogWait: '계속 기다리기',
     watchdogClose: '문서 닫기',
     watchdogIgnore: '다시 알리지 않음',
+    rendererGoneTitle: '문서가 예기치 않게 중지됨',
+    rendererGoneBody:
+      '“{title}” 문서가 예기치 않게 닫혔습니다({reason}). 매우 큰 문서는 이 컴퓨터의 여유 메모리보다 많은 메모리가 필요할 수 있습니다. 다시 열어 시도하거나 닫으세요. 진단 정보가 기록되었습니다.',
+    rendererGoneReopen: '다시 열기',
     errFolderRootUnusable: '선택한 폴더를 읽을 수 없습니다',
     menuFile: '파일',
     menuSectionNew: '새로 만들기',
@@ -1820,6 +1852,10 @@ const tMain = createI18n({
     watchdogWait: 'Continuer d’attendre',
     watchdogClose: 'Fermer le document',
     watchdogIgnore: 'Ne plus rappeler',
+    rendererGoneTitle: 'Un document s’est arrêté de façon inattendue',
+    rendererGoneBody:
+      '« {title} » s’est fermé de façon inattendue ({reason}). Un très gros document peut demander plus de mémoire que cet ordinateur n’en a de libre. Rouvrez-le pour réessayer, ou fermez-le. Les diagnostics ont été enregistrés.',
+    rendererGoneReopen: 'Rouvrir',
     errFolderRootUnusable: 'Le dossier sélectionné ne peut pas être lu',
     menuFile: 'Fichier',
     menuSectionNew: 'Nouveau',
@@ -1952,6 +1988,10 @@ const tMain = createI18n({
     watchdogWait: 'Weiter warten',
     watchdogClose: 'Dokument schließen',
     watchdogIgnore: 'Nicht mehr erinnern',
+    rendererGoneTitle: 'Ein Dokument wurde unerwartet beendet',
+    rendererGoneBody:
+      '„{title}“ wurde unerwartet geschlossen ({reason}). Ein sehr großes Dokument kann mehr Speicher brauchen, als dieser Computer frei hat. Öffnen Sie es erneut oder schließen Sie es. Diagnosedaten wurden gespeichert.',
+    rendererGoneReopen: 'Erneut öffnen',
     errFolderRootUnusable: 'Der ausgewählte Ordner kann nicht gelesen werden',
     menuFile: 'Datei',
     menuSectionNew: 'Neu',
@@ -2085,6 +2125,10 @@ const tMain = createI18n({
     watchdogWait: 'Seguir esperando',
     watchdogClose: 'Cerrar documento',
     watchdogIgnore: 'No recordar de nuevo',
+    rendererGoneTitle: 'Un documento se detuvo inesperadamente',
+    rendererGoneBody:
+      '«{title}» se cerró inesperadamente ({reason}). Un documento muy grande puede necesitar más memoria de la que este equipo tiene libre. Vuelve a abrirlo para intentarlo de nuevo o ciérralo. Se registraron los diagnósticos.',
+    rendererGoneReopen: 'Volver a abrir',
     errFolderRootUnusable: 'No se puede leer la carpeta seleccionada',
     menuFile: 'Archivo',
     menuSectionNew: 'Nuevo',
@@ -2217,6 +2261,10 @@ const tMain = createI18n({
     watchdogWait: 'รอต่อไป',
     watchdogClose: 'ปิดเอกสาร',
     watchdogIgnore: 'ไม่ต้องเตือนอีก',
+    rendererGoneTitle: 'เอกสารหยุดทำงานโดยไม่คาดคิด',
+    rendererGoneBody:
+      '“{title}” ปิดลงโดยไม่คาดคิด ({reason}) เอกสารที่ใหญ่มากอาจต้องใช้หน่วยความจำมากกว่าที่คอมพิวเตอร์เครื่องนี้มีว่าง เปิดใหม่เพื่อลองอีกครั้ง หรือปิดเอกสาร บันทึกข้อมูลวินิจฉัยไว้แล้ว',
+    rendererGoneReopen: 'เปิดใหม่',
     errFolderRootUnusable: 'ไม่สามารถอ่านโฟลเดอร์ที่เลือกได้',
     menuFile: 'ไฟล์',
     menuSectionNew: 'สร้างใหม่',
@@ -2345,6 +2393,10 @@ const tMain = createI18n({
     watchdogWait: 'Terus Menunggu',
     watchdogClose: 'Tutup Dokumen',
     watchdogIgnore: 'Jangan ingatkan lagi',
+    rendererGoneTitle: 'Dokumen berhenti tiba-tiba',
+    rendererGoneBody:
+      '“{title}” tertutup tiba-tiba ({reason}). Dokumen yang sangat besar bisa membutuhkan memori lebih banyak daripada yang masih kosong di komputer ini. Buka ulang untuk mencoba lagi, atau tutup. Diagnostik sudah dicatat.',
+    rendererGoneReopen: 'Buka Ulang',
     errFolderRootUnusable: 'Folder yang dipilih tidak dapat dibaca',
     menuFile: 'File',
     menuSectionNew: 'Baru',
@@ -2477,6 +2529,10 @@ const tMain = createI18n({
     watchdogWait: 'Подождать',
     watchdogClose: 'Закрыть документ',
     watchdogIgnore: 'Больше не напоминать',
+    rendererGoneTitle: 'Документ неожиданно остановлен',
+    rendererGoneBody:
+      '«{title}» неожиданно закрылся ({reason}). Очень большому документу может требоваться больше памяти, чем свободно на этом компьютере. Откройте его снова или закройте. Диагностика записана.',
+    rendererGoneReopen: 'Открыть снова',
     errFolderRootUnusable: 'Не удалось прочитать выбранную папку',
     menuFile: 'Файл',
     menuSectionNew: 'Создать',
@@ -2609,6 +2665,10 @@ const tMain = createI18n({
     watchdogWait: 'مواصلة الانتظار',
     watchdogClose: 'إغلاق المستند',
     watchdogIgnore: 'عدم التذكير مجددًا',
+    rendererGoneTitle: 'توقف مستند بشكل غير متوقع',
+    rendererGoneBody:
+      'أُغلق «{title}» بشكل غير متوقع ({reason}). قد يحتاج المستند الكبير جدًا إلى ذاكرة أكثر مما هو متاح على هذا الكمبيوتر. أعد فتحه للمحاولة مجددًا أو أغلقه. تم تسجيل معلومات التشخيص.',
+    rendererGoneReopen: 'إعادة الفتح',
     errFolderRootUnusable: 'لا يمكن قراءة المجلد المحدد',
     menuFile: 'ملف',
     menuSectionNew: 'جديد',
@@ -2737,6 +2797,10 @@ const tMain = createI18n({
     watchdogWait: 'Continuar aguardando',
     watchdogClose: 'Fechar documento',
     watchdogIgnore: 'Não lembrar novamente',
+    rendererGoneTitle: 'Um documento parou inesperadamente',
+    rendererGoneBody:
+      '“{title}” fechou inesperadamente ({reason}). Um documento muito grande pode precisar de mais memória do que este computador tem livre. Reabra-o para tentar de novo ou feche-o. Os diagnósticos foram registrados.',
+    rendererGoneReopen: 'Reabrir',
     errFolderRootUnusable: 'Não é possível ler a pasta selecionada',
     menuFile: 'Arquivo',
     menuSectionNew: 'Novo',
@@ -2869,6 +2933,10 @@ const tMain = createI18n({
     watchdogWait: 'Continua ad attendere',
     watchdogClose: 'Chiudi documento',
     watchdogIgnore: 'Non ricordare più',
+    rendererGoneTitle: 'Un documento si è interrotto inaspettatamente',
+    rendererGoneBody:
+      '«{title}» si è chiuso inaspettatamente ({reason}). Un documento molto grande può richiedere più memoria di quella libera su questo computer. Riaprilo per riprovare oppure chiudilo. La diagnostica è stata registrata.',
+    rendererGoneReopen: 'Riapri',
     errFolderRootUnusable: 'Impossibile leggere la cartella selezionata',
     menuFile: 'File',
     menuSectionNew: 'Nuovo',
@@ -3001,6 +3069,10 @@ const tMain = createI18n({
     watchdogWait: 'Czekaj dalej',
     watchdogClose: 'Zamknij dokument',
     watchdogIgnore: 'Nie przypominaj ponownie',
+    rendererGoneTitle: 'Dokument nieoczekiwanie przestał działać',
+    rendererGoneBody:
+      '„{title}” zamknął się nieoczekiwanie ({reason}). Bardzo duży dokument może potrzebować więcej pamięci, niż ten komputer ma wolnej. Otwórz go ponownie albo zamknij. Diagnostyka została zapisana.',
+    rendererGoneReopen: 'Otwórz ponownie',
     errFolderRootUnusable: 'Nie można odczytać wybranego folderu',
     menuFile: 'Plik',
     menuSectionNew: 'Nowy',
@@ -3133,6 +3205,10 @@ const tMain = createI18n({
     watchdogWait: 'Dál čekat',
     watchdogClose: 'Zavřít dokument',
     watchdogIgnore: 'Znovu nepřipomínat',
+    rendererGoneTitle: 'Dokument se neočekávaně zastavil',
+    rendererGoneBody:
+      '„{title}“ se neočekávaně zavřel ({reason}). Velmi velký dokument může potřebovat víc paměti, než má tento počítač volné. Otevřete ho znovu, nebo ho zavřete. Diagnostika byla zaznamenána.',
+    rendererGoneReopen: 'Otevřít znovu',
     errFolderRootUnusable: 'Vybranou složku nelze načíst',
     menuFile: 'Soubor',
     menuSectionNew: 'Nový',
@@ -3263,6 +3339,10 @@ const tMain = createI18n({
     watchdogWait: 'Blijven wachten',
     watchdogClose: 'Document sluiten',
     watchdogIgnore: 'Niet opnieuw herinneren',
+    rendererGoneTitle: 'Een document is onverwacht gestopt',
+    rendererGoneBody:
+      '‘{title}’ is onverwacht gesloten ({reason}). Een heel groot document kan meer geheugen nodig hebben dan deze computer vrij heeft. Open het opnieuw of sluit het. De diagnose is vastgelegd.',
+    rendererGoneReopen: 'Opnieuw openen',
     errFolderRootUnusable: 'De geselecteerde map kan niet worden gelezen',
     menuFile: 'Bestand',
     menuSectionNew: 'Nieuw',
@@ -3395,6 +3475,10 @@ const tMain = createI18n({
     watchdogWait: 'Terus Menunggu',
     watchdogClose: 'Tutup Dokumen',
     watchdogIgnore: 'Jangan ingatkan lagi',
+    rendererGoneTitle: 'Dokumen berhenti tanpa diduga',
+    rendererGoneBody:
+      '“{title}” tertutup tanpa diduga ({reason}). Dokumen yang sangat besar mungkin memerlukan lebih banyak memori daripada yang kosong pada komputer ini. Buka semula untuk mencuba lagi, atau tutupnya. Diagnostik telah direkodkan.',
+    rendererGoneReopen: 'Buka Semula',
     errFolderRootUnusable: 'Folder yang dipilih tidak dapat dibaca',
     menuFile: 'Fail',
     menuSectionNew: 'Baharu',
@@ -3526,6 +3610,10 @@ const tMain = createI18n({
     watchdogWait: 'להמשיך לחכות',
     watchdogClose: 'סגירת המסמך',
     watchdogIgnore: 'לא להזכיר שוב',
+    rendererGoneTitle: 'מסמך נעצר באופן בלתי צפוי',
+    rendererGoneBody:
+      '‏„{title}” נסגר באופן בלתי צפוי ({reason}). מסמך גדול מאוד עשוי לדרוש יותר זיכרון ממה שפנוי במחשב זה. פתחו אותו מחדש כדי לנסות שוב, או סגרו אותו. פרטי האבחון נרשמו.',
+    rendererGoneReopen: 'פתיחה מחדש',
     errFolderRootUnusable: 'לא ניתן לקרוא את התיקייה שנבחרה',
     menuFile: 'קובץ',
     menuSectionNew: 'חדש',
@@ -3654,6 +3742,10 @@ const tMain = createI18n({
     watchdogWait: 'इंतज़ार जारी रखें',
     watchdogClose: 'दस्तावेज़ बंद करें',
     watchdogIgnore: 'दोबारा याद न दिलाएँ',
+    rendererGoneTitle: 'दस्तावेज़ अचानक रुक गया',
+    rendererGoneBody:
+      '“{title}” अचानक बंद हो गया ({reason})। बहुत बड़े दस्तावेज़ को इस कंप्यूटर में खाली मेमोरी से अधिक मेमोरी चाहिए हो सकती है। फिर से कोशिश करने के लिए इसे दोबारा खोलें, या बंद करें। निदान जानकारी दर्ज कर ली गई है।',
+    rendererGoneReopen: 'फिर से खोलें',
     errFolderRootUnusable: 'चयनित फ़ोल्डर पढ़ा नहीं जा सका',
     menuFile: 'फ़ाइल',
     menuSectionNew: 'नया',
@@ -3786,6 +3878,10 @@ const tMain = createI18n({
     watchdogWait: '繼續等待',
     watchdogClose: '關閉文件',
     watchdogIgnore: '本次不再提醒',
+    rendererGoneTitle: '文件意外停止',
+    rendererGoneBody:
+      '「{title}」意外關閉（{reason}）。非常大的文件可能需要比這台電腦剩餘更多的記憶體。可以重新開啟再試，或關閉它。診斷資訊已記錄。', // public-hygiene: allow
+    rendererGoneReopen: '重新開啟',
     errFolderRootUnusable: '無法讀取所選資料夾',
     menuFile: '檔案',
     menuSectionNew: '新增',
@@ -4479,6 +4575,7 @@ function getWorkspaceAgentRuntime(): WorkspaceAgentRuntimeInstance {
   const filePolicy = localUserFilePolicy()
   const vision = createPptxVisionCallbacks(readWorkspaceAiSettings)
   return (workspaceAgentRuntime ??= new WorkspaceAgentRuntimeImpl({
+    slideFontMetrics: slidesFontMetrics,
     botContext: (id) => getExperimentalBot().context(id),
     botWechatReceipt: (id, mode, signal) => getExperimentalBot().preflightWechat(id, mode, signal),
     botHome: (id) => getExperimentalBot().isHome(id),
@@ -4540,9 +4637,10 @@ function getWorkspaceAgentRuntime(): WorkspaceAgentRuntimeInstance {
         },
       })
     },
-    openFile: (path) => {
+    openFile: async (path) => {
       if (!shellWindow || shellWindow.isDestroyed()) createShellWindow()
-      if (!openDocumentPath(path)) throw new Error('The file could not be opened in BigDogOffice.')
+      const result = await openDocumentPathWithReceipt(path)
+      if (result.status !== 'opened') throw new Error(result.detail ?? `Document import: ${result.status}.`)
     },
     isFileOpen: (path) =>
       !!getDocumentContextService().liveReference(path) ||
@@ -5311,6 +5409,7 @@ function createShellWindow(): void {
   const manager = new TabManager(
     win,
     () => {
+      cancelRemovedOpenReceipts(new Set(manager.list().map((tab) => tab.id)))
       win.webContents.send(TABS_CHANNELS.changed, manager.list())
       publishOpenDocumentsIfOwner([...manager.openFilePaths(), ...detachedFilePaths()])
     },
@@ -5462,13 +5561,13 @@ function createShellWindow(): void {
   setSheetsWorkbookOpenedHook((wc, path) => {
     manager.setTabFileFor(wc.id, path)
     detachedSetFileFor(wc.id, path)
-    recordRecentFile(path)
+    if (!isPendingOpen(wc.id)) recordRecentFile(path)
     documentContextService?.noteSaved(wc.id, path)
   })
   setSlidesOpenedHook((wc, path) => {
     manager.setTabFileFor(wc.id, path)
     detachedSetFileFor(wc.id, path)
-    recordRecentFile(path)
+    if (!isPendingOpen(wc.id)) recordRecentFile(path)
     const target = applyPendingDir(wc.id, path)
     documentContextService?.noteSaved(wc.id, target)
   })
@@ -5487,7 +5586,7 @@ function createShellWindow(): void {
   setDocsFileOpenedHook((wcId, path) => {
     manager.setTabFileFor(wcId, path)
     detachedSetFileFor(wcId, path)
-    recordRecentFile(path)
+    if (!isPendingOpen(wcId)) recordRecentFile(path)
     const target = applyPendingDir(wcId, path)
     documentContextService?.noteSaved(wcId, target)
   })
@@ -5620,19 +5719,31 @@ function showAppWarning(message: string): void {
  * and route through the normal File > Open pipeline; detached editor windows
  * can host the drop target, so the shell must reveal itself after opening.
  */
-const droppedFilesDeps = () => ({
-  openDocumentPath,
+const droppedFilesDeps = (placement?: DocsDropPlacement) => ({
+  openDocumentPath: (path: string) => openDocumentPathWithReceipt(path, placement),
   revealShellWindow,
   showWarning: showAppWarning,
   unsupportedMessage: (exts: string[]) => tm('errUnsupportedExt', { ext: exts.join(', ') }),
 })
 
 function registerDroppedFilesIpc(): void {
-  ipcMain.on(DROP_OPEN_CHANNEL, (event, raw: unknown) => {
+  setDocumentOpenOutcomeListener(settleDocumentOpen)
+  ipcMain.on(DOCUMENT_OPEN_OUTCOME_CHANNEL, (event, raw: unknown) => {
+    if (!raw || typeof raw !== 'object') return
+    const status = (raw as { status?: string }).status
+    if (status === 'opened' || status === 'failed' || status === 'cancelled') {
+      const detail = (raw as { detail?: unknown }).detail
+      settleDocumentOpen(event.sender.id, { status, ...(typeof detail === 'string' ? { detail: detail.slice(0, 1000) } : {}) })
+    }
+  })
+  ipcMain.on(DROP_OPEN_CHANNEL, (event, raw: unknown, afterTabId: unknown) => {
     // the drop itself is the user action: grant the paths for this view so
     // editor reads of what was just dropped verify against the ledger
     sharedPathGrants().grant(event.sender.id, seenFilePaths(raw))
-    handleDroppedFiles(raw, droppedFilesDeps())
+    const targetTabId = event.sender === shellWindow?.webContents && typeof afterTabId === 'string'
+      ? afterTabId : tabManager?.tabIdForWebContents(event.sender.id)
+    const placement = targetTabId ? { afterTabId: targetTabId } : undefined
+    void handleDroppedFiles(raw, droppedFilesDeps(placement))
   })
   // the grant-ledger feed for page-handled drops (AI attachment panels,
   // image inserts) and clipboard file pastes: the preload bridge records
@@ -5643,8 +5754,8 @@ function registerDroppedFilesIpc(): void {
 }
 
 /** the single router: extension decides which module owns the file; false = nothing opened */
-function openDocumentPath(filePath: string): boolean {
-  return routeDocumentPath(filePath)
+function openDocumentPath(filePath: string, placement?: DocsDropPlacement): boolean {
+  return routeDocumentPath(filePath, placement)
 }
 
 /**
@@ -5666,8 +5777,74 @@ function openGeneratedDocument(filePath: string): boolean {
   return openDocumentPath(filePath)
 }
 
-function routeDocumentPath(filePath: string): boolean {
-  if (!existsSync(filePath)) return false
+type PendingDocumentOpen = {
+  source: string
+  listeners: Array<(result: FileOpenReceipt) => void>
+  timeout?: ReturnType<typeof setTimeout>
+}
+const pendingDocumentOpens = new Map<string, PendingDocumentOpen>()
+function isPendingOpen(wcId: number): boolean {
+  const id = tabManager?.tabIdForWebContents(wcId)
+  return !!id && pendingDocumentOpens.has(id)
+}
+function waitForOpen(id: string, source: string, listener?: (result: FileOpenReceipt) => void): void {
+  let entry = pendingDocumentOpens.get(id)
+  if (!entry) {
+    entry = { source, listeners: [] }
+    pendingDocumentOpens.set(id, entry)
+  }
+  if (listener) entry.listeners.push(listener)
+  if (!entry.timeout && entry.listeners.length) {
+    const pending = entry
+    pending.timeout = setTimeout(() => {
+      delete pending.timeout
+      for (const complete of pending.listeners.splice(0)) complete({ status: 'pending', detail: 'The editor is still loading the file.' })
+    }, 90_000)
+  }
+}
+function settleDocumentOpen(wcId: number, result: DocumentOpenOutcomeReport): boolean {
+  const id = tabManager?.tabIdForWebContents(wcId)
+  const entry = id ? pendingDocumentOpens.get(id) : undefined
+  if (!id || !entry) return false
+  pendingDocumentOpens.delete(id)
+  if (entry.timeout) clearTimeout(entry.timeout)
+  if (result.status === 'opened') recordRecentFile(entry.source)
+  else {
+    tabManager?.closeTabWithoutPrompt(id)
+    if (result.status === 'failed' && !entry.listeners.length) showAppWarning(`${basename(entry.source)}: ${result.detail ?? 'Unable to open file.'}`)
+  }
+  for (const complete of entry.listeners) complete(result)
+  return true
+}
+function cancelRemovedOpenReceipts(tabs: Set<string>): void {
+  for (const [id, pending] of pendingDocumentOpens) {
+    if (tabs.has(id)) continue
+    pendingDocumentOpens.delete(id)
+    if (pending.timeout) clearTimeout(pending.timeout)
+    for (const complete of pending.listeners) complete({ status: 'cancelled' })
+  }
+}
+function openDocumentPathWithReceipt(path: string, placement?: DocsDropPlacement): Promise<FileOpenReceipt> {
+  return new Promise((complete) => {
+    try {
+      if (!routeDocumentPath(path, placement, complete)) complete({ status: 'failed', detail: 'File not found or unsupported.' })
+    } catch (error) { complete({ status: 'failed', detail: String(error) }) }
+  })
+}
+function activateOrTrackOpen(id: string, listener?: (result: FileOpenReceipt) => void): void {
+  tabManager?.activateTab(id)
+  const pending = pendingDocumentOpens.get(id)
+  if (pending) waitForOpen(id, pending.source, listener)
+  else listener?.({ status: 'opened' })
+}
+
+/** Tracks the last insertion anchor for one drop of one or more Docs files. */
+interface DocsDropPlacement {
+  afterTabId: string
+}
+
+function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, complete?: (result: FileOpenReceipt) => void): boolean {
+  if (!existsSync(filePath) || !statSync(filePath).isFile()) return false
   const capability = fileCapability(filePath)
   if (capability.open === 'image' || capability.open === 'none') {
     const opened = openFilePreview(
@@ -5677,62 +5854,64 @@ function routeDocumentPath(filePath: string): boolean {
     )
     if (opened) {
       recordRecentFile(filePath)
+      complete?.({ status: 'opened' })
       return true
     }
     notifyUnsupportedFile(filePath)
     return false
   }
   // a detached editor window already shows this file — focus it, never a second copy
-  if (focusDetachedByPath(filePath)) return true
+  if (focusDetachedByPath(filePath)) { complete?.({ status: 'opened' }); return true }
   if (!tabManager) return false
+  const trackNewTab = (id: string) => {
+    waitForOpen(id, filePath, complete)
+    if (placement) placement.afterTabId = id
+  }
   if (DOCX_RE.test(filePath)) {
-    recordRecentFile(filePath)
     const existing = tabManager.findDocsTabByPath(filePath)
-    if (existing) tabManager.activateTab(existing)
-    else tabManager.openDocsTab(filePath)
+    if (existing) activateOrTrackOpen(existing, complete)
+    else {
+      const newTabId = tabManager.openDocsTab(filePath, placement)
+      trackNewTab(newTabId)
+    }
     return true
   }
   if (XLSX_RE.test(filePath)) {
-    recordRecentFile(filePath)
     const existing = tabManager.findSheetsTabByPath(filePath)
     if (existing) {
       tabManager.activateTab(existing)
     } else {
-      tabManager.openSheetsTab(filePath)
+      trackNewTab(tabManager.openSheetsTab(filePath, placement))
       startQueuedWorkbookNudge()
     }
     return true
   }
   if (PPTX_RE.test(filePath)) {
-    recordRecentFile(filePath)
     const existing = tabManager.findSlidesTabByPath(filePath)
     if (existing) {
       tabManager.activateTab(existing)
     } else {
       // For a new tab the path goes through the pending queue; the renderer consumes it after mounting
-      tabManager.openSlidesTab(filePath)
+      trackNewTab(tabManager.openSlidesTab(filePath, placement))
     }
     return true
   }
   if (PDF_RE.test(filePath)) {
-    recordRecentFile(filePath)
     const existing = tabManager.findPdfTabByPath(filePath)
-    if (existing) tabManager.activateTab(existing)
-    else tabManager.openPdfTab(filePath)
+    if (existing) activateOrTrackOpen(existing, complete)
+    else trackNewTab(tabManager.openPdfTab(filePath, placement))
     return true
   }
   if (TEXT_RE.test(filePath)) {
-    recordRecentFile(filePath)
     const existing = tabManager.findMarkdownTabByPath(filePath)
-    if (existing) tabManager.activateTab(existing)
-    else tabManager.openMarkdownTab(filePath)
+    if (existing) activateOrTrackOpen(existing, complete)
+    else trackNewTab(tabManager.openMarkdownTab(filePath, placement))
     return true
   }
   if (HTML_RE.test(filePath)) {
-    recordRecentFile(filePath)
     const existing = tabManager.findHtmlTabByPath(filePath)
-    if (existing) tabManager.activateTab(existing)
-    else tabManager.openHtmlTab(filePath)
+    if (existing) activateOrTrackOpen(existing, complete)
+    else trackNewTab(tabManager.openHtmlTab(filePath, placement))
     return true
   }
   notifyUnsupportedFile(filePath)
@@ -6293,15 +6472,15 @@ function registerHomeIpc(): void {
       title: tm('dlgOpenTitle'),
       filters: [
         { name: tm('filterSupported'), extensions: OPEN_DIALOG_EXTENSIONS },
-        { name: tm('filterWord'), extensions: ['docx', 'doc', 'dot', 'odt', 'ott', 'hwpx', 'hwp'] },
+        { name: tm('filterWord'), extensions: extensionsForEditor('docs') },
         {
           name: tm('filterExcel'),
-          extensions: ['xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'ods', 'ots'],
+          extensions: extensionsForEditor('sheets'),
         },
-        { name: tm('filterPpt'), extensions: ['pptx', 'ppt', 'odp', 'otp'] },
+        { name: tm('filterPpt'), extensions: extensionsForEditor('slides') },
         { name: tm('filterPdf'), extensions: ['pdf'] },
-        { name: tm('filterMarkdown'), extensions: ['md', 'markdown', 'txt', 'json'] },
-        { name: tm('filterHtml'), extensions: ['html', 'htm'] },
+        { name: tm('filterMarkdown'), extensions: extensionsForEditor('markdown') },
+        { name: tm('filterHtml'), extensions: extensionsForEditor('html') },
         {
           name: String(currentLang()).toLowerCase().startsWith('zh') ? '图像' : 'Images',
           extensions: IMAGE_FILE_EXTENSIONS,
@@ -9452,6 +9631,37 @@ app.whenReady().then(async () => {
         else BrowserWindow.fromWebContents(wc)?.close()
       },
       t: (key, params) => tm(key, params),
+    })
+    // a document renderer that dies leaves a blank tab: say so, record what is
+    // known, and offer to reopen the file or close the tab
+    app.on('render-process-gone', (_event, wc, details) => {
+      if (details.reason !== 'clean-exit' && settleDocumentOpen(wc.id, { status: 'failed', detail: `Renderer stopped: ${details.reason}` })) return
+      void handleRendererGone(wc.id, details, {
+        describe: (id) => tabManager?.describeWebContents(id) ?? null,
+        record: (name, data) =>
+          writeFile(join(app.getPath('userData'), name), JSON.stringify(data, null, 2)),
+        ask: async (options) => {
+          const parent = shellWindow && !shellWindow.isDestroyed() ? shellWindow : null
+          const box = { type: 'warning' as const, ...options }
+          const { response } = parent
+            ? await dialog.showMessageBox(parent, box)
+            : await dialog.showMessageBox(box)
+          return response
+        },
+        // the renderer is gone: there is nothing left to ask about unsaved changes
+        closeTab: (id) => {
+          const tabId = tabManager?.tabIdForWebContents(id)
+          if (tabId) tabManager?.closeTabWithoutPrompt(tabId)
+        },
+        reopen: (filePath) => {
+          openDocumentPath(filePath)
+        },
+        t: (key, params) => tm(key, params),
+        metrics: () => ({
+          app: app.getAppMetrics(),
+          systemMemory: process.getSystemMemoryInfo(),
+        }),
+      })
     })
   }
 

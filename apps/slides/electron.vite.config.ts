@@ -45,6 +45,18 @@ const workspaceAlias = {
     here,
     '../../packages/pipelines/src/slides/draft-layout.ts',
   ),
+  '@genoffice/pipelines/slides/visual-preview-library': resolve(
+    here,
+    '../../packages/pipelines/src/slides/visual-preview-library.ts',
+  ),
+  '@genoffice/pipelines/slides/user-template-contract': resolve(
+    here,
+    '../../packages/pipelines/src/slides/user-template-contract.ts',
+  ),
+  '@genoffice/pipelines/slides/user-templates': resolve(
+    here,
+    '../../packages/pipelines/src/slides/user-templates.ts',
+  ),
   '@genoffice/pipelines/slides': resolve(here, '../../packages/pipelines/src/slides/index.ts'),
   // Metafile (EMF/WMF) rasterizer shared with the docs engine (renderer-only: needs canvas)
   '@genoffice/docx-engine/metafile': resolve(here, '../../packages/docx-engine/src/metafile.ts'),

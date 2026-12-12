@@ -34,6 +34,15 @@ function score(text: string): number {
     if (character === '�') value -= 20
     else if (code < 0x20 && character !== '\n' && character !== '\r' && character !== '\t')
       value -= 10
+    // A plausible decoding retains the ASCII field and record boundaries.
+    else if (
+      character === ',' ||
+      character === ';' ||
+      character === '\t' ||
+      character === '\r' ||
+      character === '\n'
+    )
+      value += 4
     else if (code < 0x7f) value += 1
     // half-width katakana is the signature of double-byte text misread as
     // Shift_JIS, and near-absent from real spreadsheets — never a good sign
@@ -77,19 +86,39 @@ function sniffUtf16WithoutBom(bytes: Uint8Array): 'utf-16le' | 'utf-16be' | null
   return oddNul >= evenNul ? 'utf-16le' : 'utf-16be'
 }
 
-export function decodeCsvBuffer(bytes: Uint8Array, preferred?: string): string {
+export interface DecodedDelimitedText {
+  text: string
+  encoding: string
+  bom: boolean
+}
+
+/** Keep the detected encoding with the text so an in-place save can retain the source format. */
+export function decodeDelimitedBuffer(bytes: Uint8Array, preferred?: string): DecodedDelimitedText {
+  const result = (text: string | null, encoding: string, bom = false): DecodedDelimitedText => ({
+    text: text ?? '',
+    encoding,
+    bom,
+  })
+  if (
+    (bytes[0] === 0xff && bytes[1] === 0xfe && bytes[2] === 0 && bytes[3] === 0) ||
+    (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 0xfe && bytes[3] === 0xff)
+  )
+    throw new Error('CSV import rejected: UTF-32 encoding is not supported')
   if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    return decode(bytes.subarray(3), 'utf-8') ?? ''
+    return result(decode(bytes.subarray(3), 'utf-8'), 'utf-8', true)
   }
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode(bytes.subarray(2), 'utf-16le') ?? ''
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode(bytes.subarray(2), 'utf-16be') ?? ''
+  if (bytes[0] === 0xff && bytes[1] === 0xfe)
+    return result(decode(bytes.subarray(2), 'utf-16le'), 'utf-16le', true)
+  if (bytes[0] === 0xfe && bytes[1] === 0xff)
+    return result(decode(bytes.subarray(2), 'utf-16be'), 'utf-16be', true)
   const bomless = sniffUtf16WithoutBom(bytes)
-  if (bomless) return decode(bytes, bomless) ?? ''
+  if (bomless) return result(decode(bytes, bomless), bomless)
 
   const utf8 = decode(bytes, 'utf-8', true)
-  if (utf8 !== null) return utf8
+  if (utf8 !== null) return result(utf8, 'utf-8')
 
   let best = decode(bytes, 'utf-8') ?? ''
+  let encoding = 'utf-8'
   let bestScore = score(best)
   const utf16 = ['utf-16le', 'utf-16be'] as const
   const candidates = preferred ? [preferred, ...LEGACY_CHARSETS] : LEGACY_CHARSETS
@@ -101,9 +130,14 @@ export function decodeCsvBuffer(bytes: Uint8Array, preferred?: string): string {
     if (candidateScore > bestScore) {
       best = candidate
       bestScore = candidateScore
+      encoding = charset
     }
   }
-  return best
+  return result(best, encoding)
+}
+
+export function decodeCsvBuffer(bytes: Uint8Array, preferred?: string): string {
+  return decodeDelimitedBuffer(bytes, preferred).text
 }
 
 /// Excel's own hint line: a first line of exactly `sep=<char>` names the
@@ -196,9 +230,15 @@ const PROGRESS_INTERVAL = 256 * 1024
 export function* csvRows(
   input: string,
   delimiter: string,
-  options?: { readonly onOffset?: (chars: number) => void; readonly signal?: AbortSignal },
+  options?: {
+    readonly onOffset?: (chars: number) => void
+    readonly signal?: AbortSignal
+    readonly literal?: boolean
+    readonly preserveFieldLineEndings?: boolean
+    readonly preserveTrailingRows?: boolean
+  },
 ): Generator<string[]> {
-  const stripped = splitSepDeclaration(input).text
+  const stripped = options?.literal ? input : splitSepDeclaration(input).text
   const text = stripped.startsWith('﻿') ? stripped.slice(1) : stripped
   // An abort that arrived before the work started must not be ignored: the
   // scan would otherwise run to the end for a file small enough never to
@@ -239,8 +279,9 @@ export function* csvRows(
           quoted = false
         }
       } else if (character === '\r') {
-        if (text[index + 1] === '\n') index += 1
-        field += '\n'
+        const crlf = text[index + 1] === '\n'
+        if (crlf) index += 1
+        field += options?.preserveFieldLineEndings ? (crlf ? '\r\n' : '\r') : '\n'
       } else {
         field += character
       }
@@ -278,11 +319,13 @@ export function* csvRows(
     const finished = row
     // trailing empty rows are dropped: the held ones and this one — but not a
     // row whose empty cell was explicitly quoted
-    if (!finished.every((cell) => cell === '') || rowHadQuote) {
+    if (!finished.every((cell) => cell === '') || rowHadQuote || options?.preserveTrailingRows) {
       for (const pending of held) yield pending
+      held = []
       yield finished
     }
   }
+  if (options?.preserveTrailingRows) for (const pending of held) yield pending
 }
 
 export function parseCsv(input: string, delimiter = sniffDelimiter(input)): string[][] {

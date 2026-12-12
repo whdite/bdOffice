@@ -1822,7 +1822,10 @@ export function Home() {
     onDragOver: (event: ReactDragEvent) => {
       if (!event.dataTransfer.types.includes('Files')) return
       event.preventDefault()
-      event.dataTransfer.dropEffect = 'link'
+      const allowed = event.dataTransfer.effectAllowed
+      event.dataTransfer.dropEffect = /^(all|uninitialized|link|copyLink|linkMove)$/.test(allowed)
+        ? 'link'
+        : /^(copy|copyMove)$/.test(allowed) ? 'copy' : 'none'
       if (!panelDrop) setPanelDrop(true)
     },
     onDragLeave: (event: ReactDragEvent) => {

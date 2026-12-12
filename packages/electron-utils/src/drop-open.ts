@@ -46,7 +46,7 @@ export const OPENABLE_DOC_RE = new RegExp(`\\.(${OPENABLE_FILE_EXTENSIONS.join('
 /** Recognized-but-unsupported formats: kept in the sent payload so the shell
  *  can show its "not supported" dialog instead of dropping them silently.
  *  Mirrors UNSUPPORTED_DOC_RE in apps/shell/src/main/index.ts. */
-export const KNOWN_UNSUPPORTED_DOC_RE = /\.(rtf|pps|xlsb|pages|key|numbers)$/i
+export const KNOWN_UNSUPPORTED_DOC_RE = /\.(rtf|pps|pages|key|numbers)$/i
 
 /** upper bound on how many files one drop may ask to open */
 const MAX_DROPPED_FILES = 20
@@ -95,31 +95,36 @@ export function droppableFilePaths(
 /**
  * Sanitize + classify a raw IPC payload: strings only, trimmed, deduped,
  * capped, then split into directly-openable paths and known-unsupported
- * extensions (unique, first-seen order). Anything unrecognized (.png, .zip,
- * nonexistent junk from a hostile sender) falls out silently.
+ * extensions (unique, first-seen order). Unknown formats and the excess over
+ * the open cap are reported rather than disappearing silently.
  */
 export function partitionDropPayload(raw: unknown): {
   supported: string[]
   unsupportedExts: string[]
+  omitted?: number
 } {
   const supported: string[] = []
   const unsupportedExts: string[] = []
   if (!Array.isArray(raw)) return { supported, unsupportedExts }
   const seen = new Set<string>()
+  let omitted = 0
   for (const entry of raw as unknown[]) {
     if (typeof entry !== 'string') continue
     const path = entry.trim()
-    if (!path || seen.has(path)) continue
+    if (!path || path.length > MAX_DROP_PATH_CHARS || seen.has(path)) continue
     seen.add(path)
     if (OPENABLE_DOC_RE.test(path)) {
       // keep scanning for unsupported entries even after hitting the open cap
       if (supported.length < MAX_DROPPED_FILES) supported.push(path)
-    } else if (KNOWN_UNSUPPORTED_DOC_RE.test(path)) {
-      const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase()
+      else omitted++
+    } else {
+      const name = path.split(/[\\/]/).pop() ?? path
+      const dot = name.lastIndexOf('.')
+      const ext = dot > 0 ? name.slice(dot + 1).toLowerCase() : 'unknown'
       if (!unsupportedExts.includes(ext)) unsupportedExts.push(ext)
     }
   }
-  return { supported, unsupportedExts }
+  return { supported, unsupportedExts, ...(omitted ? { omitted } : {}) }
 }
 
 /** Symbol.for keeps repeated installs idempotent when several bundled copies of
@@ -133,7 +138,9 @@ const INSTALLED = Symbol.for('genoffice.drop-open-installed')
  * arbitrary paths because payload construction happens here in the preload
  * world only.
  */
-export function installDropOpenBridge(): void {
+export function installDropOpenBridge(
+  getTargetTabId?: (target: EventTarget | null) => string | undefined,
+): void {
   const holder = globalThis as Record<symbol, boolean | undefined>
   if (typeof window === 'undefined' || holder[INSTALLED]) return
   holder[INSTALLED] = true
@@ -192,11 +199,14 @@ export function installDropOpenBridge(): void {
     if (ev.defaultPrevented) return
     const paths = droppableFilePaths(ev, (file) => webUtils.getPathForFile(file))
     if (!paths) return
-    // recognized documents and images ride along; unknown folders are swallowed
-    // here so they neither navigate the page nor produce open attempts
-    const payload = paths.filter((p) => OPENABLE_DOC_RE.test(p) || KNOWN_UNSUPPORTED_DOC_RE.test(p))
+    // Forward bounded filesystem paths so the main router can report each
+    // unsupported format instead of silently dropping it in the preload.
+    const payload = paths
     ev.preventDefault()
     if (payload.length === 0) return
-    ipcRenderer.send(DROP_OPEN_CHANNEL, payload.slice(0, MAX_DROPPED_FILES))
+    const pathsToOpen = payload.slice(0, MAX_RESOLVED_DROP_PATHS)
+    const targetTabId = getTargetTabId?.(ev.target)
+    if (targetTabId) ipcRenderer.send(DROP_OPEN_CHANNEL, pathsToOpen, targetTabId)
+    else ipcRenderer.send(DROP_OPEN_CHANNEL, pathsToOpen)
   })
 }

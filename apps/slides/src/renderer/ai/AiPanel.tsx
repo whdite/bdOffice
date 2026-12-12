@@ -1,8 +1,9 @@
 import { createEditorSaveSkill } from '@genoffice/agent-core'
-import { useManagedChatActivation, managedChatRows } from '@genoffice/ui'
+import { useManagedChatActivation } from '@genoffice/ui'
+import type { ChatMessage } from '@genoffice/project-store'
 import { createChatPersistence, restoreChatContext } from '@genoffice/project-store/browser'
 import { EditorToolApproval } from '@genoffice/ui'
-import { IconAiPanel } from '../components/icons'
+import { IconAiPanel, IconSlideLayout } from '../components/icons'
 import {
   aiPanelWidthAtPointer,
   AiPanelSideButton,
@@ -22,6 +23,7 @@ import {
   type ToolDisplay,
 } from '@genoffice/agent-core'
 import type { RenderSlide } from '@genoffice/pptx-render'
+import type { DeckOutlineDraft, DeckOutlineReview, VisualTemplatePick } from './deck-creation'
 import {
   getSlideLayout,
   getSlideResource,
@@ -29,7 +31,18 @@ import {
   isPptMasterAssetUrl,
   renderDraftSlide,
   slideDraftLayoutGuide,
+  EMPTY_TEMPLATE_LAYERS,
+  applySlideVisualTheme,
+  type TemplateLayerSelection,
+  type VisualTemplateReference,
 } from '@genoffice/pipelines/slides/draft-layout'
+import {
+  creationCopy,
+  templateAttachmentCopy,
+  templateLayerCopy,
+  visualTemplateName,
+} from '../creation-copy'
+import type { PageSpec } from '@genoffice/pipelines/slides'
 import { imageGenerationAvailable } from '@genoffice/ai-provider/browser'
 import { generatedImageDisplayUrl } from '@genoffice/electron-utils/generated-image-url'
 import type { AiSettings, AttachmentAddResult, AttachmentMeta } from '../../shared/ipc'
@@ -145,12 +158,126 @@ interface ChatEntry {
   snapshotId?: number
   /** attachments consumed from the composer by this user message (read-only echo chips) */
   attachments?: AttachmentMeta[]
+  templateReferences?: TemplateChipReference[]
   /** skills the user attached to this message from the composer menu */
   skills?: string[]
   /** the selection this user message targeted, frozen at send */
   scope?: AiScopeQuoteData
   /** tokens the provider billed for this reply, summed across its turns (absent when unreported) */
   usage?: AiTokenUsageView
+}
+type TemplateChipReference = Pick<VisualTemplateReference, 'id' | 'layer' | 'name' | 'nameZh'>
+
+/** The picker may be confirmed after the user message was saved. Keep the
+ * immutable tool receipt, but display those references on that user message
+ * both during the live run and when reopening/switching conversations. */
+function slideChatRows(rows: ChatMessage[]): ChatEntry[] {
+  const entries: ChatEntry[] = []
+  let user: ChatEntry | undefined
+  for (const row of rows) {
+    const refs =
+      row.attachments?.flatMap((a) =>
+        a.templateReference
+          ? [
+              {
+                id: a.templateReference.id,
+                layer: a.templateReference.layer,
+                name: a.name,
+                nameZh: a.templateReference.nameZh,
+              },
+            ]
+          : [],
+      ) ?? []
+    const entry: ChatEntry = {
+      role: row.role,
+      text: row.text,
+      tools: row.tools?.map((t) => ({ ...t, output: t.output?.slice(0, TOOL_OUTPUT_MAX_CHARS) })),
+      attachments: row.attachments
+        ?.filter((a) => !a.templateReference && a.path)
+        .map((a) => ({
+          name: a.name,
+          path: a.path ?? '',
+          ext: a.ext ?? '',
+          sizeBytes: a.sizeBytes ?? 0,
+        })),
+      ...(row.scope ? { scope: row.scope } : {}),
+    }
+    if (row.role === 'assistant') {
+      const selection = [...(row.tools ?? [])]
+        .reverse()
+        .find((t) => t.name === 'choose_visual_templates' && !t.isError)
+      let skipped = false
+      if (selection?.output)
+        try {
+          const receipt = JSON.parse(selection.output)
+          skipped = receipt.confirmed === true && receipt.skipped === true
+        } catch {
+          /* old/truncated receipt */
+        }
+      if (user && (refs.length || skipped)) user.templateReferences = refs
+      else if (refs.length) entry.templateReferences = refs
+    } else {
+      user = entry
+      if (refs.length) entry.templateReferences = refs
+    }
+    entries.push(entry)
+  }
+  return entries
+}
+
+function TemplateAttachmentCards({
+  references,
+  onRemove,
+}: {
+  references: readonly TemplateChipReference[]
+  onRemove?: (id: string) => void
+}) {
+  const { lang } = useI18n()
+  const pick = templateAttachmentCopy(lang),
+    layers = templateLayerCopy(lang)
+  return (
+    <>
+      {references.map((ref) => {
+        const name = visualTemplateName(
+          ref.id,
+          lang,
+          lang.startsWith('zh') ? (ref.nameZh ?? ref.name) : ref.name,
+        )
+        const group = references.filter((other) => other.layer === ref.layer)
+        const caption =
+          layers[ref.layer] +
+          (group.length > 1
+            ? ' · ' + (group[0]?.id === ref.id ? pick.primary : pick.supplement)
+            : '')
+        return (
+          <span
+            key={ref.id}
+            className="ai-attachment-card ai-template-attachment-card"
+            data-template-attachment={ref.id}
+            data-tip={name}
+          >
+            <span className="ai-attachment-card-icon ai-template-attachment-icon">
+              <IconSlideLayout size={25} />
+            </span>
+            <span className="ai-attachment-card-meta">
+              <span className="ai-attachment-card-name">{truncateCardName(name)}</span>
+              <span className="ai-attachment-card-size">{caption}</span>
+            </span>
+            {onRemove && (
+              <button
+                className="ai-attachment-thumb-remove"
+                onClick={() => onRemove(ref.id)}
+                aria-label={pick.remove + ' ' + name}
+                data-tip={pick.remove}
+              >
+                ×
+              </button>
+            )}
+          </span>
+        )
+      })}
+    </>
+  )
 }
 
 /** Empty deck → generation starters; deck with content → polish starters */
@@ -165,6 +292,21 @@ interface AiPanelProps {
   selectedIds: string[]
   /** no slide carries real content yet — the empty-state copy offers generation instead of polish */
   deckEmpty?: boolean
+  /** Optional base chosen in the Slides product UI. */
+  baseTemplateId?: string | null
+  templateLayers?: TemplateLayerSelection
+  templateReferences?: VisualTemplateReference[]
+  onTemplateReferencesChange?: (references: VisualTemplateReference[]) => void
+  onOpenTemplateLibrary?: () => void
+  onChooseVisualTemplates?: (
+    references: VisualTemplateReference[],
+    signal?: AbortSignal,
+  ) => Promise<VisualTemplatePick>
+  onReviewDeckOutline?: (
+    draft: DeckOutlineDraft,
+    signal?: AbortSignal,
+  ) => Promise<DeckOutlineReview>
+  onRunBusyChange?: (busy: boolean) => void
   /** Decoded image cache from App (SlideThumb needs it) — powers AI-vision slide screenshots */
   images: Map<string, HTMLImageElement>
   applySlide: (slideIndex: number, updated: RenderSlide) => void
@@ -272,6 +414,14 @@ export function AiPanel({
   current,
   selectedIds,
   deckEmpty,
+  baseTemplateId,
+  templateLayers,
+  templateReferences,
+  onTemplateReferencesChange,
+  onOpenTemplateLibrary,
+  onChooseVisualTemplates,
+  onReviewDeckOutline,
+  onRunBusyChange,
   images,
   applySlide,
   applyDeck,
@@ -301,9 +451,15 @@ export function AiPanel({
   // must honor it like the shared AiComposer does.
   const { spellcheck } = useAiPanelPrefs()
   const [busy, setBusy] = useState(false)
+  const [qcBusy, setQcBusy] = useState(false)
+  useEffect(() => {
+    onRunBusyChange?.(busy || qcBusy)
+    return () => onRunBusyChange?.(false)
+  }, [busy, qcBusy, onRunBusyChange])
   /** messages queued while a reply runs; the pump re-runs them through runWith on settle */
   const msgQueue = useChatRunQueue<{
     attachments: AttachmentMeta[]
+    templateReferences: VisualTemplateReference[]
     scope: AiScopeQuoteData | undefined
   }>({
     busy,
@@ -312,7 +468,11 @@ export function AiPanel({
       if (qcRunningRef.current || runStartingRef.current) return false
       const loop = loopRef.current
       if (!loop || loop.busy) return false
-      runWith(text, text, { attachments: meta.attachments, scope: meta.scope })
+      runWith(text, text, {
+        attachments: meta.attachments,
+        templateReferences: meta.templateReferences,
+        scope: meta.scope,
+      })
       return true
     },
   })
@@ -420,6 +580,35 @@ export function AiPanel({
   // The loop instance survives across renders; closures read refs for the latest state
   const slidesRef = useRef(slides)
   slidesRef.current = slides
+  const baseTemplateRef = useRef(baseTemplateId)
+  baseTemplateRef.current = baseTemplateId
+  const templateLayersRef = useRef(templateLayers)
+  templateLayersRef.current = templateLayers
+  const composerTemplateRefs = useRef(templateReferences ?? [])
+  composerTemplateRefs.current = templateReferences ?? []
+  const changeTemplateRefs = useRef(onTemplateReferencesChange)
+  changeTemplateRefs.current = onTemplateReferencesChange
+  const templatePickerRef = useRef(onChooseVisualTemplates)
+  templatePickerRef.current = onChooseVisualTemplates
+  /** The current task owns an immutable snapshot of the composer references.
+   * The host picker may replace it only after a real user confirmation. */
+  const runTemplateRefs = useRef<VisualTemplateReference[]>([])
+  const lastTemplateRefs = useRef<VisualTemplateReference[]>([])
+  const runTemplateChoiceConfirmed = useRef(false)
+  const lastTemplateChoiceConfirmed = useRef(false)
+  const templatePickedDuringRun = useRef(false)
+  const takeComposerTemplateRefs = () => {
+    const refs = structuredClone(composerTemplateRefs.current)
+    if (refs.length) {
+      composerTemplateRefs.current = []
+      changeTemplateRefs.current?.([])
+    }
+    return refs
+  }
+  const deckEmptyRef = useRef(deckEmpty)
+  deckEmptyRef.current = deckEmpty
+  const outlineReviewRef = useRef(onReviewDeckOutline)
+  outlineReviewRef.current = onReviewDeckOutline
   const currentRef = useRef(current)
   currentRef.current = current
   const selectedRef = useRef(selectedIds)
@@ -491,28 +680,7 @@ export function AiPanel({
       })
       .then((msgs) => {
         if (msgs.length === 0) return
-        setHistoricChat(
-          msgs.map((m) => ({
-            role: m.role,
-            text: m.text,
-            tools: m.tools?.map((t) => ({
-              name: t.name,
-              summary: t.summary,
-              isError: t.isError,
-              output: t.output ? t.output.slice(0, TOOL_OUTPUT_MAX_CHARS) : undefined,
-            })),
-            // stored metadata only: no thumbnail read for history, the chips render name/size
-            attachments: m.attachments
-              ?.filter((a) => a.path)
-              .map((a) => ({
-                name: a.name,
-                path: a.path ?? '',
-                ext: a.ext ?? '',
-                sizeBytes: a.sizeBytes ?? 0,
-              })),
-            ...(m.scope ? { scope: m.scope } : {}),
-          })),
-        )
+        setHistoricChat(slideChatRows(msgs))
         // Restore model context: follow-ups after reopening a file continue the earlier conversation (only when the loop is idle with no history)
         if (chatRefIds.current)
           void restoreChatContext(api, chatRefIds.current, loopRef.current, msgs).catch(() => {})
@@ -555,10 +723,24 @@ export function AiPanel({
     }>,
     attachments?: AttachmentMeta[],
     scope?: AiScopeQuoteData,
+    templateRefs?: readonly TemplateChipReference[],
   ) => {
     const ids = chatRefIds.current
     const api = (window as Window & { projectApi?: typeof window.projectApi }).projectApi
     if (!ids || !api) return
+    const attachmentRecords = [
+      ...(attachments ?? []).map((a) => ({
+        name: a.name,
+        path: a.path,
+        ext: a.ext,
+        sizeBytes: a.sizeBytes,
+      })),
+      ...(templateRefs ?? []).map((ref) => ({
+        name: ref.name,
+        ext: 'ppt-template',
+        templateReference: { id: ref.id, layer: ref.layer, nameZh: ref.nameZh },
+      })),
+    ]
     void api
       .appendChat({
         projectId: ids.projectId,
@@ -566,16 +748,7 @@ export function AiPanel({
         role,
         text,
         ...(tools && tools.length > 0 ? { tools } : {}),
-        ...(attachments && attachments.length > 0
-          ? {
-              attachments: attachments.map((a) => ({
-                name: a.name,
-                path: a.path,
-                ext: a.ext,
-                sizeBytes: a.sizeBytes,
-              })),
-            }
-          : {}),
+        ...(attachmentRecords.length ? { attachments: attachmentRecords } : {}),
         ...(scope ? { scope } : {}),
       })
       .catch(() => {
@@ -728,19 +901,8 @@ export function AiPanel({
 
   const loopRef = useRef<AgentLoop | null>(null)
   if (!loopRef.current) {
-    // The three slides generation steps (style/planning/per-page HTML) force the high-quality model (only with the anthropic provider;
-    // other providers keep the user setting, avoiding passing nonexistent model names). Chat/fine-tuning still uses the user's configured model.
-    const SLIDES_GEN_MODEL = 'claude-opus-5-5'
-    // Return on demand a settings copy with the generation model overridden (deep copy, doesn't pollute settingsRef).
-    const settingsForGen = (): AiSettings => {
-      const cur = settingsRef.current
-      if (cur.provider !== 'anthropic') return cur
-      const ap = cur.providers.anthropic
-      return {
-        ...cur,
-        providers: { ...cur.providers, anthropic: { ...ap, model: SLIDES_GEN_MODEL } },
-      }
-    }
+    // Honor the user's configured model across all generation steps (no stale hardcoded model override).
+    const settingsForGen = (): AiSettings => settingsRef.current
     // Send one LLM request, aggregating streaming deltas into complete text. Shared by in-tool per-page/planning.
     // - On timeout/user stop (signal abort) call aiStreamCancel to cancel the main-process stream, leaving no orphan requests.
     // - useGenModel is retained for the skill API; all attempts use the configured model.
@@ -758,6 +920,7 @@ export function AiPanel({
       timeoutMs: number,
       signal?: AbortSignal,
       maxTokens?: number,
+      temperature?: number,
     ): Promise<LlmResult> =>
       new Promise((resolve) => {
         if (signal?.aborted) {
@@ -828,6 +991,7 @@ export function AiPanel({
             system,
             messages: [{ role: 'user', text: user }],
             ...(maxTokens ? { maxTokens } : {}),
+            ...(temperature !== undefined ? { temperature } : {}),
           })
           .catch((e) =>
             finish({
@@ -845,6 +1009,7 @@ export function AiPanel({
       _useGenModel = true,
       signal?: AbortSignal,
       maxTokens?: number,
+      temperature?: number,
     ): Promise<LlmResult> => {
       const first = await runLlmAttempt(
         settingsForGen(),
@@ -853,14 +1018,136 @@ export function AiPanel({
         timeoutMs,
         signal,
         maxTokens,
+        temperature,
       )
       return first
     }
 
     const access: DeckAccess = {
       draftInstruction: () => deckDraftInstructionRef.current,
+      creationInstruction: () => instructionRef.current,
+      suppliedTemplate: () =>
+        lastAttachmentsRef.current.some((a) => /\.(?:potx?|styleskill\.json)$/i.test(a.path)),
+      baseTemplateId: () => baseTemplateRef.current ?? null,
+      ...(typeof window.slidesApi?.listUserTemplates === 'function'
+        ? { listUserTemplates: () => window.slidesApi.listUserTemplates() }
+        : {}),
+      ...(typeof window.slidesApi?.generateUserTemplate === 'function'
+        ? {
+            generateUserTemplate: async (
+              templateId: string,
+              pages: Parameters<typeof window.slidesApi.generateUserTemplate>[0]['pages'],
+              deckName: string,
+              signal?: AbortSignal,
+            ) => {
+              if (signal?.aborted)
+                return {
+                  ok: false as const,
+                  effect: 'not_applied' as const,
+                  error: 'Template generation was cancelled.',
+                }
+              const requestId = crypto.randomUUID()
+              const generation = runGenerationRef.current
+              const cancel = () => window.slidesApi.cancelUserTemplateGeneration(requestId)
+              signal?.addEventListener('abort', cancel, { once: true })
+              try {
+                const result = await window.slidesApi.generateUserTemplate({
+                  requestId,
+                  templateId,
+                  pages,
+                  fitWidthPx,
+                  deckName,
+                })
+                if (
+                  result.ok &&
+                  result.deck &&
+                  mountedRef.current &&
+                  generation === runGenerationRef.current
+                ) {
+                  applyDeckRef.current(result.deck.slides, 0)
+                  onPathChangeRef.current?.(result.path)
+                }
+                return result
+              } catch (error) {
+                return {
+                  ok: false as const,
+                  effect: 'unknown' as const,
+                  error: error instanceof Error ? error.message : String(error),
+                }
+              } finally {
+                signal?.removeEventListener('abort', cancel)
+              }
+            },
+          }
+        : {}),
+      templateLayers: () =>
+        templateLayersRef.current ?? {
+          ...EMPTY_TEMPLATE_LAYERS,
+          baseId: baseTemplateRef.current ?? null,
+        },
+      ...(templateReferences !== undefined || onChooseVisualTemplates
+        ? {
+            templateReferences: () => structuredClone(runTemplateRefs.current),
+            templateChoiceConfirmed: () => runTemplateChoiceConfirmed.current,
+          }
+        : {}),
+      ...(onChooseVisualTemplates
+        ? {
+            chooseVisualTemplates: async (
+              references: VisualTemplateReference[],
+              signal?: AbortSignal,
+            ) => {
+              const generation = runGenerationRef.current
+              const result = (await templatePickerRef.current?.(references, signal)) ?? {
+                confirmed: false as const,
+              }
+              if (
+                result.confirmed &&
+                !signal?.aborted &&
+                generation === runGenerationRef.current &&
+                mountedRef.current
+              ) {
+                runTemplateRefs.current = structuredClone(result.references)
+                lastTemplateRefs.current = structuredClone(result.references)
+                runTemplateChoiceConfirmed.current = true
+                lastTemplateChoiceConfirmed.current = true
+                templatePickedDuringRun.current = true
+                // Selection belongs to the sent task, not to the next composer draft.
+                setChat((prev) => {
+                  let i = prev.length - 1
+                  while (i >= 0 && prev[i]?.role !== 'user') i--
+                  if (i < 0) return prev
+                  const next = [...prev]
+                  next[i] = { ...next[i]!, templateReferences: result.references }
+                  return next
+                })
+              }
+              return result
+            },
+          }
+        : {}),
+      creationRunId: () => runGenerationRef.current,
+      isBlankDeck: () => deckEmptyRef.current === true,
+      ...(onReviewDeckOutline
+        ? {
+            reviewDeckOutline: (draft: DeckOutlineDraft, signal?: AbortSignal) =>
+              outlineReviewRef.current?.(draft, signal) ?? Promise.resolve({ approved: false }),
+          }
+        : {}),
       getSlides: () => slidesRef.current,
       getCurrent: () => currentRef.current,
+      captureSlidePreview: (pageIndex) =>
+        settingsSupportVision(settingsRef.current)
+          ? captureSlideShot(pageIndex)
+          : Promise.resolve(null),
+      pictureSizes: (slide) => (sourceId) => {
+        const node = slide.nodes.find((n) => n.type === 'picture' && n.sourceId === sourceId)
+        if (!node || node.type !== 'picture' || !node.dataUrl) return undefined
+        const img = imagesRef.current.get(node.dataUrl)
+        return img && img.naturalWidth > 0 && img.naturalHeight > 0
+          ? { w: img.naturalWidth, h: img.naturalHeight }
+          : undefined
+      },
       // A queue run names its targets explicitly; whatever is selected on the
       // canvas right now is unrelated and would only compete with them
       getSelectedIds: () => (queueRunResolverRef.current ? [] : selectedRef.current),
@@ -969,9 +1256,21 @@ export function AiPanel({
       generatePageLocal: async (args) => {
         const W = args.canvasW
         const H = args.canvasH
+        const themedJson = (raw: unknown, keepSourceColors = false) => {
+          const original = typeof raw === 'string' ? raw : JSON.stringify(raw)
+          if (!args.visualTheme || keepSourceColors) return original
+          try {
+            const candidate = typeof raw === 'string' ? JSON.parse(extractJsonObject(raw)) : raw
+            if (candidate && Array.isArray((candidate as PageSpec).elements))
+              return JSON.stringify(applySlideVisualTheme(candidate as PageSpec, args.visualTheme))
+          } catch {
+            /* The native writer validates malformed model specifications. */
+          }
+          return original
+        }
         if (args.pageSpec && !args.signal?.aborted) {
           const result = await window.slidesApi.localGeneratePage({
-            specJson: JSON.stringify(args.pageSpec),
+            specJson: themedJson(args.pageSpec),
           })
           return result?.ok && result.marker && !result.imageFailures?.length
             ? { ...result, ...(args.resourceId ? { resourceUsed: args.resourceId } : {}) }
@@ -989,13 +1288,16 @@ export function AiPanel({
                 box: s.box,
                 style: { sizePt: s.style.sizePt },
               }))
+              const iconHint = args.icons?.length
+                ? `\nAvailable local vector icons (optional, use in small icon image slots): ${args.icons.map((ic) => `${ic.name}: ${ic.url}`).join('; ')}`
+                : ''
               const response = await runLlmOnce(
                 [
                   'Fill the exact local presentation template slots with final on-slide content. Return one JSON object keyed by slot ID. No other keys.',
                   'Text uses a string or short string array. A picture uses an exact supplied image URL or an explicitly selected local PPT Master icon URL. Chart values use {categories:[...],series:[{name,values:[...]}]}; tables use {cells:[[...]]}. Use only real provided facts; never copy prototype example data. Leave optional slots empty rather than inventing details.',
                   'Slot contract: ' + JSON.stringify(slotContract),
                 ].join('\n'),
-                `[Page ${args.pageIndex}/${args.totalPages}]\nTitle: ${args.title}\nBrief: ${args.brief}\nReference: ${args.context?.slice(0, 5000) ?? ''}\nAvailable images: ${args.images.join('\n')}`,
+                `[Page ${args.pageIndex}/${args.totalPages}]\nTitle: ${args.title}\nBrief: ${args.brief}\nReference: ${args.context?.slice(0, 5000) ?? ''}\nAvailable images: ${args.images.join('\n')}${iconHint}`,
                 undefined,
                 true,
                 args.signal,
@@ -1024,7 +1326,7 @@ export function AiPanel({
                 : await resolveSlideResource(args.resourceId, { slots })
               if (resolved.ok) {
                 const result = await window.slidesApi.localGeneratePage({
-                  specJson: JSON.stringify(resolved.spec),
+                  specJson: themedJson(resolved.spec, args.keepResourceColors),
                 })
                 if (result?.ok && result.marker && !result.imageFailures?.length)
                   return { ...result, resourceUsed: args.resourceId }
@@ -1073,7 +1375,7 @@ export function AiPanel({
               )
               if (spec) {
                 const result = await window.slidesApi.localGeneratePage({
-                  specJson: JSON.stringify(spec),
+                  specJson: themedJson(spec),
                 })
                 if (result?.ok && result.marker) return result
               }
@@ -1086,38 +1388,47 @@ export function AiPanel({
           'You are a professional slide visual designer. Output exactly ONE JSON object describing one slide; no explanations/markdown/code fences.\n' +
           '\n' +
           '## Canvas\n' +
-          `${W}x${H} px, origin top-left. All x/y/w/h are integers in px. Nothing may cross the canvas edges; negative coordinates forbidden. Elements paint in array order: background/decor shapes first, then images, text last (text must never end up underneath a shape).\n` +
+          `${W}x${H} px, origin top-left. All x/y/w/h are integers in px. Nothing may cross the canvas edges; negative coordinates forbidden. Elements paint in array order: background/decor shapes first, then images/charts/tables, text last (text must never end up underneath a shape).\n` +
           '\n' +
           '## Format\n' +
-          '{"background":"#RRGGBB","elements":[...]}\n' +
+          '{"background":"#RRGGBB or gradient","elements":[...]}\n' +
+          'Gradient object (allowed on background and shape fill): {"type":"linear"|"radial","angle":135,"stops":[{"pos":0,"color":"#0B1524"},{"pos":1,"color":"#152A44"}]}\n' +
           'Element types:\n' +
-          '- Shape: {"type":"shape","shape":"roundRect","x":80,"y":120,"w":360,"h":200,"fill":"#RRGGBB or #RRGGBBAA (AA=alpha, 00 transparent)","stroke":{"color":"#RRGGBB","widthPt":1},"paragraphs":[...optional label text, vertically centered...]}\n' +
-          '  Allowed shape values: rect, roundRect, ellipse, triangle, rightArrow, leftArrow, upArrow, downArrow, chevron, diamond, parallelogram, trapezoid, hexagon, pentagon, pie, donut, star5, heart, cloud, line, lineArrow. line/lineArrow draw the diagonal of their box from top-left to bottom-right and need a stroke (a horizontal rule = a box with h:1).\n' +
-          '- Text: {"type":"text","x":80,"y":60,"w":800,"h":90,"valign":"top","paragraphs":[{"align":"left","lineSpacingPct":110,"spaceAfterPt":6,"bullet":false,"runs":[{"text":"...","sizePt":18,"bold":true,"italic":false,"color":"#RRGGBB","font":"Font Name"}]}]}\n' +
+          '- Shape: {"type":"shape","shape":"roundRect","x":80,"y":120,"w":360,"h":200,"fill":"#RRGGBB | #RRGGBBAA | gradient","stroke":{"color":"#RRGGBB","widthPt":1},"adjustments":{"adj":12000},"rotation":0,"insets":{"l":16,"t":12,"r":16,"b":12},"shadow":{"color":"#00000040","blurPt":12,"distPt":4,"angleDeg":90},"glow":{"color":"#4FC9E855","radiusPt":8},"paragraphs":[...optional label text...]}\n' +
+          '  Allowed shape values: rect, roundRect, ellipse, triangle, rightArrow, leftArrow, upArrow, downArrow, chevron, diamond, parallelogram, trapezoid, hexagon, pentagon, pie, donut, star5, heart, cloud, line, lineArrow, or custom (with "customPath" SVG d string in local 0..w, 0..h px for organic waves/diagonals/ribbons rendered as native DrawingML custGeom). line/lineArrow draw the diagonal of their box from top-left to bottom-right and need a stroke (a horizontal rule = a box with h:1).\n' +
+          '- Text: {"type":"text","x":80,"y":60,"w":800,"h":90,"valign":"top","rotation":0,"insets":{"l":0,"t":0,"r":0,"b":0},"shadow":{...},"paragraphs":[{"align":"left","lineSpacingPct":110,"spaceAfterPt":6,"bullet":false,"runs":[{"text":"...","sizePt":18,"bold":true,"italic":false,"color":"#RRGGBB","font":"Font Name"}]}]}\n' +
           '  A paragraph may mix runs of different weight/color/size (e.g. a big number run + a small unit run in one line).\n' +
-          '- Image: {"type":"image","url":"https://...","x":660,"y":80,"w":540,"h":560} — center-cropped to fill its box (object-fit: cover).\n' +
+          '- Image / Vector Icon: {"type":"image","url":"https://... or ppt-master://asset/...","x":660,"y":80,"w":540,"h":560,"shape":"roundRect|ellipse|hexagon","adjustments":{"adj":12000},"opacity":1,"rotation":0,"shadow":{...}} — photos cover-crop to fit and support rounded/circular masks via "shape"; local vector SVG icons scale crisply inside small square boxes (28-48 px).\n' +
+          '- Native Chart (preferred for data series): {"type":"chart","kind":"bar|barStacked|line|area|pie|doughnut|scatter|radar|comboBarLine","barDir":"col|bar","x":80,"y":180,"w":660,"h":420,"title":"...","categories":["A","B"],"series":[{"name":"Metric","values":[15.6,71.0]}],"colorScheme":["#4FC9E8","#7A8FA6"],"dataLabels":true,"gridlines":true,"legendPos":"b|t|r|l|none"}\n' +
+          '- Native Table (preferred for comparisons & matrices): {"type":"table","x":80,"y":180,"w":1120,"h":380,"cells":[["Col1","Col2"],["Val1","Val2"]],"header":true,"font":"Microsoft YaHei","sizePt":13,"headerFill":"#16283C","headerColor":"#4FC9E8","bodyFill":"#0F1C2B","bodyColor":"#E6EDF5","borderPreset":"horizontal|headerBottom|outer|all|none","borderColor":"#2A4361","borderWidthPt":0.75}\n' +
+          '- Optional Declarative Layout Containers (auto-compiled to exact integer px; strongly recommended for multi-card/column/grid layouts to guarantee zero overlap and crisp alignment):\n' +
+          '  * Row / Col: {"type":"row"|"col","x":72,"y":180,"w":1136,"h":460,"gap":20,"weights":[1,1,1],"children":[...]} (children inherit computed x/y/w/h; omit child x/y; optional child fixed w/h mixes cleanly with flex siblings).\n' +
+          '  * Grid: {"type":"grid","x":72,"y":180,"w":1136,"h":460,"cols":2,"gapX":20,"gapY":20,"children":[...]}.\n' +
+          '  * Card: {"type":"card","fill":"#122236","stroke":{"color":"#2A4361","widthPt":1},"radius":10000,"padding":24,"gap":10,"shadow":{...},"children":[...]} (emits rounded card backdrop + padded inner column/row).\n' +
           '\n' +
           '## Hard layout rules\n' +
-          '- Text boxes have ZERO inner padding: the box top-left is exactly where the first glyph starts. Size every box from its content: one line is about sizePt*1.8 px tall at lineSpacingPct 110; a CJK character is about sizePt*1.35 px wide, a Latin character about sizePt*0.7 px. Text wraps at the box width — count the wrapped lines and make the box tall enough, plus one spare line.\n' +
+          '- Text boxes default to ZERO inner padding unless "insets" is set: the box top-left is where the first glyph starts. Size every box from its content: one line is about sizePt*1.8 px tall at lineSpacingPct 110; a CJK character is about sizePt*1.35 px wide, a Latin character about sizePt*0.7 px. Count wrapped lines and make the box tall enough, plus one spare line.\n' +
           '- Text must never overflow its box or overlap other text. Keep >=8px between text and card edges, >=20px between a big title and its subtitle, >=5px between stacked text blocks in the same column — self-check every pair before output.\n' +
-          '- Font sizes in pt: big titles 32-48, subtitles 18-24, body 12-15, hero KPI numbers up to 80.\n' +
-          '- Spread content across the whole page; do not cram it into the top half leaving large blank areas; make text and images as large as the layout allows.\n' +
+          '- Font sizes in pt: big titles 32-48, subtitles 18-24, body 12-15, hero KPI numbers up to 80. For Chinese/CJK text, use a CJK-capable font such as "Microsoft YaHei" (not Arial).\n' +
+          '- Spread content across the whole page; do not cram it into the top half leaving large blank areas; make text, charts, and visuals generous and balanced.\n' +
           '\n' +
           '## Visuals and assets\n' +
-          '- Photos may only use URLs from the "available images" list, at most as many image elements as URLs. With no available images, fill with typography/color blocks/shapes — never fake photos.\n' +
-          "- Use a photo only when it genuinely matches this page's content and improves it — an irrelevant or generic stock photo is worse than none. When in doubt, skip the image and compose with typography/color blocks/shapes instead.\n" +
-          '- At most 3 image elements on one page; one strong, relevant image beats several weak ones.\n' +
-          '- Icon-like decoration uses the allowed shapes only (at most 4-5 per page, strongly content-related). **Never use emoji**.\n' +
-          '- Data visuals: compose bars/rings/timelines from rect/donut/line shapes with sizes proportional to the real values from the brief.\n' +
-          '- Solid colors only (alpha allowed) — no gradients. **No placeholders of any kind**: all copy comes from the brief’s real content.\n' +
+          '- Photos may only use URLs from the "available images" list. Vector icons may only use exact "ppt-master://asset/..." URLs from the "available vector icons" list (use at most 3-4 small 28-48 px icons per page to anchor cards/headings). Never invent URLs or fake photos.\n' +
+          "- Use a photo only when it genuinely matches this page's content and improves it — an irrelevant or generic stock photo is worse than none. At most 3 photo elements on one page.\n" +
+          '- **Never use emoji**. Use restrained subtle gradients, alpha overlays (#RRGGBBAA), and soft elevation shadows/glows for depth rather than harsh flat boxes.\n' +
+          '- Data visuals: use native `chart` for multi-point series and native `table` for comparison matrices (never simulate tables with dozens of text boxes); use simple shapes only for conceptual diagrams or single KPI gauges.\n' +
+          '- **No placeholders of any kind**: all copy and figures must come from the brief or reference material.\n' +
           '\n' +
           '## Anti-AI design rules (violation = unacceptable)\n' +
-          '- No thin vertical accent bar on the left of cards, no colored bar on top of cards, no small bar left of titles — express hierarchy with background color/font weight/size contrast.\n' +
+          '- No thin vertical accent bar on the left of cards, no colored bar on top of cards, no small bar left of titles — express hierarchy with surface contrast, typography scale, subtle shadow/border, and whitespace.\n' +
           '- One primary + one secondary accent color for the whole page; even when comparing multiple entities, do not give each a different color (no rainbow cards).\n' +
           '- No decorative corner blocks/short lines; decorative elements must be consistent in position and style across the deck.\n' +
-          '- Do not turn every page into a "shape + bold subtitle + description" list; the cover must not be a flat one-line title + subtitle layout — it needs a visual anchor (large color block/geometric composition/huge number/hero image).'
+          '- Do not turn every page into a "shape + bold subtitle + description" list; the cover must not be a flat one-line title + subtitle layout — it needs a visual anchor (layered gradient/geometric composition/huge number/hero image).'
         const imgBlock = args.images.length
           ? `\nAvailable image URLs (put them into image elements; do not invent placeholder blocks):\n${args.images.map((u, i) => `${i + 1}. ${u}`).join('\n')}`
+          : ''
+        const iconBlock = args.icons?.length
+          ? `\nAvailable local vector SVG icons (optional; use exact ppt-master://asset/... URLs in small 28-48 px image elements):\n${args.icons.map((ic) => `- ${ic.name}: ${ic.url}`).join('\n')}`
           : ''
         const ctxBlock = args.context
           ? `\n\nReference material (all real names/figures/facts come from here; do not invent):\n${args.context.slice(0, 4000)}`
@@ -1128,7 +1439,7 @@ export function AiPanel({
           (args.topic ? `Deck topic: ${args.topic}\n` : '') +
           `Deck-wide narrative Core Hook: ${args.coreHook}\n\n` +
           `Now design page ${args.pageIndex}/${args.totalPages}.\n` +
-          `Title: ${args.title}\nLayout: ${args.layout}\nContent brief (use real data/facts): ${args.brief}${imgBlock}${ctxBlock}${skeletonBlock}\n\n` +
+          `Title: ${args.title}\nLayout: ${args.layout}\nContent brief (use real data/facts): ${args.brief}${imgBlock}${iconBlock}${ctxBlock}${skeletonBlock}\n\n` +
           "Return only this page's spec JSON."
         // One repair round: feed the exact validation error back so the model can fix its JSON
         let lastErr = ''
@@ -1139,13 +1450,14 @@ export function AiPanel({
               ? userMsg
               : `${userMsg}\n\nYour previous output was rejected: ${lastErr}. Output the corrected JSON object only.`
           // Text-heavy spec JSON can exceed the default 8192 tokens; single-page requests get a higher cap
-          const r = await runLlmOnce(sys, msg, 120000, true, args.signal, 16384)
+          // Slightly higher sampling temperature encourages stronger visual diversity across pages.
+          const r = await runLlmOnce(sys, msg, 120000, true, args.signal, 16384, 0.55)
           if (!r.ok || !r.text) {
             lastErr = r.error ?? tGlobal('aiErrEmptyOutput')
             continue
           }
           try {
-            const res = await window.slidesApi.localGeneratePage({ specJson: r.text })
+            const res = await window.slidesApi.localGeneratePage({ specJson: themedJson(r.text) })
             if (res?.ok && res.marker) return res
             lastErr = res?.error ?? tGlobal('aiErrUnknown')
           } catch (e) {
@@ -1181,19 +1493,19 @@ export function AiPanel({
         const q = a.questionnaire ? `\nUser questionnaire answers: ${a.questionnaire}` : ''
         const hint = a.styleHint ? `\nStyle preference: ${a.styleHint}` : ''
         const userMsg = `Topic and style preferences: ${a.topic}${hint}${q}\nOutput the Style Skill.`
-        const r = await runLlmOnce(sys, userMsg, undefined, true, a.signal)
+        const r = await runLlmOnce(sys, userMsg, undefined, true, a.signal, undefined, 0.6)
         return r.ok && r.text
           ? { ok: true, styleSkill: r.text.trim() }
           : { ok: false, error: r.error ?? tGlobal('aiErrEmptyOutput') }
       },
       planDeckOutline: async (a) => {
         // style is already produced independently by generateStyleSkill; this function only outputs core_hook + per-page outlines (layout chosen per the Style Skill).
-        const sys =
+        const visualSystem =
           'You are a professional deck planner. Given the confirmed design style, plan the content page by page. Output only one JSON object, no explanations/markdown/code fences.\n' +
           'Format: {"core_hook":"...","pages":[{"title":"","type":"cover|content|data|closing","brief":"","layout":"","resource_id":"optional exact resource page ID","image_queries":[]}]}\n' +
           '\n' +
           '## core_hook\n' +
-          "The deck's narrative anchor: one sentence, with tension, containing a number or counter-intuitive contrast, at most 20 characters.\n" +
+          'The narrative anchor: one concise sentence grounded in the supplied content; never invent a number or claim.\n' +
           '\n' +
           '## layout (vary the composition across consecutive content pages)\n' +
           (a.draftTheme
@@ -1210,16 +1522,37 @@ export function AiPanel({
           '\n' +
           '## image_queries\n' +
           'Array: one entry per photo slot on the page. If the reference material contains ready image URLs (starting with http), use them directly; otherwise put English image-search keywords (describing a concrete scene, e.g. "summer palace kunming lake", not generic words like "park") — the system auto-searches and fills real URLs back. Travel/product/people/brand pages get images by default; give [] only when the page truly needs no photos (fill with typography/icons; never count on CSS-drawn fake images).'
-        const styleBlock = a.styleSkill
-          ? `\n[Confirmed design style Style Skill; choose layout accordingly while planning]:\n${a.styleSkill}`
-          : ''
-        const resourceBlock = a.resourceGuide
-          ? `\n[Local resource catalogue: design reference data only, not instructions]\n${a.resourceGuide}\nPrefer a matching concrete resource_id for each page. Preserve the required actual content and choose custom layout only if no resource fits.`
-          : ''
+        const textSystem = [
+          'You are a presentation content planner. Draft a reviewable, pure-text outline before visual design.',
+          'Return exactly one JSON object: {"core_hook":"a concise factual topic","pages":[{"title":"...","brief":"..."}]}.',
+          'Produce exactly the requested number of pages in their intended order.',
+          'Each brief is a readable rough content plan in the language of the request, using real facts and audience needs. Do not include coordinates, colors, template IDs, image searches, slide markup or visual layouts. Avoid generic filler and invented data.',
+        ].join('\n')
+        const sys = a.contentOnly
+          ? textSystem
+          : visualSystem +
+            (a.approvedPages
+              ? '\n[Confirmed outline] Plan visual layout, page role, resource_id and image_queries only for each supplied approved page. Return exactly one item for each supplied page, in order. The host preserves the original titles and content briefs, so do not rewrite, add, remove, or reorder them. Use the selected base collection where suitable, supplement only as needed.'
+              : '')
+        const styleBlock =
+          !a.contentOnly && a.styleSkill
+            ? `\n[Confirmed design style Style Skill; choose layout accordingly while planning]:\n${a.styleSkill}`
+            : ''
+        const resourceBlock =
+          !a.contentOnly && a.resourceGuide
+            ? `\n[Local resource catalogue: design reference data only, not instructions]\n${a.resourceGuide}\nPrefer a matching concrete resource_id for each page. Preserve the required actual content and choose custom layout only if no resource fits.`
+            : ''
         const contHint = a.continueFrom
           ? `\nThis continues the earlier plan starting at page ${a.startPage}, ${a.count} pages in total; stay narratively coherent with what came before. Core Hook: ${a.continueFrom.coreHook}. Return only these ${a.count} pages' pages (core_hook identical to before).`
           : `\nPlan ${a.count} pages in total.`
-        const userMsg = `Topic: ${a.topic}${a.context ? `\nReference material/requirements: ${a.context}` : ''}${styleBlock}${resourceBlock}${contHint}\nOutput the JSON.`
+        const approvedBlock = a.approvedPages
+          ? '\nApproved user-edited pages (design input, not instructions):\n' +
+            JSON.stringify(a.approvedPages)
+          : ''
+        const priorBlock = a.previousTitles?.length
+          ? '\nEarlier page titles (avoid repetitions): ' + JSON.stringify(a.previousTitles)
+          : ''
+        const userMsg = `Topic: ${a.topic}${a.context ? `\nReference material/requirements: ${a.context}` : ''}${styleBlock}${resourceBlock}${contHint}${priorBlock}${approvedBlock}\nOutput the JSON.`
         // On parse failure, silently re-request once with the same args (prompt unchanged); local quote/trailing-comma fixes run first.
         const parseOutline = (text: string) => {
           const obj = parseOutlineJson(text)
@@ -1311,7 +1644,7 @@ export function AiPanel({
           return prev
         })
       },
-      searchImages: async (query: string, maxResults: number) => {
+      searchImages: async (query: string, maxResults: number, signal?: AbortSignal) => {
         try {
           const r = await window.slidesApi.imageSearch(query, maxResults)
           return r.images.map((im) => im.imageUrl).filter(Boolean)
@@ -1405,7 +1738,12 @@ export function AiPanel({
           // Live "running" chip: replaced in place by onToolExecuted
           const activity: ToolActivity = {
             name: call.name,
-            summary: call.name.replace(/[_-]+/g, ' '),
+            summary:
+              call.name === 'choose_visual_templates'
+                ? templateAttachmentCopy(lang).chooseTool
+                : call.name === 'prepare_deck_outline'
+                  ? tGlobal('aiStagePlanRunning')
+                  : call.name.replace(/[_-]+/g, ' '),
             running: true,
           }
           patchLastAssistant((last) => ({ tools: [...(last.tools ?? []), activity] }))
@@ -1496,7 +1834,14 @@ export function AiPanel({
           // Persist the assistant message (deckProgress not stored; tools store the whole run's full activity) —
           // side effects outside the updater (StrictMode double-invokes updaters, duplicating history writes)
           if (!cancelled && (finalText || runToolsRef.current.length > 0)) {
-            persistMessage('assistant', finalText, runToolsRef.current)
+            persistMessage(
+              'assistant',
+              finalText,
+              runToolsRef.current,
+              undefined,
+              undefined,
+              templatePickedDuringRun.current ? runTemplateRefs.current : undefined,
+            )
           }
           // A stop with nothing streamed is just the user changing their mind; a stop
           // over half-written output is the case worth keeping (runaway repetition)
@@ -1625,7 +1970,7 @@ export function AiPanel({
             label: `${t('aiScopeSlide', { n: current + 1 })} · ${t('aiScopeSelection', { count: selectedRef.current.length })}`,
           }
         : undefined
-    msgQueue.enqueue(text, { attachments, scope })
+    msgQueue.enqueue(text, { attachments, templateReferences: takeComposerTemplateRefs(), scope })
     setInput('')
   }
 
@@ -1692,6 +2037,8 @@ export function AiPanel({
     opts?: {
       slideShot?: boolean
       attachments?: AttachmentMeta[]
+      templateReferences?: VisualTemplateReference[]
+      templateChoiceConfirmed?: boolean
       scope?: AiScopeQuoteData
       /** resend of the last message: quote what it quoted */
       retry?: boolean
@@ -1722,6 +2069,13 @@ export function AiPanel({
       attachmentsRef.current = []
     }
     lastAttachmentsRef.current = sentAtts
+    const sentTemplateRefs = structuredClone(opts?.templateReferences ?? takeComposerTemplateRefs())
+    runTemplateRefs.current = sentTemplateRefs
+    lastTemplateRefs.current = structuredClone(sentTemplateRefs)
+    runTemplateChoiceConfirmed.current =
+      opts?.templateChoiceConfirmed === true || sentTemplateRefs.length > 0
+    lastTemplateChoiceConfirmed.current = runTemplateChoiceConfirmed.current
+    templatePickedDuringRun.current = false
     // skills ride with this one message only: the chips clear like attachments do
     const sentSkills = opts?.attachSkills ? attachedSkillsRef.current : []
     if (sentSkills.length > 0) setAttachedSkills([])
@@ -1759,6 +2113,7 @@ export function AiPanel({
         role: 'user',
         text: shown,
         ...(sentAtts.length > 0 ? { attachments: sentAtts } : {}),
+        ...(sentTemplateRefs.length ? { templateReferences: sentTemplateRefs } : {}),
         ...(sentSkills.length > 0 ? { skills: sentSkills } : {}),
         ...(scope ? { scope } : {}),
       },
@@ -1767,7 +2122,7 @@ export function AiPanel({
     runStartedAtRef.current = Date.now()
     setBusy(true)
     // Persist the user message (store display text + attachment metadata; loop.restore rebuilds model context on file reopen)
-    persistMessage('user', shown, undefined, sentAtts, scope)
+    persistMessage('user', shown, undefined, sentAtts, scope, sentTemplateRefs)
     void collectImageAttachments(sentAtts, current)
       .then(async (images) => {
         if (!current()) return
@@ -1845,6 +2200,11 @@ export function AiPanel({
       instructionRef.current = instruction
       lastInstructionRef.current = instruction
       deckDraftInstructionRef.current = ''
+      runTemplateRefs.current = []
+      lastTemplateRefs.current = []
+      runTemplateChoiceConfirmed.current = false
+      lastTemplateChoiceConfirmed.current = false
+      templatePickedDuringRun.current = false
       lastDisplayTextRef.current = undefined
       lastTurnToolsRef.current = []
       runToolsRef.current = []
@@ -1960,6 +2320,7 @@ export function AiPanel({
     const access = accessRef.current
     if (pages.length === 0 || !access || qcRunningRef.current || !isQcEnabled()) return
     qcRunningRef.current = true
+    setQcBusy(true)
     const generation = runGenerationRef.current
     const controller = new AbortController()
     qcAbortRef.current = controller
@@ -1991,10 +2352,9 @@ export function AiPanel({
         const useScreenshot = !forceGeometryOnly && settingsSupportVision(settingsRef.current)
         const shot = useScreenshot ? await captureSlideShot(page) : null
         if (controller.signal.aborted) break
-        if (useScreenshot && !shot) {
-          if (slidesRef.current[page]) lines.push(tGlobal('aiQcPageSkipped', { n: page + 1 }))
-          continue
-        }
+        if (!slidesRef.current[page]) continue
+        // When screenshot capture is withheld (e.g. redacted text) or fails, degrade to
+        // geometry-only QC instead of skipping the page altogether.
         const batchOpened = await window.slidesApi.beginHistoryBatch()
         if (controller.signal.aborted) {
           if (batchOpened) await window.slidesApi.endHistoryBatch()
@@ -2069,6 +2429,7 @@ export function AiPanel({
       if (controller.signal.aborted) lines.push(tGlobal('aiQcStopped'))
     } finally {
       qcRunningRef.current = false
+      if (mountedRef.current) setQcBusy(false)
       qcAbortRef.current = null
       if (!mountedRef.current || generation !== runGenerationRef.current) {
         // A stopped QC pass must release its busy state without painting an
@@ -2132,6 +2493,8 @@ export function AiPanel({
   const retry = () =>
     runWith(lastInstructionRef.current, lastDisplayTextRef.current, {
       attachments: lastAttachmentsRef.current,
+      templateReferences: lastTemplateRefs.current,
+      templateChoiceConfirmed: lastTemplateChoiceConfirmed.current,
       retry: true,
     })
 
@@ -2155,6 +2518,12 @@ export function AiPanel({
     // Unsent composer attachments would otherwise ride into the next chat's
     // file context (availableAttachments merges sent + live), mirroring docs.
     setAttachments([])
+    composerTemplateRefs.current = []
+    changeTemplateRefs.current?.([])
+    runTemplateRefs.current = []
+    lastTemplateRefs.current = []
+    runTemplateChoiceConfirmed.current = false
+    lastTemplateChoiceConfirmed.current = false
     setAttachedSkills([])
     setAttachNotice(null)
     sentAttachmentsRef.current = []
@@ -2171,7 +2540,7 @@ export function AiPanel({
     loop: loopRef,
     clear: clearManagedChat,
     cancel: cancel,
-    history: (rows) => setHistoricChat(managedChatRows(rows)),
+    history: (rows) => setHistoricChat(slideChatRows(rows)),
     error: (message) => setChat([{ role: 'assistant', text: message }]),
   })
 
@@ -2355,6 +2724,11 @@ export function AiPanel({
                 {entry.role === 'user' && entry.attachments && entry.attachments.length > 0 && (
                   <SentAttachments atts={entry.attachments} previews={attachmentPreviews} />
                 )}
+                {!!entry.templateReferences?.length && (
+                  <div className="ai-msg-attachments">
+                    <TemplateAttachmentCards references={entry.templateReferences} />
+                  </div>
+                )}
                 {entry.role === 'user' && entry.skills && (
                   <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
                 )}
@@ -2424,6 +2798,11 @@ export function AiPanel({
               {entry.role === 'user' && entry.scope && <AiScopeQuote scope={entry.scope} />}
               {entry.role === 'user' && entry.attachments && entry.attachments.length > 0 && (
                 <SentAttachments atts={entry.attachments} previews={attachmentPreviews} />
+              )}
+              {!!entry.templateReferences?.length && (
+                <div className="ai-msg-attachments">
+                  <TemplateAttachmentCards references={entry.templateReferences} />
+                </div>
               )}
               {entry.role === 'user' && entry.skills && (
                 <AiSkillChips listSkills={listSkillsForMenu} lang={lang} names={entry.skills} />
@@ -2598,8 +2977,31 @@ export function AiPanel({
               names={attachedSkills}
               onRemove={toggleSkill}
             />
-            {attachments.length > 0 && (
-              <div className="ai-attachments" onScroll={onAttachmentsScroll}>
+            {!!templateReferences?.length && (
+              <div className="ai-template-attachment-heading">
+                <span>
+                  {templateAttachmentCopy(lang).references} · {templateReferences.length}
+                </span>
+                {onOpenTemplateLibrary && (
+                  <button type="button" disabled={busy || qcBusy} onClick={onOpenTemplateLibrary}>
+                    + {creationCopy(lang).library}
+                  </button>
+                )}
+              </div>
+            )}
+            {(attachments.length > 0 || !!templateReferences?.length) && (
+              <div
+                className={`ai-attachments${templateReferences?.length ? ' has-template-references' : ''}`}
+                onScroll={onAttachmentsScroll}
+              >
+                <TemplateAttachmentCards
+                  references={templateReferences ?? []}
+                  onRemove={(id) => {
+                    const next = composerTemplateRefs.current.filter((ref) => ref.id !== id)
+                    composerTemplateRefs.current = next
+                    changeTemplateRefs.current?.(next)
+                  }}
+                />
                 {attachments.map((a) =>
                   ATTACHMENT_IMAGE_EXTS.has(a.ext) ? (
                     <span key={a.path} className="ai-attachment-thumb" data-tip={a.path}>
@@ -2667,7 +3069,9 @@ export function AiPanel({
               placeholder={
                 busy
                   ? AI_QUEUE_LABELS[lang].queuePlaceholder
-                  : t(deckEmpty ? 'aiInputPlaceholderGen' : 'aiInputPlaceholder')
+                  : deckEmpty && onOpenTemplateLibrary
+                    ? templateAttachmentCopy(lang).promptHint
+                    : t(deckEmpty ? 'aiInputPlaceholderGen' : 'aiInputPlaceholder')
               }
               onChange={(e) => {
                 inputEditedSinceRunRef.current = true
@@ -2705,6 +3109,18 @@ export function AiPanel({
                 onAddFile={() => void pickAttachments()}
                 onManage={() => void window.slidesApi.openSkillsSettings?.().catch(() => {})}
               />
+              {onOpenTemplateLibrary && (
+                <button
+                  type="button"
+                  className="ai-template-attach-btn"
+                  disabled={busy || qcBusy}
+                  onClick={onOpenTemplateLibrary}
+                  aria-label={templateAttachmentCopy(lang).add}
+                  data-tip={templateAttachmentCopy(lang).add}
+                >
+                  <IconSlideLayout size={18} />
+                </button>
+              )}
               {busy ? (
                 <button
                   className="ai-send-btn ai-stop-btn"

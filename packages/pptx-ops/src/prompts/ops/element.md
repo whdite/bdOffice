@@ -28,18 +28,21 @@ Common mistakes
 
 ### setFill
 
-`{fill:"#RRGGBB"|"none"|{stops:[{pos,color}],angle?}}`
+`{fill:"#RRGGBB"|"none"|{stops:[{pos,color}],angle?}|{scheme,lumMod?,lumOff?,color}}`
 
-Solid, translucent or gradient fill of a text box or shape. Pictures, tables,
+Solid, translucent, gradient or theme-linked fill of a text box or shape. Pictures, tables,
 charts and connectors have no fill. Picture fills are `setImageFill` (UI only).
 
-| Field       | Type                                                                      | Notes                                                      |
-| ----------- | ------------------------------------------------------------------------- | ---------------------------------------------------------- |
-| fill        | `"none"`, `"#RRGGBB"`, `"#RRGGBBAA"` or `{stops, angle?, radial?, path?}` | Alpha byte `AA`: 00 transparent .. FF opaque               |
-| fill.stops  | array of `{pos, color}`                                                   | At least two; `pos` 0..1                                   |
-| fill.angle  | number                                                                    | Linear gradient angle in 1/60000 degree (90 deg = 5400000) |
-| fill.radial | boolean                                                                   | Radial gradient instead of linear                          |
-| group       | string                                                                    | Only for a direct child of a group                         |
+| Field                    | Type                                                                                                           | Notes                                                                                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| fill                     | `"none"`, `"#RRGGBB"`, `"#RRGGBBAA"`, `{stops, angle?, radial?, path?}` or `{scheme, lumMod?, lumOff?, color}` | Alpha byte `AA`: 00 transparent .. FF opaque                                                           |
+| fill.stops               | array of `{pos, color}`                                                                                        | At least two; `pos` 0..1                                                                               |
+| fill.angle               | number                                                                                                         | Linear gradient angle in 1/60000 degree (90 deg = 5400000)                                             |
+| fill.radial              | boolean                                                                                                        | Radial gradient instead of linear                                                                      |
+| fill.scheme              | `bg1`, `tx1`, `bg2`, `tx2`, `accent1` .. `accent6`                                                             | Links the fill to that theme color, so it follows a theme change                                       |
+| fill.lumMod, fill.lumOff | whole number 0..100000                                                                                         | Optional shade modifiers of the theme color                                                            |
+| fill.color               | `"#RRGGBB"`                                                                                                    | Required with `scheme`: the resolved shade (no alpha, `#` optional); diagrams draw it and keep no link |
+| group                    | string                                                                                                         | Only for a direct child of a group                                                                     |
 
 ```json
 { "op": "setFill", "target": { "slide": 0, "el": "e_SHAPE" }, "fill": "#1A73E8" }
@@ -59,8 +62,17 @@ charts and connectors have no fill. Picture fills are `setImageFill` (UI only).
 }
 ```
 
+```json
+{
+  "op": "setFill",
+  "target": { "slide": 0, "el": "e_SHAPE" },
+  "fill": { "scheme": "accent1", "lumMod": 60000, "lumOff": 40000, "color": "#8FAADC" }
+}
+```
+
 Common mistakes
 
+- `dk1` or `lt1` as a `fill.scheme`: not accepted here, use `tx1` or `bg1`.
 - `null` to remove a fill: use `"none"`.
 - Gradient with one stop: at least two stops are required.
 - Targeting a picture: use `setPictureOpacity` / `setImageFill` instead.
@@ -296,9 +308,9 @@ Dissolves a group; its direct children become top-level elements with new ids
 
 `{prst:"<OOXML preset geometry name>"}`
 
-Swaps the preset geometry of a shape (for example `rect` to `roundRect`,
-`ellipse`, `triangle`, `rightArrow`, `chevron`, `star5`, `hexagon`). Text,
-fill, stroke and frame stay.
+Swaps the preset geometry of a shape or clips a picture to a preset shape (for
+example `rect` to `roundRect`, `ellipse`, `triangle`, `rightArrow`, `chevron`,
+`star5`, `hexagon`). Text, fill, stroke, image and frame stay.
 
 ```json
 { "op": "setShapeGeometry", "target": { "slide": 0, "el": "e_SHAPE" }, "prst": "hexagon" }
@@ -306,15 +318,15 @@ fill, stroke and frame stay.
 
 Common mistakes
 
-- Applying it to a picture, table or chart: only shapes with a preset geometry qualify.
+- Applying it to a table or chart: only shapes, text boxes and pictures carry preset geometry.
 
 ### setShapeAdjust
 
 `{adjust:{<gdName>:number,…}} — preset-geometry avLst values (group children: add group)`
 
-Sets adjustment handles of a preset geometry, for example the corner radius of
-a rounded rectangle (`adj`, 0..50000) or arrow head proportions (`adj1`,
-`adj2`).
+Sets adjustment handles of a preset geometry on a shape or picture, for example
+the corner radius of a rounded rectangle (`adj`, 0..50000) or arrow head
+proportions (`adj1`, `adj2`).
 
 ```json
 { "op": "setShapeAdjust", "target": { "slide": 0, "el": "e_SHAPE" }, "adjust": { "adj": 16667 } }
@@ -326,14 +338,14 @@ Common mistakes
 
 ### setShapeCustomGeometry
 
-`{path:{w,h,cmds:[{op:"M"|"L"|"C"|"Q"|"Z",pts:[…]}]}} — freeform path replacing the shape's geometry (group children: add group)`
+`{path:{w,h,cmds:[{op:"M"|"L"|"C"|"Q"|"Z",pts:[…]}]}} — freeform path replacing the shape or picture geometry (group children: add group)`
 
-Turns a shape into a freeform (PowerPoint "Edit Points"): the preset or
-previous custom geometry is replaced by one closed or open path. `w`/`h` set
-the path coordinate space and normally equal the element's `cx`/`cy` in EMU so
-`pts` are EMU inside the element box. The first command must be `M`; `pts`
-holds 2 numbers for `M`/`L`, 4 for `Q`, 6 for `C`, none for `Z`. Fill, line,
-text and effects are kept.
+Turns a shape into a freeform (PowerPoint "Edit Points") or clips a picture to a
+custom path: the preset or previous custom geometry is replaced by one closed or
+open path. `w`/`h` set the path coordinate space and normally equal the
+element's `cx`/`cy` in EMU so `pts` are EMU inside the element box. The first
+command must be `M`; `pts` holds 2 numbers for `M`/`L`, 4 for `Q`, 6 for `C`,
+none for `Z`. Fill, line, text, image and effects are kept.
 
 ```json
 {
@@ -354,7 +366,7 @@ text and effects are kept.
 
 Common mistakes
 
-- Pictures, tables, charts and connectors: only text boxes and shapes take a path.
+- Tables, charts and connectors: only text boxes, shapes and pictures take a path.
 - Points outside 0..w / 0..h draw outside the element box (allowed, but the selection frame stays the box).
 
 ### setTextAnchor

@@ -5,7 +5,7 @@ import {
   serializeMarkdown,
   type MarkdownSourceSnapshot,
 } from './markdown/roundtripSerializer'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import {
   ImageViewer,
   aiPanelInitiallyOpen,
@@ -17,6 +17,7 @@ import {
   pollUntilReady,
   runHeadlessRendererExport,
 } from '@genoffice/electron-utils/headless-export'
+import { safeExternalUrl } from '@genoffice/electron-utils/safe-external-url'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { FindPanel, type FindFocusRequest, type FindPanelStrings } from '@genoffice/ui'
 import type { Editor } from '@tiptap/core'
@@ -139,6 +140,16 @@ function applyImageRewrites(
 
 /** Measure a document image via the DOM (the editor already displays it) */
 export { deriveAutoFileName } from './auto-file-name'
+
+function followEditorLink(event: MouseEvent<HTMLDivElement>): void {
+  if (event.defaultPrevented || !(event.ctrlKey || event.metaKey)) return
+  if (!(event.target instanceof Element)) return
+  const href = event.target.closest('a[href]')?.getAttribute('href')
+  const target = safeExternalUrl(href, { allowedProtocols: ['http:', 'https:', 'mailto:'] })
+  if (!target) return
+  event.preventDefault()
+  window.open(target, '_blank', 'noopener')
+}
 
 export default function App() {
   const { lang, t } = useI18n()
@@ -490,8 +501,10 @@ export default function App() {
         }
         statusRef.current = 'ready'
         setStatus('ready')
+        if (path) window.markdownApi.reportOpenOutcome?.('opened')
       } catch (err) {
         console.error('[markdown] load failed:', err)
+        if (!cancelled) window.markdownApi.reportOpenOutcome?.('failed', String(err))
         if (!cancelled) {
           statusRef.current = 'error'
           setStatus('error')
@@ -1566,7 +1579,7 @@ export default function App() {
               >
                 <div className="doc-page" style={{ zoom: zoom / 100 }}>
                   {fmOpen && <FrontmatterPanel value={fmText} onChange={onFrontmatterChange} />}
-                  <EditorContent editor={editor} />
+                  <EditorContent editor={editor} onClick={followEditorLink} />
                 </div>
               </div>
               {sourceViewOpen && (

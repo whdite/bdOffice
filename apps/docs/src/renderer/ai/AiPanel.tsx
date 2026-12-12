@@ -554,6 +554,12 @@ export function AiPanel({
   }
   const trackChangesRef = useRef(trackChanges)
   trackChangesRef.current = trackChanges
+  /** "Selection only" (#3161): off by default; a send with a selection then carries only that selection */
+  const [selectionOnly, setSelectionOnly] = useState(false)
+  const selectionOnlyRef = useRef(selectionOnly)
+  selectionOnlyRef.current = selectionOnly
+  /** the run about to start is limited to the selection; read by the docs skill as its context is built */
+  const scopedRunRef = useRef(false)
   const commentsAccessRef = useRef(commentsAccess)
   commentsAccessRef.current = commentsAccess
   const hfAccessRef = useRef(hfAccess)
@@ -829,6 +835,7 @@ export function AiPanel({
         () => notesAccessRef.current,
         () => mediaAnalysisAvailable(settingsRef.current, false),
         () => instruction || lastInstructionRef.current,
+        () => !instruction && scopedRunRef.current,
       ),
     [],
   )
@@ -1068,8 +1075,11 @@ export function AiPanel({
       .replace(/\s+/g, ' ')
       .trim()
     if (!text) return undefined
+    const words = countWords(text)
     return {
-      label: t('aiScopeSelection', { words: countWords(text) }),
+      label: selectionOnlyRef.current
+        ? t('aiScopeOnlyQuote', { words })
+        : t('aiScopeSelection', { words }),
       text: text.length > SCOPE_TEXT_MAX ? `${text.slice(0, SCOPE_TEXT_MAX)}…` : text,
     }
   }
@@ -1177,6 +1187,9 @@ export function AiPanel({
           ? selectionScopeQuote()
           : undefined
     lastScopeRef.current = scope
+    const selectedAtSend = editorRef.current.state.selection
+    const scopedDocumentAtSend = editorRef.current.state.doc
+    const scopedAtSend = selectionOnlyRef.current && !!scope && !selectedAtSend.empty
     // the popover input / composer own the DOM selection now: keep the targeted range visible until the run ends
     if (scope) setInactiveSelectionShown(editor, true)
     instructionRef.current = instruction
@@ -1235,7 +1248,11 @@ export function AiPanel({
         const brief = await withSkillBodies(instruction, sentSkills)
         if (generation !== runGenerationRef.current || pending.aborted) return
         writerBriefRef.current = brief
-        return loop.run(brief, images)
+        if (scopedAtSend && (editorRef.current.state.doc !== scopedDocumentAtSend || !editorRef.current.state.selection.eq(selectedAtSend))) {
+          throw new Error('The selected document range changed before the request started. No edit was executed.')
+        }
+        scopedRunRef.current = scopedAtSend
+        return loop.run(brief, images, scopedAtSend ? { isolated: true } : undefined)
       })
       .catch((error: unknown) => {
         if (!mountedRef.current || generation !== runGenerationRef.current) return
@@ -1935,6 +1952,16 @@ export function AiPanel({
                         </svg>
                       </button>
                     </span>
+                    <button
+                      type="button"
+                      className={`ai-track-btn ai-scope-only-btn${selectionOnly ? ' on' : ''}`}
+                      onClick={() => setSelectionOnly((v) => !v)}
+                      aria-pressed={selectionOnly}
+                      data-tip={t(selectionOnly ? 'aiScopeOnlyOnTitle' : 'aiScopeOnlyOffTitle')}
+                    >
+                      <span className="ai-track-dot" aria-hidden />
+                      <span className="ai-track-label">{t('aiScopeOnly')}</span>
+                    </button>
                     {scopePreviewOpen && (
                       <div className="ai-scope-preview">
                         {selectionText.length > 400

@@ -2,6 +2,7 @@ import type { DocumentTabKind } from '../shared/tabs-api'
 import {
   FILE_CAPABILITIES,
   fileCapability,
+  fileExtension,
   type FileEditor,
 } from '@genoffice/file-parse/file-types'
 
@@ -31,7 +32,16 @@ export function appForPath(path: string): DocumentTabKind | undefined {
 
 /** A legal name in an extension no app routes to would turn an openable file into an unopenable one. */
 export function renameStaysInApp(from: string, newName: string): boolean {
-  if (fileCapability(from).open === 'image') return fileCapability(newName).open === 'image'
+  const source = fileCapability(from)
+  const target = fileCapability(newName)
+  if (fileExtension(from) === fileExtension(newName)) return true
+  if (source.open === 'image')
+    return (
+      (source.kind === 'jpg' || source.kind === 'jpeg') &&
+      (target.kind === 'jpg' || target.kind === 'jpeg')
+    )
+  // An extension change within one editor is not necessarily a file conversion.
+  if (['word', 'sheet', 'slides'].includes(source.family)) return false
   const current = appForPath(from)
   if (!current) return true
   return appForPath(newName) === current

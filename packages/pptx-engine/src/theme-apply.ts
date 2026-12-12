@@ -23,6 +23,10 @@ export interface ThemeSpec {
   majorFont?: string
   /** Body Latin font; original theme kept if unset */
   minorFont?: string
+  /** Heading East Asian font (<a:ea>); auto-filled when majorFont is a CJK typeface */
+  majorEaFont?: string
+  /** Body East Asian font (<a:ea>); auto-filled when minorFont is a CJK typeface */
+  minorEaFont?: string
 }
 
 const SCHEME_KEYS = [
@@ -42,6 +46,44 @@ const SCHEME_KEYS = [
 
 const hex6 = (c: string) => c.replace(/^#/, '').slice(0, 6).toUpperCase()
 
+const CJK_FONT_NAME_RE =
+  /[\u3000-\u9FFF\uAC00-\uD7AF]|microsoft\s*(yahei|jhenghei)|pingfang|noto\s*(sans|serif)\s*(sc|tc|jp|kr|cjk)|source\s*han|simhei|simsun|nsimsun|kaiti|fangsong|dengxian|hiragino|meiryo|yu\s*(gothic|mincho)|malgun\s*gothic|alibaba\s*puhuiti|harmonyos\s*sans\s*sc|stheiti|stsong|stkaiti|stfangsong|wenquanyi/i
+
+function isCjkFontName(font: string): boolean {
+  return CJK_FONT_NAME_RE.test(font)
+}
+
+function patchFontGroup(
+  xml: string,
+  tag: 'majorFont' | 'minorFont',
+  latinFont?: string,
+  eaFont?: string,
+): string {
+  if (!latinFont && !eaFont) return xml
+  return xml.replace(new RegExp(`<a:${tag}>([\\s\\S]*?)</a:${tag}>`), (block, inner: string) => {
+    let next = inner
+    if (latinFont) {
+      const escaped = escapeXmlAttr(latinFont)
+      if (/<a:latin[^>]*typeface="[^"]*"/.test(next)) {
+        next = next.replace(/(<a:latin[^>]*typeface=")[^"]*(")/, `$1${escaped}$2`)
+      } else {
+        next = `<a:latin typeface="${escaped}"/>` + next
+      }
+    }
+    if (eaFont) {
+      const escaped = escapeXmlAttr(eaFont)
+      if (/<a:ea[^>]*typeface="[^"]*"/.test(next)) {
+        next = next.replace(/(<a:ea[^>]*typeface=")[^"]*(")/, `$1${escaped}$2`)
+      } else if (/<a:latin[^>]*\/>/.test(next)) {
+        next = next.replace(/(<a:latin[^>]*\/>)/, `$1<a:ea typeface="${escaped}"/>`)
+      } else {
+        next = `<a:ea typeface="${escaped}"/>` + next
+      }
+    }
+    return `<a:${tag}>${next}</a:${tag}>`
+  })
+}
+
 /** Rewrite a theme XML's clrScheme/fontScheme; returned as-is if the scheme structure is missing. */
 export function patchThemeXml(xml: string, spec: ThemeSpec): string {
   let out = xml
@@ -55,19 +97,13 @@ export function patchThemeXml(xml: string, spec: ThemeSpec): string {
     )
   }
   out = out.replace(/(<a:clrScheme name=")[^"]*(")/, `$1${escapeXmlAttr(spec.name)}$2`)
-  // Fonts: replace only the major/minor Latin typeface; East Asian / cs kept
-  if (spec.majorFont) {
-    out = out.replace(
-      /(<a:majorFont>[\s\S]*?<a:latin[^>]*typeface=")[^"]*(")/,
-      `$1${escapeXmlAttr(spec.majorFont)}$2`,
-    )
-  }
-  if (spec.minorFont) {
-    out = out.replace(
-      /(<a:minorFont>[\s\S]*?<a:latin[^>]*typeface=")[^"]*(")/,
-      `$1${escapeXmlAttr(spec.minorFont)}$2`,
-    )
-  }
+  // Fonts: replace Latin typeface and update East Asian <a:ea> when explicit or CJK
+  const majorEa =
+    spec.majorEaFont ?? (spec.majorFont && isCjkFontName(spec.majorFont) ? spec.majorFont : undefined)
+  const minorEa =
+    spec.minorEaFont ?? (spec.minorFont && isCjkFontName(spec.minorFont) ? spec.minorFont : undefined)
+  out = patchFontGroup(out, 'majorFont', spec.majorFont, majorEa)
+  out = patchFontGroup(out, 'minorFont', spec.minorFont, minorEa)
   return out
 }
 

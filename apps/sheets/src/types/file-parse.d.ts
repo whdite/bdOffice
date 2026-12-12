@@ -17,3 +17,4 @@ export interface ParsedFile {
 
 /** parse an attachment into plain text (or flag it as image / unsupported) */
 export function parseFileToText(filePath: string): Promise<ParsedFile>
+export function configureWorkbookImportConverter(converter: ((source: string, target: string) => Promise<unknown>) | undefined, preferredEncoding?: () => string | undefined): void

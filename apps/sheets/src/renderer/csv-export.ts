@@ -43,7 +43,17 @@ export interface CsvWorksheet {
     column: number,
     numRows: number,
     numColumns: number,
-  ): { getDisplayValues(): string[][]; getRawValues(): unknown[][] }
+  ): {
+    getDisplayValues(): string[][]
+    getRawValues(): unknown[][]
+    getCellDatas?(): Array<
+      Array<
+        | { v?: unknown; f?: string | null; p?: { body?: { dataStream?: string } } }
+        | null
+        | undefined
+      >
+    >
+  }
   getSheet(): {
     getCellMatrix(): {
       forValue(
@@ -189,25 +199,36 @@ export function serializeActiveSheetCsv(
       const blockRows = Math.min(EXPORT_ROW_BLOCK, rowCount - start)
       const range = sheet.getRange(start, 0, blockRows, columnCount)
       const displays = range.getDisplayValues()
-      if (patternOf) {
-        const raws = range.getRawValues()
-        for (let rowOffset = 0; rowOffset < displays.length; rowOffset += 1) {
-          const displayRow = displays[rowOffset]
-          if (!displayRow) continue
-          for (let column = 0; column < displayRow.length; column += 1) {
-            const raw = raws[rowOffset]?.[column]
-            if (typeof raw !== 'number' || !Number.isFinite(raw)) continue
-            const display = displayRow[column] ?? ''
-            const full = String(raw)
-            if (display === full) continue
-            const format = patternOf(start + rowOffset, column, raw)
-            if (format === null) displayRow[column] = full
-            else if (isHashOverflow(display) && format.renderValue !== null) {
-              try {
-                displayRow[column] = numfmt.format(format.pattern, format.renderValue)
-              } catch {
-                displayRow[column] = full
-              }
+      const raws = range.getRawValues()
+      const cells = range.getCellDatas?.()
+      for (let rowOffset = 0; rowOffset < displays.length; rowOffset += 1) {
+        const displayRow = displays[rowOffset]
+        if (!displayRow) continue
+        for (let column = 0; column < displayRow.length; column += 1) {
+          const raw = raws[rowOffset]?.[column]
+          const cell = cells?.[rowOffset]?.[column]
+          // Univer's display facade drops rich-text paragraph breaks and may append its
+          // document terminator. Read the actual cell story, not the painted text.
+          const stream = cell?.p?.body?.dataStream
+          if (!cell?.f && typeof stream === 'string') {
+            displayRow[column] = stream.replace(/\r\n$/, '').replace(/\r/g, '\n')
+            continue
+          }
+          if (!cell?.f && typeof raw === 'string') {
+            displayRow[column] = raw
+            continue
+          }
+          if (!patternOf || typeof raw !== 'number' || !Number.isFinite(raw)) continue
+          const display = displayRow[column] ?? ''
+          const full = String(raw)
+          if (display === full) continue
+          const format = patternOf(start + rowOffset, column, raw)
+          if (format === null) displayRow[column] = full
+          else if (isHashOverflow(display) && format.renderValue !== null) {
+            try {
+              displayRow[column] = numfmt.format(format.pattern, format.renderValue)
+            } catch {
+              displayRow[column] = full
             }
           }
         }

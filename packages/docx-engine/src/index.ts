@@ -77,9 +77,12 @@ export {
 } from './key-customizations'
 export { setAltChunkHtmlConverter, type AltChunkHtmlConverter } from './alt-chunk'
 export { tocLevelOf } from './parse-fields'
+export { readEquationNumberField } from './equation-number-fields'
 export {
+  bookmarkNamesOf,
   EMPTY_EA_THEME_FONT,
   mergeStyleBorders,
+  rawPPrOf,
   shdPatternDisplay,
   themeLangEaSlotFont,
 } from './parse-props'
@@ -466,6 +469,7 @@ export {
   applyTrackedChangesXml,
   cleanMoveRangeMarkers,
   countTrackedChangesXml,
+  isWhollyDeletedParagraph,
   dropStoryOwnedRecords,
   readPropChangeXml,
   readTrackedChangeRecords,
@@ -474,6 +478,7 @@ export {
   type RevisionResolution,
   type RevisionXmlFilter,
   type RevisionXmlMode,
+  type CellParagraphPropertiesPatch,
   type RevisionXmlResult,
   type RevisionXmlType,
   type TrackedChangeRecord,
@@ -566,3 +571,8 @@ export {
   type LinkFieldInfo,
   type LinkFieldKind,
 } from './link-fields'
+export {
+  dropPictureParagraphRevision,
+  pictureParagraphRevision,
+  type PictureParagraphRevision,
+} from './picture-paragraph-revision'

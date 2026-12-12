@@ -18,11 +18,65 @@ import qcGeometryPrompt from './prompts/qc-geometry.md?raw'
 import { redactionCount } from './redact-view'
 import type { RenderSlide } from '@genoffice/pptx-render'
 
-/** Automatic layout cleanup may move boxes; content and visual choices belong to the user's brief. */
+/** Strict legacy signature (boxes only); kept for tests/callers inspecting pure box invariance. */
 export function qcDesignSignature(slide: RenderSlide): string {
   return JSON.stringify(slide, (key, value) =>
     ['box', 'id', 'durableId'].includes(key) ? undefined : value,
   )
+}
+
+/**
+ * Content-integrity signature for automatic QC: locks element count, types, visible text,
+ * table cells, chart series, and picture media refs while allowing box, fontSize, contrast,
+ * fill/stroke visibility, and z-order repairs on the exact same elements.
+ */
+export function qcContentSignature(slide: RenderSlide): string {
+  const summarizeNode = (node: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {
+      sourceId: node.sourceId,
+      type: node.type,
+    }
+    const text = node.text as
+      | {
+          lines?: Array<{ runs?: Array<{ text?: string }> }>
+          paragraphs?: Array<{ runs?: Array<{ text?: string }> }>
+        }
+      | undefined
+    if (text?.lines) {
+      out.text = text.lines.map((l) => (l.runs ?? []).map((r) => r.text ?? '').join('')).join('\n')
+    } else if (text?.paragraphs) {
+      out.text = text.paragraphs
+        .map((p) => (p.runs ?? []).map((r) => r.text ?? '').join(''))
+        .join('\n')
+    }
+    if (typeof node.mediaRef === 'string') out.mediaRef = node.mediaRef
+    if (typeof node.url === 'string') out.url = node.url
+    if (node.table) {
+      const tbl = node.table as {
+        rows?: Array<{ cells?: Array<{ text?: { lines?: Array<{ runs?: Array<{ text?: string }> }> } }> }>
+      }
+      out.table = (tbl.rows ?? []).map((row) =>
+        (row.cells ?? []).map((cell) =>
+          (cell.text?.lines ?? [])
+            .map((l) => (l.runs ?? []).map((r) => r.text ?? '').join(''))
+            .join('\n'),
+        ),
+      )
+    }
+    if (node.chart) out.chart = node.chart
+    if (Array.isArray(node.children)) {
+      out.children = (node.children as Record<string, unknown>[]).map(summarizeNode)
+    }
+    return out
+  }
+  const nodes = ((slide.nodes ?? []) as unknown as Record<string, unknown>[])
+    .map(summarizeNode)
+    .sort((a, b) => String(a.sourceId ?? '').localeCompare(String(b.sourceId ?? '')))
+  return JSON.stringify({
+    widthPx: slide.widthPx,
+    heightPx: slide.heightPx,
+    nodes,
+  })
 }
 
 /** Kill switch: localStorage 'ai-slides-qc' = '0' disables the automatic pass */
@@ -153,7 +207,7 @@ export interface QcPageOptions {
 
 /** Wrap createSlidesSkill with the appropriate QC prompt and two-tool allowlist (executor shared). */
 export function createSlideFixSkill(access: DeckAccess, hasScreenshot = true): AgentSkill {
-  const full = createSlidesSkill({ ...access, layoutOnly: true })
+  const full = createSlidesSkill({ ...access, qcMode: hasScreenshot ? 'visual' : 'geometry' })
   return {
     id: 'slides-qc',
     systemPrompt: hasScreenshot ? qcVisualPrompt : qcGeometryPrompt,
@@ -171,15 +225,15 @@ function buildQcInstruction(
 ): string {
   const auditStr = issues.length
     ? hasScreenshot
-      ? `Deterministic geometry audit already flags:\n${issues.map((s) => `- ${s}`).join('\n')}\n(These are hints — the screenshot is the ground truth; it may show more or reveal a flagged item is fine.)`
-      : `Deterministic geometry audit flags:\n${issues.map((s) => `- ${s}`).join('\n')}\n(Only make changes supported by these findings and the inventory; no screenshot is available.)`
-    : 'The deterministic geometry audit found nothing — trust the screenshot for visual defects it cannot measure (contrast, alignment, crowding).'
+      ? `Deterministic layout & visual audit flags:\n${issues.map((s) => `- ${s}`).join('\n')}\n(Use the screenshot as ground truth; fix every confirmed overflow, overlap, occlusion, or contrast defect.)`
+      : `Deterministic layout audit flags:\n${issues.map((s) => `- ${s}`).join('\n')}\n(Only make changes supported by these findings and the inventory; no screenshot is available.)`
+    : 'The deterministic audit found no geometry defects — inspect the screenshot for subtle contrast, alignment, spacing, or z-order defects.'
   const rendering = hasScreenshot
-    ? 'The attached image is its current rendering.'
+    ? 'The attached image is its current rendering (and execute_slide_script returns a fresh post-edit screenshot so you can verify your fix).'
     : 'No image is attached; inspect only the inventory and deterministic audit.'
   const task = hasScreenshot
-    ? 'Inspect the screenshot, fix objective layout defects first, then apply restrained professional polish when clearly beneficial.'
-    : 'Fix only objective geometry defects established by the audit and inventory.'
+    ? 'Inspect the screenshot, fix objective layout, overflow, z-order occlusion, and unreadable contrast defects, and verify the post-edit screenshot before concluding.'
+    : 'Fix only objective geometry, overflow, and z-order defects established by the audit and inventory.'
   return `Slide ${pageIndex + 1} (slideIndex ${pageIndex}) was just auto-generated. ${rendering}
 
 Element inventory:
@@ -191,7 +245,7 @@ ${task}
 
 Original user requirement (preserve every explicit constraint):
 ${userInstruction?.slice(0, 16000) || '(No additional instruction supplied.)'}
-Automatic QC is limited to objective layout corrections. Preserve text, colors, fonts, fills, element count and visual identity. Do not recolor a subtitle or add/remove elements for hierarchy. If a layout fix conflicts with the original requirements, leave it unchanged.`
+Automatic QC preserves all text copy, data, element count, and deck theme identity. You may adjust boxes, fontSize, alignment, z-order (reorder), and unreadable fill/text contrast when clearly broken, but never rewrite copy, swap font families, or add/remove elements.`
 }
 
 /**
@@ -220,8 +274,9 @@ export function qcSlidePage(opts: QcPageOptions): Promise<QcPageResult> {
       error: `slideIndex ${pageIndex} out of range`,
     })
   }
-  const preIssues = auditSlideLayout(slide)
-  const designBefore = qcDesignSignature(slide)
+  const prePictureSize = access.pictureSizes?.(slide)
+  const preIssues = auditSlideLayout(slide, undefined, prePictureSize ? { pictureSize: prePictureSize } : {})
+  const contentBefore = qcContentSignature(slide)
   // A text-only model has no additional evidence to inspect when the deterministic
   // audit is already clean. Avoid an unnecessary request and any chance of speculative edits.
   if (!screenshot && preIssues.length === 0) {
@@ -246,14 +301,18 @@ export function qcSlidePage(opts: QcPageOptions): Promise<QcPageResult> {
     const finish = (r: { reply: string; error?: string }) => {
       signal?.removeEventListener('abort', onAbort)
       const after = access.getSlides()[pageIndex]
+      const postPictureSize = after ? access.pictureSizes?.(after) : undefined
       resolve({
         ok: true,
         edited,
         reply: r.reply.trim(),
         preIssues: preIssues.length,
-        postIssues: after ? auditSlideLayout(after).length : 0,
+        postIssues: after
+          ? auditSlideLayout(after, undefined, postPictureSize ? { pictureSize: postPictureSize } : {})
+              .length
+          : 0,
         ...(r.error !== undefined ? { error: r.error } : {}),
-        constraintViolation: after ? qcDesignSignature(after) !== designBefore : true,
+        constraintViolation: after ? qcContentSignature(after) !== contentBefore : true,
       })
     }
     const loop = new AgentLoop({

@@ -83,8 +83,6 @@ import {
   restrictFileToOwner,
   recoveryCopyDiskNewer,
   configuredAuthorName,
-  readLegacyImportSkip,
-  writeLegacyImportSkip,
   isBesideDocument,
   sharedPathGrants,
 } from '@genoffice/electron-utils'
@@ -112,6 +110,7 @@ import {
   type LegacyAiSettings,
 } from '@genoffice/ai-provider'
 import { decodeCsvBuffer } from '@genoffice/xlsx-gateway/gateway/csv-import'
+import { rewriteDelimitedSource } from '@genoffice/xlsx-gateway/gateway/delimited-save'
 import type { CsvImportProgress } from '@genoffice/xlsx-gateway/gateway/csv-import'
 import { delimitedImportLimit } from './csv-import-limit'
 import {
@@ -126,7 +125,8 @@ import {
   localMediaRoots,
   isLocalMediaPathAllowed,
 } from '@genoffice/ai-search'
-import { parseFileToText } from '@genoffice/file-parse'
+import { configureWorkbookImportConverter, parseFileToText } from '@genoffice/file-parse'
+import { extensionsForFamily, READABLE_ATTACHMENT_EXTENSIONS } from '@genoffice/file-parse/file-types'
 import {
   MAX_TIMELINE_STATE_BYTES,
   parseTimelineState,
@@ -210,7 +210,7 @@ import {
   type WorkbookCreateDocumentResult,
   type WorkbookSaveRequest,
 } from '../shared/desktop-api'
-import { IPC_CHANNELS } from '../shared/ipc-channels'
+import { IPC_CHANNELS, MAX_CSV_EXPORT_CHARS } from '../shared/ipc-channels'
 import { atomicWriteFile } from './atomic-write'
 import { closeGuardDecision, ShutdownLatch } from './close-guard'
 import { SaveEditsTransferStore } from './save-edits-transfer'
@@ -1924,6 +1924,7 @@ let runtime: SheetsRuntimeConfig = {
 }
 
 export function configureSheetsRuntime(config: SheetsRuntimeConfig): void {
+  configureWorkbookImportConverter((path, targetPath) => getXlsxSidecarClient().convertWorkbook({ path, targetPath }), legacyCsvCharset)
   runtime = config
 }
 
@@ -2161,7 +2162,7 @@ async function saveFileDialog(event: IpcMainInvokeEvent, options: SaveDialogOpti
 /** Workbook file extensions the open pipeline accepts. Single source for the
  *  picker filters, the merge-source check, and the crash re-open check.
  *  .ods opens through the same import conversion as .xls. */
-const WORKBOOK_EXTS = new Set(['xlsx', 'xlsm', 'xls', 'csv', 'tsv', 'ods', 'ots'])
+const WORKBOOK_EXTS = new Set(extensionsForFamily('sheet'))
 const WORKBOOK_FILTER_EXTENSIONS = [...WORKBOOK_EXTS]
 
 /** register a tab's webContents/client pair and wire up cleanup on teardown */
@@ -2802,49 +2803,7 @@ export function createSheetsView(
 
 const ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 /** Plain-text extensions, read as UTF-8 */
-const ATTACHMENT_TEXT_EXTS = new Set([
-  'txt',
-  'md',
-  'markdown',
-  'csv',
-  'tsv',
-  'json',
-  'yaml',
-  'yml',
-  'xml',
-  'html',
-  'htm',
-  'log',
-  'js',
-  'ts',
-  'tsx',
-  'jsx',
-  'py',
-  'java',
-  'c',
-  'h',
-  'cpp',
-  'go',
-  'rs',
-  'rb',
-  'sh',
-  'sql',
-  'css',
-])
-/** office/pdf formats extract text via @genoffice/file-parse; images skip text
- * extraction and go multimodal (sheets:files-read-image) */
-const ATTACHMENT_EXTS = new Set([
-  ...ATTACHMENT_TEXT_EXTS,
-  'doc',
-  'docx',
-  'pdf',
-  'pptx',
-  'ppt',
-  'xlsx',
-  'xlsm',
-  'xls',
-  ...ATTACHMENT_IMAGE_EXTS,
-])
+const ATTACHMENT_EXTS = new Set([...READABLE_ATTACHMENT_EXTENSIONS, ...ATTACHMENT_IMAGE_EXTS])
 
 const ATTACHMENT_IMAGE_MIME: Record<string, string> = {
   png: 'image/png',
@@ -3053,6 +3012,7 @@ function grantCsvExportTarget(wcId: number, path: string): void {
 export function registerSheetsIpc(): void {
   if (coreIpcRegistered) return
   coreIpcRegistered = true
+  configureWorkbookImportConverter((path, targetPath) => getXlsxSidecarClient().convertWorkbook({ path, targetPath }), legacyCsvCharset)
   registerEditorApprovalIpc(ipcMain, () => join(app.getPath('userData'), 'app-settings.json'), {
     rendererHost: 'sheets',
     renderer: () => runtime,
@@ -3264,6 +3224,7 @@ export function registerSheetsIpc(): void {
         emptySource: prepared.emptySource,
         unsavedNew: prepared.unsavedNew,
         password,
+        progressive: true,
       })
     } catch (error) {
       await discardPreparedOpen(prepared)
@@ -3323,7 +3284,8 @@ export function registerSheetsIpc(): void {
       .object({ path: z.string().min(1), password: z.string().min(1) })
       .parse(input)
     if (!existsSync(path)) throw new Error('Workbook file not found.')
-    return openSelectedWorkbook(event, path, password)
+    const result = await openSelectedWorkbook(event, path, password)
+    return result
   })
 
   ipcMain.handle(IPC_CHANNELS.updateWorkbookPassword, async (event, input: unknown) => {
@@ -4021,7 +3983,7 @@ export function registerSheetsIpc(): void {
     if (pickedPath === undefined) {
       const selection = await saveFileDialog(event, {
         defaultPath: request.fileName,
-        filters: [{ name: tm('filterCsv'), extensions: ['csv'] }],
+        filters: [{ name: tm('filterCsv'), extensions: ['csv'] }, { name: 'TSV', extensions: ['tsv'] }],
         ...(request.activeSheetName
           ? {
               title: tm('csvActiveSheetOnlyNotice', { name: request.activeSheetName }),
@@ -4032,16 +3994,15 @@ export function registerSheetsIpc(): void {
       if (selection.canceled || !selection.filePath) return { canceled: true }
       pickedPath = selection.filePath
     }
-    const targetPath = pickedPath.toLowerCase().endsWith('.csv') ? pickedPath : `${pickedPath}.csv`
+    const targetPath = /\.(csv|tsv)$/i.test(pickedPath) ? pickedPath : `${pickedPath}.csv`
     // UTF-8 BOM so Excel decodes the reopened file correctly. Written beside
     // the destination and renamed into place: a plain writeFile creates the
     // (empty) file before the data lands, and anything watching for the
     // export — the e2e retry loop included — can read zero bytes in that
     // window.
-    const csvBytes = Buffer.concat([
-      Buffer.from([0xef, 0xbb, 0xbf]),
-      Buffer.from(request.content, 'utf8'),
-    ])
+    const csvBytes = /\.tsv$/i.test(targetPath)
+      ? rewriteDelimitedSource(undefined, request.content, { extension: 'tsv', preserveCoordinates: false, changed: () => true, maxChars: MAX_CSV_EXPORT_CHARS })
+      : Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(request.content, 'utf8')])
     await atomicWriteFile(targetPath, csvBytes)
     // An export can land on a CSV session's own source file; refresh the
     // digest so the next Save does not read this write as an external change.
@@ -4096,12 +4057,13 @@ export function registerSheetsIpc(): void {
   // First Save of a CSV session: Excel's "keep this format?" question. The
   // renderer remembers the answer for the file, so it is asked once.
   ipcMain.handle(IPC_CHANNELS.csvSaveConfirm, async (event) => {
-    sessionFor(event)
+    const entry = sessionFor(event)
+    const delimitedLabel = (message: string) => /\.tsv$/i.test(entry.currentPath ?? '') ? message.replace(/CSV/gi, 'TSV') : message
     const options = {
       type: 'warning' as const,
-      message: tm('csvKeepFormatMsg'),
-      detail: tm('csvKeepFormatDetail'),
-      buttons: [tm('csvContinueBtn'), tm('csvKeepXlsxBtn'), tm('btnCancel')],
+      message: delimitedLabel(tm('csvKeepFormatMsg')),
+      detail: delimitedLabel(tm('csvKeepFormatDetail')),
+      buttons: [delimitedLabel(tm('csvContinueBtn')), tm('csvKeepXlsxBtn'), tm('btnCancel')],
       defaultId: 0,
       cancelId: 2,
       noLink: true,
@@ -4182,6 +4144,7 @@ export function registerSheetsIpc(): void {
           : [
               { name: tm('filterXlsx'), extensions: ['xlsx'] },
               { name: tm('filterCsv'), extensions: ['csv'] },
+              { name: 'TSV', extensions: ['tsv'] },
             ],
         // CSV import: explain why the save goes through .xlsx (CSV keeps values only)
         ...(session.csvImport
@@ -4191,7 +4154,7 @@ export function registerSheetsIpc(): void {
       if (selection.canceled || !selection.filePath) return { canceled: true }
       // A CSV pick can't ride the xlsx pipeline: hand the path back so the
       // renderer serializes the active sheet through the CSV export channel.
-      if (!macroEnabled && selection.filePath.toLowerCase().endsWith('.csv')) {
+      if (!macroEnabled && /\.(csv|tsv)$/i.test(selection.filePath)) {
         grantCsvExportTarget(event.sender.id, selection.filePath)
         return { canceled: true, csvSaveAsPath: selection.filePath }
       }
@@ -4221,16 +4184,33 @@ export function registerSheetsIpc(): void {
     }
     // The CSV write-back gets the same external-change guard as restoreTarget;
     // a deleted .csv is fine — the write recreates it.
+    let delimitedBytes: Buffer | undefined
+    let delimitedBeforeSha: string | undefined
     if (csvInPlace && session.csvSourcePath !== undefined) {
-      const csvSha = await sha256File(session.csvSourcePath).catch(() => undefined)
-      if (csvSha !== undefined && csvSha !== session.csvSourceSha) {
+      if (request.csvContent === undefined) throw new Error('No delimited save content was supplied.')
+      const original = await readFile(session.csvSourcePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined
+        throw error
+      })
+      delimitedBeforeSha = original && createHash('sha256').update(original).digest('hex')
+      if (delimitedBeforeSha !== undefined && delimitedBeforeSha !== session.csvSourceSha) {
         throw new Error(tm('errDiskChanged'))
       }
+      const edited = new Set([...request.edits, ...request.formulaValues].map((cell) => `${cell.row}:${cell.column}`))
+      const fills = request.bulkConstantFills ?? []
+      const preferred = legacyCsvCharset()
+      delimitedBytes = rewriteDelimitedSource(original, request.csvContent, {
+        extension: /\.tsv$/i.test(session.csvSourcePath) ? 'tsv' : 'csv',
+        ...(preferred ? { preferredEncoding: preferred } : {}),
+        preserveCoordinates: request.structuralOps.length === 0 && request.sheetOps.length === 0 && session.sheetNames.size === 1,
+        changed: (row, column) => edited.has(`${row}:${column}`) || fills.some((fill) => row >= fill.startRow && row <= fill.endRow && column >= fill.startColumn && column <= fill.endColumn),
+        maxChars: MAX_CSV_EXPORT_CHARS,
+      })
     }
 
     const mutation = await writeWorkbookTo(client, session, request, targetPath)
 
-    if (csvInPlace && session.csvSourcePath !== undefined && request.csvContent !== undefined) {
+    if (csvInPlace && session.csvSourcePath !== undefined && delimitedBytes !== undefined) {
       // The temp copy already holds the saved bytes: refresh the session's
       // guard digest first, so a failed CSV write-back below leaves a
       // retryable session instead of stranding the next Save on
@@ -4239,11 +4219,14 @@ export function registerSheetsIpc(): void {
       if (savedSha !== undefined && entry.sessions.has(request.sessionId)) {
         entry.sessions.set(request.sessionId, { ...session, sha256: savedSha })
       }
-      // UTF-8 BOM so Excel decodes the reopened file correctly.
-      await writeFile(
-        session.csvSourcePath,
-        Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(request.csvContent, 'utf8')]),
-      )
+      // The source may change while the backing workbook is saved. Do not replace it
+      // using a stale encoding/field snapshot.
+      const currentSha = await sha256File(session.csvSourcePath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined
+        throw error
+      })
+      if (currentSha !== delimitedBeforeSha) throw new Error(tm('errDiskChanged'))
+      await atomicWriteFile(session.csvSourcePath, delimitedBytes)
     }
 
     // The sidecar session still streams the pre-save bytes; swap it for a
@@ -5363,6 +5346,7 @@ async function openWorkbookSession(
     emptySource?: boolean | undefined
     unsavedNew?: boolean | undefined
     password?: string | undefined
+    progressive?: boolean | undefined
   },
 ): Promise<WorkbookFile> {
   const {
@@ -5375,6 +5359,7 @@ async function openWorkbookSession(
     emptySource,
     unsavedNew,
     password,
+    progressive,
   } = options ?? {}
   // Only a CFB container (the encrypted wrapper) is read into memory; a plain
   // zip package keeps the streamed copy + file digest so large workbooks do
@@ -5393,7 +5378,7 @@ async function openWorkbookSession(
   const snapshotPath = await snapshotWorkbook(path, snapshotBytes)
   try {
     const [rawOpened, digest, fileBytes, restoreTargetSha, csvSourceSha] = await Promise.all([
-      client.open(snapshotPath, getUiLang(), systemShortDate()),
+      client.open(snapshotPath, getUiLang(), systemShortDate(), progressive),
       sourceBytes
         ? createHash('sha256').update(sourceBytes).digest('hex')
         : sha256File(snapshotPath),
@@ -5488,45 +5473,8 @@ function legacyCsvCharset(): string | undefined {
   return byLang[getUiLang()]
 }
 
-/**
- * Confirm an .ods/.ots import before it converts. Unlike .xls, the loss here is not
- * "what the editor did not touch survives": reading ODF re-enters the workbook
- * model as a brand-new .xlsx, so styles beyond date formats are dropped by
- * construction. Returns false when the user declines, which cancels the open.
- * Batch opens pass skipRecoveryPrompt and never reach this.
- */
-async function promptOdsImport(
-  parent: BrowserWindow | undefined,
-  extension: string,
-): Promise<boolean> {
-  if (readLegacyImportSkip(APP_SETTINGS_PATH(), 'ods')) return true
-  const options = {
-    type: 'warning' as const,
-    message: tm('odsImportMsg', { ext: extension }),
-    detail: tm('odsImportDetail'),
-    buttons: [tm('odsImportConvertBtn'), tm('btnCancel')],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
-    checkboxLabel: tm('importSkipConfirm'),
-  }
-  const { response, checkboxChecked } = parent
-    ? await dialog.showMessageBox(parent, options)
-    : await dialog.showMessageBox(options)
-  if (response !== 0) return false
-  if (checkboxChecked) {
-    try {
-      writeLegacyImportSkip(APP_SETTINGS_PATH(), 'ods', true)
-    } catch {
-      /* unwritable settings: ask again next time */
-    }
-  }
-  return true
-}
-
-/// .xls, .tsv and the ODF imports (.ods/.ots) open as a converted copy in the temp dir; the session
-/// remembers the original's .xlsx sibling as the Save As default. .csv converts
-/// the same way but keeps its file identity, so Save writes values back to it.
+/// Legacy binary and ODF imports open as temporary native workbooks.
+/// Delimited files preserve their own encoding and identity through Save.
 /** Legacy imports (.xls/.ods/.ots) hand the whole file to the sidecar's
  *  calamine reader with no zip-gate in between; this file cap is the one
  *  guard on the app side. Aligned with docs' MAX_OPEN_BYTES. */
@@ -5594,10 +5542,9 @@ async function prepareWorkbookForOpen(
   // with a -template mimetype): the user confirms the lossy .xlsx copy first,
   // and declining leaves the file unopened and unwritten.
   const odfImport = extension === 'ods' || extension === 'ots'
-  if (odfImport && !options?.skipRecoveryPrompt && !(await promptOdsImport(parent, extension))) {
-    return null
-  }
-  if (!odfImport && extension !== 'csv' && extension !== 'tsv' && extension !== 'xls') {
+  // An import creates only an app-owned working copy. The original is never
+  // changed; an explicit save chooses the durable output. No open-time modal.
+  if (!odfImport && extension !== 'csv' && extension !== 'tsv' && extension !== 'xls' && extension !== 'xlsb') {
     // Unsaved work from a lost session: offer the recovery copy. Restoring
     // opens it with restoreTarget pointing back at the original, so a plain
     // Save writes straight back over the file the user opened — the restore
@@ -5661,11 +5608,9 @@ async function prepareWorkbookForOpen(
     await cleanupImportTempDirectory(app.getPath('temp'), directory)
     throw error
   }
-  // CSV keeps its file identity: Save writes the values back to the original
-  // .csv (Excel's behavior), so no Save As detour is suggested. Legacy .xls and
-  // view-only .tsv route the first save through Save As to a fresh .xlsx —
-  // writing values back to a .tsv would need a tab serializer this path lacks.
-  return extension === 'csv'
+  // Delimited text keeps its identity and source encoding/delimiter on Save.
+  // Legacy binary and ODF sheets still save to a modern working copy.
+  return extension === 'csv' || extension === 'tsv'
     ? {
         openPath,
         importTempDir: directory,

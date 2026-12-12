@@ -161,10 +161,20 @@ const api: SlidesApi = {
   openPptx: (fitWidthPx) => ipcRenderer.invoke('slides:open', fitWidthPx),
   openPptxPath: (path, fitWidthPx) => ipcRenderer.invoke('slides:open-path', path, fitWidthPx),
   consumePendingOpen: (fitWidthPx) => ipcRenderer.invoke('slides:consume-pending-open', fitWidthPx),
+  reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
   consumeHeadlessExport: () => ipcRenderer.invoke('slides:consume-headless-export'),
   headlessExportDone: (result: { ok: boolean; error?: string }) =>
     ipcRenderer.send('slides:headless-export-done', result),
   newBlank: (fitWidthPx, size) => ipcRenderer.invoke('slides:new-blank', fitWidthPx, size),
+  listUserTemplates: () => ipcRenderer.invoke('slides:user-templates-list'),
+  importUserTemplate: () => ipcRenderer.invoke('slides:user-templates-import'),
+  renameUserTemplate: (id, name) => ipcRenderer.invoke('slides:user-templates-rename', id, name),
+  removeUserTemplate: (id) => ipcRenderer.invoke('slides:user-templates-remove', id),
+  userTemplatePreview: (id, layoutId) =>
+    ipcRenderer.invoke('slides:user-template-preview', id, layoutId),
+  generateUserTemplate: (request) => ipcRenderer.invoke('slides:user-template-generate', request),
+  cancelUserTemplateGeneration: (requestId) =>
+    ipcRenderer.send('slides:user-template-cancel', requestId),
   landGeneratedPages: (
     pageMarkers: string[],
     fitWidthPx: number,

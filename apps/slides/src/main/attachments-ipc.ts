@@ -5,6 +5,7 @@
  * slides: prefix because the shell already registers the global files:*
  * channels via docs.
  */
+import { READABLE_ATTACHMENT_EXTENSIONS } from '@genoffice/file-parse/file-types'
 import { app, dialog, ipcMain } from 'electron'
 import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -27,48 +28,7 @@ import { dialogParent } from './session-state'
 
 const ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 /** Plain-text extensions, read as UTF-8 */
-const ATTACHMENT_TEXT_EXTS = new Set([
-  'txt',
-  'md',
-  'markdown',
-  'csv',
-  'tsv',
-  'json',
-  'yaml',
-  'yml',
-  'xml',
-  'html',
-  'htm',
-  'log',
-  'js',
-  'ts',
-  'tsx',
-  'jsx',
-  'py',
-  'java',
-  'c',
-  'h',
-  'cpp',
-  'go',
-  'rs',
-  'rb',
-  'sh',
-  'sql',
-  'css',
-])
-/** office/pdf formats extract text via @genoffice/file-parse; images skip text extraction and go multimodal (slides:files-read-image) */
-const ATTACHMENT_EXTS = new Set([
-  ...ATTACHMENT_TEXT_EXTS,
-  'doc',
-  'docx',
-  'pdf',
-  'pptx',
-  'ppt',
-  'xlsx',
-  'xlsm',
-  'xls',
-  ...ATTACHMENT_IMAGE_EXTS,
-])
+const ATTACHMENT_EXTS = new Set([...READABLE_ATTACHMENT_EXTENSIONS, ...ATTACHMENT_IMAGE_EXTS])
 
 const ATTACHMENT_IMAGE_MIME: Record<string, string> = {
   png: 'image/png',

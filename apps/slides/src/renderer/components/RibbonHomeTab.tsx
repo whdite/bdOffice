@@ -109,6 +109,10 @@ export function RibbonHomeTab({ rb }: { rb: RibbonTabCtx }) {
     onAddSlide,
     onAddSlideWithLayout,
     onAiPreset,
+    onOpenTemplateLibrary,
+    templateLibraryBusy,
+    templateLibraryLabel,
+    baseTemplateLabel,
     onAlign,
     onDirection,
     onArrange,
@@ -258,6 +262,25 @@ export function RibbonHomeTab({ rb }: { rb: RibbonTabCtx }) {
           </span>
           <span>{t('ribbonAiAssistant')}</span>
         </button>
+        {onOpenTemplateLibrary && (
+          <button
+            className={`rb-big ai-entry ppt-template-entry${baseTemplateLabel ? ' active' : ''}`}
+            disabled={!hasDoc || templateLibraryBusy}
+            onClick={onOpenTemplateLibrary}
+            data-tip={baseTemplateLabel ?? templateLibraryLabel}
+            aria-label={
+              baseTemplateLabel
+                ? `${templateLibraryLabel} · ${baseTemplateLabel}`
+                : templateLibraryLabel
+            }
+          >
+            <span className="rb-big-icon ppt-template-entry-icon">
+              <IconSlideLayout size={26} />
+              {baseTemplateLabel && <span className="ppt-template-entry-dot" />}
+            </span>
+            <span>{templateLibraryLabel ?? 'Templates'}</span>
+          </button>
+        )}
         <button
           className="rb-big ai-entry"
           disabled={!hasDoc || deckEmpty}

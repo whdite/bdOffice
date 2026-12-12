@@ -47,6 +47,7 @@
   !insertmacro ${ACTION} "pptx" "pptx" "PowerPoint Presentation" "1"
   !insertmacro ${ACTION} "ppt" "pptx" "PowerPoint 97-2003 Presentation" "0"
   !insertmacro ${ACTION} "xls" "xlsx" "Excel 97-2003 Workbook" "1"
+  !insertmacro ${ACTION} "xlsb" "xlsx" "Excel Binary Workbook" "0"
   !insertmacro ${ACTION} "csv" "xlsx" "CSV Document" "1"
   !insertmacro ${ACTION} "tsv" "xlsx" "TSV Document" "1"
   !insertmacro ${ACTION} "ods" "xlsx" "OpenDocument Spreadsheet" "1"

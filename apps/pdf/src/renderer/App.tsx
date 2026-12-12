@@ -129,6 +129,14 @@ import {
   type FormWidget,
 } from './form-catalog'
 import { ImageEditLayer, imageRectKey } from './ImageEditLayer'
+import { AiRegionLayer } from './AiRegionLayer'
+import {
+  regionDisplayRect,
+  regionNeedsPicture,
+  renderRegionPng,
+  textUnderRect,
+  type AiRegion,
+} from './ai/region'
 import { RedactionLayer } from './RedactionLayer'
 import type { LocalRedaction } from './RedactionLayer'
 import type { LocalImageEdit } from './ImageEditLayer'
@@ -164,7 +172,7 @@ import {
 import { readFileBytes } from './file-bytes'
 import type { PdfEncryptionInput, PdfPermissions } from '../shared/ipc'
 import { mayChangeProtection } from './protection-gate'
-import { MAX_REDACTION_REGIONS } from '../shared/ipc'
+import { MAX_REDACTION_REGIONS, systemFontId } from '../shared/ipc'
 import { usePrintJob } from './usePrintJob'
 import { PrintDialog } from './PrintDialog'
 import { PasswordDialog } from './PasswordDialog'
@@ -269,7 +277,8 @@ import { PdfThumb, ThumbPendingOverlay } from './PdfThumb'
 import type { ThumbMenu } from './PdfThumb'
 import { SignDropOverlay, signPlaceK, imagePlaceK, staticFormFillPlaceK } from './SignDropOverlay'
 import {
-  EDIT_FONT_BY_ID,
+  editFontCss,
+  editFontLabel,
   measureTextWidth,
   rgbToHex,
   hexToRgb,
@@ -394,6 +403,7 @@ import {
   IconEye,
   IconDrawColor,
   IconHand,
+  IconAiRegion,
   IconLineWidth,
   RbCaret,
   IconSearch,
@@ -952,6 +962,16 @@ export default function App() {
         /* dropdown simply stays at "original font" */
       })
   }, [])
+  /** Installed families for the font menu: any face the system has can be picked */
+  const [fontFamilies, setFontFamilies] = useState<string[]>([])
+  useEffect(() => {
+    window.pdfApi
+      .listFontFamilies()
+      .then(setFontFamilies)
+      .catch(() => {
+        /* the menu keeps the built-in faces only */
+      })
+  }, [])
   /** Initial caret/selection placement runs once per opened draft; refocusing after a
       style-bar click must keep the caret */
   const draftSelectedRef = useRef(false)
@@ -1115,7 +1135,15 @@ export default function App() {
     page: number
     lastPage: number
     text: string
+    /** the scope is a region dragged with "Select region for AI" (#3161) */
+    region?: AiRegion
   } | null>(null)
+  /** "Select region for AI" (#3161): the next drag on a page becomes the AI scope */
+  const [aiRegionMode, setAiRegionMode] = useState(false)
+  /** the mouseup that ends a region drag must not clear the region it just set */
+  const regionCommitRef = useRef(false)
+  /** the newest region; a slower text/picture read for an older one is dropped */
+  const regionTokenRef = useRef(0)
   /** Ask-AI popover opened from the markup bar; the anchor rect is captured at open */
   const [askPop, setAskPop] = useState<{ rect: AskAnchorRect; excerpt: string } | null>(null)
   /** Whole-document saved-annotation counts per original page for the AI context.
@@ -1814,6 +1842,7 @@ export default function App() {
           applyOpeningZoom(zoom ?? { scale: 1, fitMode: pref === 'page' ? 'page' : 'width' })
         }
         setStatus('ready')
+        window.pdfApi.reportOpenOutcome?.('opened')
       } catch (err) {
         if ((err as Error | null)?.name === 'PasswordException') {
           // a certificate-encrypted document has no password to type: pdf.js
@@ -1825,6 +1854,7 @@ export default function App() {
             if (!probe.ok && probe.reason === 'certificate-encryption') {
               showNotice(t('pwCertEncrypted'))
               setStatus('error')
+              window.pdfApi.reportOpenOutcome?.('failed', t('pwCertEncrypted'))
               return
             }
           } catch {
@@ -1839,6 +1869,7 @@ export default function App() {
         console.error('[pdf] open failed:', err)
         setOpenError(err instanceof Error ? err.message : String(err))
         setStatus('error')
+        window.pdfApi.reportOpenOutcome?.('failed', err instanceof Error ? err.message : String(err))
       }
     },
     [loadDoc, applyOpeningZoom],
@@ -2855,8 +2886,45 @@ export default function App() {
     return quads.size > 0 ? quads : null
   }
 
+  /**
+   * A region dragged with "Select region for AI" becomes the AI scope: the text
+   * inside it from the page's text (or OCR) index, and a picture of it when it
+   * holds no text (a scanned area, a figure). The mode ends with the drag.
+   */
+  const commitAiRegion = (origIdx: number, rect: [number, number, number, number]) => {
+    regionCommitRef.current = true
+    window.setTimeout(() => {
+      regionCommitRef.current = false
+    }, 100)
+    setAiRegionMode(false)
+    setSelPopup(null)
+    window.getSelection()?.removeAllRanges()
+    const geom = pageGeom(origIdx)
+    const display = regionDisplayRect(geom, rect)
+    const token = ++regionTokenRef.current
+    setAiSelection({
+      page: origIdx + 1,
+      lastPage: origIdx + 1,
+      text: '',
+      region: { origIdx, rect, display, image: null },
+    })
+    if (aiSidebarEnabled) setAiCollapsed(false)
+    void (async () => {
+      const index = await getSearchIndex()
+      const entry = index?.[origIdx]
+      const text = entry ? textUnderRect(entry, rect) : ''
+      const image =
+        regionNeedsPicture(text) && doc ? await renderRegionPng(doc, origIdx, geom, display) : null
+      if (token !== regionTokenRef.current) return
+      setAiSelection((prev) =>
+        prev?.region?.rect === rect ? { ...prev, text, region: { ...prev.region, image } } : prev,
+      )
+    })()
+  }
+
   /** Mouse released over selected text → show the markup bar centered above the selection box (below if it doesn't fit) */
   const handleMouseUp = () => {
+    if (regionCommitRef.current) return
     // In edit-text mode a drag means "choose the characters to edit" (the click
     // after mouseup opens the editor preselected), not the markup popup — and any
     // previously cached AI scope no longer matches what the user sees
@@ -6903,7 +6971,21 @@ export default function App() {
     currentPage: () => (visList[currentPage - 1] ?? 0) + 1,
     readOnly: () => readOnly,
     ocrText: (origIdx) => ocrPages.get(origIdx)?.entry.text ?? null,
-    selection: () => aiSelection,
+    selection: () =>
+      aiSelection && {
+        page: aiSelection.page,
+        lastPage: aiSelection.lastPage,
+        text: aiSelection.text,
+        ...(aiSelection.region
+          ? {
+              region: {
+                ...aiSelection.region.display,
+                picture: aiSelection.region.image !== null,
+              },
+            }
+          : {}),
+      },
+    regionImage: () => aiSelection?.region?.image ?? null,
     pendingSummary: aiPendingSummary,
     annotationSummary: aiAnnotationSummary,
     annotationsOn: async (origIdx) => {
@@ -7612,6 +7694,7 @@ export default function App() {
     !imagePick &&
     !pendingTextInsert &&
     !pendingStaticFill &&
+    !aiRegionMode &&
     ribbonTab !== 'formDesign'
   useHandPan(scrollRef, handActive)
 
@@ -7749,6 +7832,7 @@ export default function App() {
         else if (pendingSign) setPendingSign(null)
         else if (noteDraft) setNoteDraft(null)
         else if (activeNote) setActiveNote(null)
+        else if (aiRegionMode) setAiRegionMode(false)
         else if (drawTool) setDrawTool(null)
         else if (formMenu) setFormMenu(null)
         else if (formDesignTool) setFormDesignTool(null)
@@ -7906,6 +7990,7 @@ export default function App() {
             setPwWrong(false)
             passwordRef.current = undefined
             setStatus('empty')
+            window.pdfApi.reportOpenOutcome?.('cancelled')
           }}
         />
       </div>
@@ -8350,6 +8435,22 @@ export default function App() {
           </span>
           <span>{t('handTool')}</span>
         </button>
+        {aiSidebarEnabled && (
+          <button
+            className={`rb-big${aiRegionMode ? ' active' : ''}`}
+            data-tip={t('aiRegionToolTip')}
+            aria-pressed={aiRegionMode}
+            onClick={() => {
+              setDrawTool(null)
+              setAiRegionMode((v) => !v)
+            }}
+          >
+            <span className="rb-big-icon">
+              <IconAiRegion />
+            </span>
+            <span>{t('aiRegionTool')}</span>
+          </button>
+        )}
         <button
           className={`rb-big${nightMode ? ' active' : ''}`}
           data-tip={t('nightMode')}
@@ -9797,7 +9898,7 @@ export default function App() {
                 clearLineHover()
                 clearBlockHover()
               }}
-              onMouseUp={drawTool ? undefined : handleMouseUp}
+              onMouseUp={drawTool || aiRegionMode ? undefined : handleMouseUp}
               onClick={(e) => {
                 // Clicking anywhere that isn't an annotation clears the selection
                 // (markup overlays are pointer-transparent; when hit they stopPropagation
@@ -10387,7 +10488,7 @@ export default function App() {
                                   // reads like the page (until the user picks a font)
                                   const seedF = textDraft.font ? undefined : textDraft.seedFont
                                   const draftCss = textDraft.font
-                                    ? EDIT_FONT_BY_ID.get(textDraft.font)?.css
+                                    ? editFontCss(textDraft.font)
                                     : seedF?.css
                                   const bodyFamily = getComputedStyle(document.body).fontFamily
                                   const blk = textDraft.block
@@ -10473,18 +10574,39 @@ export default function App() {
                                         }}
                                       >
                                         <div ref={textEditBarRef} className="pdf-textedit-bar">
-                                          {editFonts.length > 0 && (
+                                          {(editFonts.length > 0 || fontFamilies.length > 0) && (
                                             <Dropdown
                                               className="pdf-textedit-fontsel"
                                               tip={t('texteditFont')}
                                               ariaLabel={t('texteditFont')}
+                                              searchPlaceholder={t('search')}
                                               value={textDraft.font ?? ''}
                                               options={[
-                                                { value: '', label: t('texteditFontOriginal') },
+                                                {
+                                                  value: '',
+                                                  // Names the run's own face, so the menu
+                                                  // says which font an edit keeps
+                                                  label: textDraft.seedFont?.name
+                                                    ? `${t('texteditFontOriginal')} (${textDraft.seedFont.name})`
+                                                    : t('texteditFontOriginal'),
+                                                },
                                                 ...editFonts.map((id) => ({
                                                   value: id,
-                                                  label: EDIT_FONT_BY_ID.get(id)?.label ?? id,
+                                                  label: editFontLabel(id),
                                                 })),
+                                                // Built-in faces listed above are not
+                                                // repeated under their family name
+                                                ...fontFamilies
+                                                  .filter(
+                                                    (f) =>
+                                                      !editFonts.some(
+                                                        (id) => editFontLabel(id) === f,
+                                                      ),
+                                                  )
+                                                  .map((f) => ({
+                                                    value: systemFontId(f),
+                                                    label: f,
+                                                  })),
                                               ]}
                                               onPick={(v) => {
                                                 const id = v || undefined
@@ -10918,6 +11040,20 @@ export default function App() {
                                   ])
                                 }
                                 onTooSmall={() => showNotice(t('redactHint'))}
+                              />
+                              <AiRegionLayer
+                                active={aiRegionMode && !drawTool}
+                                geom={geom}
+                                scale={scale}
+                                pageWidth={size.width}
+                                pageHeight={size.height}
+                                region={
+                                  aiSelection?.region?.origIdx === origIdx
+                                    ? aiSelection.region.rect
+                                    : null
+                                }
+                                label={t('aiRegionTool')}
+                                onCommit={(rect) => commitAiRegion(origIdx, rect)}
                               />
                               <FormDesignLayer
                                 designing={
@@ -11496,6 +11632,20 @@ export default function App() {
                     {t(hand ? 'handTool' : 'selectTextTool')}
                   </button>
                 ))}
+                {aiSidebarEnabled && (
+                  <button
+                    role="menuitemcheckbox"
+                    aria-checked={aiRegionMode}
+                    onClick={() => {
+                      setDrawTool(null)
+                      setAiRegionMode((v) => !v)
+                      setPageMenu(null)
+                    }}
+                  >
+                    <span className="pdf-page-menu-check">{aiRegionMode ? '✓' : ''}</span>
+                    {t('aiRegionTool')}
+                  </button>
+                )}
               </div>
             )}
             {thumbMenu && (

@@ -124,7 +124,7 @@ import {
   type ComputerUseService,
 } from '@bigdogoffice/computer-use'
 import { webSearch, searchOptionsFromSettings } from '@genoffice/ai-search'
-import { parseFileToText, pdfPagesToText } from '@genoffice/file-parse'
+import { convertOfficeImport, parseFileToText, pdfPagesToText } from '@genoffice/file-parse'
 import {
   buildBlankDocx,
   draftBodyRole,
@@ -167,6 +167,13 @@ import { normalizePdfAnnotation } from '../../../../pdf/src/renderer/workspace-a
 import { applySaveRequest, extractPagesBytes } from '../../../../pdf/src/main/save-pdf'
 import { listPageImages, renderImagePng } from '../../../../pdf/src/main/image-edit'
 import type { SavePdfRequest } from '../../../../pdf/src/shared/ipc'
+import type { FontMetricsProvider } from '@genoffice/pptx-render'
+import {
+  buildUserTemplateDeck,
+  UserSlideTemplateStore,
+  type UserTemplatePage,
+  type UserTemplateVerification,
+} from '@genoffice/pipelines/slides/user-templates'
 import {
   buildPagePptx,
   describeSlideTemplate,
@@ -185,7 +192,6 @@ import {
   getSlideResource,
   resolveSlideResource,
   isPptMasterAssetUrl,
-  type SlideTemplateId,
   type PageSpec,
 } from '@genoffice/pipelines/slides'
 import {
@@ -2052,12 +2058,39 @@ async function createPptxBytes(
   input: Record<string, unknown>,
   brief = '',
   localOnly = false,
+  userTemplates?: UserSlideTemplateStore,
+  signal?: AbortSignal,
+  fontMetrics?: () => FontMetricsProvider,
 ): Promise<{
   bytes: Uint8Array
   warnings: string[]
-  templateId?: SlideTemplateId
+  templateId?: string
   resourceIds?: string[]
+  verification?: UserTemplateVerification
 }> {
+  if (input.userTemplateId !== undefined || input.templatePages !== undefined) {
+    if (
+      typeof input.userTemplateId !== 'string' ||
+      !Array.isArray(input.templatePages) ||
+      !input.templatePages.length ||
+      input.templatePages.length > MAX_PPTX_CREATE_SLIDES ||
+      pageSpecInputs(input).length ||
+      input.draftSlides !== undefined ||
+      input.templateId !== undefined ||
+      input.theme !== undefined
+    )
+      throw new Error('Use userTemplateId with templatePages for an imported template.')
+    if (!userTemplates || localOnly)
+      throw new Error('My templates is available in local office sessions.')
+    const source = await userTemplates.open(input.userTemplateId)
+    const result = await buildUserTemplateDeck(
+      source,
+      input.templatePages as UserTemplatePage[],
+      { fetchImage: fetchPageImage, fontMetrics: fontMetrics?.() },
+      signal,
+    )
+    return { ...result, templateId: source.template.id }
+  }
   const supplied = pageSpecInputs(input)
   if (
     input.draftSlides !== undefined &&
@@ -3965,6 +3998,7 @@ export interface WorkspaceAgentRuntimeOptions {
     signal?: AbortSignal
   }): Promise<void>
   userDataPath: string
+  slideFontMetrics?(): FontMetricsProvider
   readAiSettings?(): AiSettings
   /** Current Shell UI language. Read at turn time so a live language switch
    * applies to the next Agent response without rebuilding the runtime. */
@@ -4390,11 +4424,11 @@ function sourceFactSchema(location: 'cell' | 'blockId' | 'page') {
 export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   toolDef(
     'office.export',
-    'Export a SAVED, CLOSED document through the same layout engine as the editor. docx → pdf/html; xlsx/pptx/md → pdf; html → pdf/docx/html. Write to a NEW outputPath inside the workspace. Never use a shell command for these conversions. Open or unsaved source documents must be saved and closed first; this tool refuses stale disk reads. Ordinary read/edit/save tools keep using live or cached document sessions, not CLI subprocesses.',
+    'Convert or export a saved, closed file to a NEW outputPath. For a legacy or delimited input whose workspace.file_info has targetFormat, use that native format (docx/xlsx/pptx) to create an editable copy without changing the original (DOC, XLS, XLSB, CSV, TSV, ODF, HWP, PPT). Native document exports use the existing layout engines. Never rename a file extension to convert it or use shell commands. Save and close modified source documents first.',
     {
       path: { type: 'string', minLength: 1 },
       outputPath: { type: 'string', minLength: 1 },
-      format: { type: 'string', enum: ['pdf', 'docx', 'html'] },
+      format: { type: 'string', enum: ['pdf', 'docx', 'html', 'xlsx', 'pptx'] },
     },
   ),
   toolDef('agent.update_plan', 'Create or update the visible task plan for this Agent run.', {
@@ -4660,6 +4694,16 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     { ...SLIDE_TEMPLATE_SEARCH_FIELDS },
   ),
   toolDef(
+    'pptx.list_user_templates',
+    'Find a locally imported PowerPoint template by name in My templates. Read-only.',
+    { query: { type: 'string' } },
+  ),
+  toolDef(
+    'pptx.get_user_template',
+    'Read an imported template’s native slide size, supported layouts and editable slots. Use its ID with pptx.create userTemplateId and templatePages.',
+    { id: { type: 'string' }, offset: { type: 'integer', minimum: 0 } },
+  ),
+  toolDef(
     'pptx.get_template',
     'Read one template by exact ID to obtain its visual identity, available semantic page roles and slot constraints. Use its ID with pptx.create templateId and draftSlides.',
     { ...SLIDE_TEMPLATE_GET_FIELDS },
@@ -4720,7 +4764,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   }),
   toolDef(
     'pptx.create',
-    'Create a new PPTX. Prefer actual local PPT Master resources: pptx.search_resources and pptx.get_resource, then slides:[{resourceId,slots}] for the source layout or component. Mix resource pages and positioned specs; chart/table components use real data. Built-in templateId/draftSlides remains available. Preserve explicit user formatting; read back and render the saved deck.',
+    'Create a new PPTX. When the user requests a template from My templates, call pptx.list_user_templates and pptx.get_user_template then use userTemplateId and templatePages. The native template keeps its master, branding and size. For PPT Master use slides:[{resourceId,slots}]. Built-in templateId/draftSlides and positioned slide specs are also available. Use real chart and table data.',
     SLIDE_CREATE_FIELDS,
   ),
   toolDef(
@@ -5023,6 +5067,8 @@ function workspaceToolInputError(name: string, input: Record<string, unknown>): 
     [
       'pptx.search_templates',
       'pptx.get_template',
+      'pptx.list_user_templates',
+      'pptx.get_user_template',
       'pptx.search_resources',
       'pptx.get_resource',
       'pptx.resolve_resource',
@@ -5174,6 +5220,7 @@ interface PendingToolPermission {
 
 export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
   private readonly storageDir: string
+  private readonly userSlideTemplates: UserSlideTemplateStore
   private readonly workspacesPath: string
   private readonly sessionsDir: string
   private readonly runsDir: string
@@ -5191,6 +5238,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
 
   constructor(options: WorkspaceAgentRuntimeOptions) {
     this.options = options
+    this.userSlideTemplates = new UserSlideTemplateStore(options.userDataPath)
     this.harnessAdapter =
       options.harnessAdapter ??
       new DeepSeekHarnessAdapter({
@@ -9562,6 +9610,50 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
                 mutated: false,
               }
         }
+        case 'pptx.list_user_templates': {
+          const templates = runtime.record.delegated
+            ? []
+            : await this.userSlideTemplates.list(stringInput(input, 'query'))
+          return {
+            output: JSON.stringify({
+              templates: templates
+                .slice(0, 20)
+                .map(({ id, name, format, canvas, layouts }) => ({
+                  id,
+                  name,
+                  format,
+                  canvas,
+                  layoutCount: layouts.length,
+                })),
+            }),
+            summary: 'My PowerPoint templates',
+            mutated: false,
+          }
+        }
+        case 'pptx.get_user_template': {
+          const template = runtime.record.delegated
+            ? undefined
+            : await this.userSlideTemplates.get(stringInput(input, 'id'))
+          if (!template)
+            return {
+              output: 'The requested imported template is unavailable in this session.',
+              summary: 'My PowerPoint templates',
+              mutated: false,
+              isError: true,
+              effect: 'not_applied',
+            }
+          const offset = Math.max(0, Math.floor(Number(input.offset) || 0))
+          return {
+            output: JSON.stringify({
+              ...template,
+              layouts: template.layouts.slice(offset, offset + 12),
+              offset,
+              layoutCount: template.layouts.length,
+            }),
+            summary: template.name,
+            mutated: false,
+          }
+        }
         case 'pptx.search_templates': {
           const templates = searchSlideTemplates(
             stringInput(input, 'query'),
@@ -10064,16 +10156,18 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           }
         }
         case 'office.export': {
-          if (!this.options.exportDocument)
-            throw new Error('Document export is unavailable in this host.')
           const sourcePath = await runtime.workspace.resolvePath(path)
           const outputPath = await runtime.workspace.resolvePath(stringInput(input, 'outputPath'))
-          const format = stringInput(input, 'format') as 'pdf' | 'docx' | 'html'
+          const format = stringInput(input, 'format') as 'pdf' | 'docx' | 'html' | 'xlsx' | 'pptx'
+          const sourceCapability = fileCapability(sourcePath)
+          const nativeImport = sourceCapability.importAdapter !== undefined && sourceCapability.targetFormat === format
           if (
-            !['pdf', 'docx', 'html'].includes(format) ||
+            (!nativeImport && !['pdf', 'docx', 'html'].includes(format)) ||
             extname(outputPath).toLowerCase() !== `.${format}`
           )
             throw new Error('outputPath extension must match the requested format.')
+          if (!nativeImport && !this.options.exportDocument)
+            throw new Error('Document export is unavailable in this host.')
           const assertSavedClosed = () => {
             if (
               this.options.isFileOpen?.(sourcePath) ||
@@ -10097,13 +10191,23 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           try {
             const temporaryOutput = join(temporary, `export.${format}`)
             if (signal?.aborted) throw new Error('Export cancelled.')
-            await this.options.exportDocument({
-              input: sourcePath,
-              output: temporaryOutput,
-              format,
-              root: runtime.root,
-              signal,
-            })
+            let importWarnings: string[] | undefined
+            if (nativeImport) {
+              const imported = await convertOfficeImport(sourcePath, signal ? { signal } : {})
+              importWarnings = imported.warnings
+              await writeFile(temporaryOutput, imported.bytes, { flag: 'wx' })
+              const verified = await parseFileToText(temporaryOutput, { maxChars: 1 })
+              if (!verified.ok) throw new Error(verified.error ?? 'The converted document could not be read back.')
+            } else {
+              if (format === 'xlsx' || format === 'pptx') throw new Error('Require a matching import adapter.')
+              await this.options.exportDocument!({
+                input: sourcePath,
+                output: temporaryOutput,
+                format,
+                root: runtime.root,
+                signal,
+              })
+            }
             if (signal?.aborted) throw new Error('Export cancelled.')
             assertSavedClosed()
             if (bytesFingerprint(new Uint8Array(await readFile(sourcePath))) !== beforeHash)
@@ -10120,7 +10224,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               file: { path: createdPath, type: fileTypeFor(outputPath), operation: 'created' },
             })
             return {
-              output: JSON.stringify({ path: createdPath, format, source: path }),
+              output: JSON.stringify({ path: createdPath, format, source: path, ...(nativeImport ? { originalUnchanged: true, warnings: importWarnings ?? [] } : {}) }),
               summary: `Exported ${createdPath}`,
               mutated: true,
             }
@@ -10276,6 +10380,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               input,
               runtime.pendingInput ?? '',
               !!runtime.record.delegated,
+              this.userSlideTemplates,
+              signal,
+              this.options.slideFontMetrics,
             )
           } catch (error) {
             return {
@@ -10286,14 +10393,17 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               effect: 'not_applied',
             }
           }
-          const { bytes, warnings, templateId, resourceIds } = generated
+          const { bytes, warnings, templateId, resourceIds, verification } = generated
+          signal?.throwIfAborted()
           await writeNewFile(target, bytes)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
             type: 'document.created',
             file: { path: outputPath, type: 'pptx', operation: 'created' },
           })
-          const note = warnings.length ? ` Warnings: ${warnings.join(' | ')}` : ''
+          const note =
+            (verification ? ' Template verification ' + JSON.stringify(verification) + '.' : '') +
+            (warnings.length ? ` Warnings: ${warnings.join(' | ')}` : '')
           return {
             output: `Created ${outputPath}.${templateId ? ` Template: ${templateId}.` : ''}${resourceIds?.length ? ` PPT Master resources: ${resourceIds.join(', ')}.` : ''}${note}`,
             summary: `Create ${outputPath}`,

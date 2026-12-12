@@ -6,7 +6,9 @@
  * list instead of drifting apart.
  */
 
-export const OPENABLE_DOC_EXTENSIONS = ['docx', 'odt', 'ott', 'doc', 'dot', 'hwpx', 'hwp'] as const
+import { extensionsForEditor, fileCapability } from '@genoffice/file-parse/file-types'
+
+export const OPENABLE_DOC_EXTENSIONS = extensionsForEditor('docs')
 
 const OPENABLE_DOC_PATTERN = new RegExp(`\\.(${OPENABLE_DOC_EXTENSIONS.join('|')})$`, 'i')
 
@@ -23,13 +25,10 @@ export type DocImportKind = 'odf' | 'word97' | 'hwp'
  * `.docx` returns null (no conversion on open).
  */
 export function docImportKindForPath(path: string): DocImportKind | null {
-  const extension = path
-    .trim()
-    .toLowerCase()
-    .match(/\.([a-z0-9]+)$/)?.[1]
-  if (extension === 'odt' || extension === 'ott') return 'odf'
-  if (extension === 'doc' || extension === 'dot') return 'word97'
-  if (extension === 'hwp' || extension === 'hwpx') return 'hwp'
+  const capability = fileCapability(path.trim())
+  if (capability.importAdapter === 'odf-word') return 'odf'
+  if (capability.importAdapter === 'word97') return 'word97'
+  if (capability.importAdapter === 'hwp') return 'hwp'
   return null
 }
 

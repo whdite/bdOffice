@@ -311,6 +311,10 @@ export interface Props {
   onToggleThumbs: () => void
   aiOpen: boolean
   onToggleAi: () => void
+  onOpenTemplateLibrary?: () => void
+  templateLibraryBusy?: boolean
+  templateLibraryLabel?: string
+  baseTemplateLabel?: string
   /** Push a preset instruction to the AI panel and expand it (autoRun executes immediately) */
   /** slideShot: attach the current slide's rendering so the model sees the page (AI Beautify) */
   onAiPreset: (text: string, opts?: { slideShot?: boolean }) => void
@@ -653,6 +657,10 @@ export interface RibbonTabCtx extends Pick<
   | 'onTextColor'
   | 'onTextToggle'
   | 'onToggleAi'
+  | 'onOpenTemplateLibrary'
+  | 'templateLibraryBusy'
+  | 'templateLibraryLabel'
+  | 'baseTemplateLabel'
   | 'onToggleFormat'
   | 'onToggleScreenRecord'
   | 'recording'

@@ -17,7 +17,11 @@ import {
 import { useEffect, useRef, useState } from 'react'
 import type { PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import { AgentLoop, withAttachedSkills } from '@genoffice/agent-core'
-import { imageGenerationAvailable, type AiSettings } from '@genoffice/ai-provider/browser'
+import {
+  endpointSupportsVision,
+  imageGenerationAvailable,
+  type AiSettings,
+} from '@genoffice/ai-provider/browser'
 import {
   AiComposer,
   AiQueueStrip,
@@ -270,6 +274,14 @@ export function AiPanel({
   const langRef = useRef(lang)
   langRef.current = lang
   const apiRef = useRef(api)
+  /** "Selection only" (#3161): off by default; a send with a selection then carries only that selection */
+  const [selectionOnly, setSelectionOnly] = useState(false)
+  const selectionOnlyRef = useRef(selectionOnly)
+  selectionOnlyRef.current = selectionOnly
+  /** the run about to start is limited to the selection; read by the skill as its context is built */
+  const scopedRunRef = useRef(false)
+  /** the run about to start carries the region's picture */
+  const pictureSentRef = useRef(false)
   apiRef.current = api
   const onRunDoneRef = useRef(onRunDone)
   onRunDoneRef.current = onRunDone
@@ -322,6 +334,9 @@ export function AiPanel({
       readOnly: () => apiRef.current.readOnly(),
       ocrText: (idx) => apiRef.current.ocrText(idx),
       selection: () => apiRef.current.selection(),
+      selectionOnly: () => scopedRunRef.current,
+      regionPictureSent: () => pictureSentRef.current,
+      regionImage: () => apiRef.current.regionImage?.() ?? null,
       pendingSummary: () => apiRef.current.pendingSummary(),
       outline: () => apiRef.current.outline(),
       searchIndex: () => apiRef.current.searchIndex(),
@@ -513,6 +528,8 @@ export function AiPanel({
     const generation = ++runGenerationRef.current
     stickToBottomRef.current = true
     const scope = retryScope !== undefined ? (retryScope ?? undefined) : selectionScopeQuote()
+    const selectedAtSend = apiRef.current.selection()
+    const scopedAtSend = selectionOnlyRef.current && !!selectedAtSend && (selectedAtSend.text.trim().length > 0 || !!selectedAtSend.region)
     persistMessage('user', instruction, undefined, scope)
     segTextRef.current = ''
     runTextsRef.current = []
@@ -544,7 +561,15 @@ export function AiPanel({
           : instruction
         if (!mountedRef.current || generation !== runGenerationRef.current) return
         runStartingRef.current = false
-        loop.run(modelInstruction)
+        const sel = apiRef.current.selection()
+        if (scopedAtSend && JSON.stringify(sel) !== JSON.stringify(selectedAtSend)) {
+          throw new Error('The selected PDF area changed before the request started. No edit was executed.')
+        }
+        scopedRunRef.current = scopedAtSend
+        const picture = sel?.region ? (apiRef.current.regionImage?.() ?? null) : null
+        const send = picture !== null && !!settingsRef.current && endpointSupportsVision(settingsRef.current)
+        pictureSentRef.current = send
+        loop.run(modelInstruction, send ? [{ base64: picture, mime: 'image/png' }] : undefined, scopedRunRef.current ? { isolated: true } : undefined)
       } catch (err) {
         if (!mountedRef.current || generation !== runGenerationRef.current) return
         runStartingRef.current = false
@@ -678,18 +703,28 @@ export function AiPanel({
 
   // scope chip data, read per render (App re-renders on every selection change)
   const scopeSel = api.selection()
-  const hasScopeSelection = !!scopeSel && scopeSel.text.trim().length > 0
+  const hasScopeSelection = !!scopeSel && (scopeSel.text.trim().length > 0 || !!scopeSel.region)
+
+  /** the chip's words: a text selection's page and size, or the region's page */
+  const scopeLabel = (sel: NonNullable<ReturnType<PdfAppDeps['selection']>>): string => {
+    const page = sel.lastPage > sel.page ? `${sel.page}-${sel.lastPage}` : sel.page
+    if (sel.region)
+      return t('aiRegionChip', { page }) + (sel.region.picture ? t('aiRegionPicture') : '')
+    return t('aiScopeSelection', { page, words: countWords(sel.text) })
+  }
 
   const selectionScopeQuote = (): AiScopeQuoteData | undefined => {
     const sel = api.selection()
     const text = sel?.text.replace(/\s+/g, ' ').trim() ?? ''
-    if (!sel || !text) return undefined
+    if (!sel || (!text && !sel.region)) return undefined
     return {
-      label: t('aiScopeSelection', {
-        page: sel.lastPage > sel.page ? `${sel.page}-${sel.lastPage}` : sel.page,
-        words: countWords(text),
-      }),
-      text: text.length > SCOPE_TEXT_MAX ? `${text.slice(0, SCOPE_TEXT_MAX)}…` : text,
+      label:
+        selectionOnlyRef.current && !sel.region
+          ? t('aiScopeOnlyQuote', { words: countWords(text) })
+          : scopeLabel(sel),
+      ...(text
+        ? { text: text.length > SCOPE_TEXT_MAX ? `${text.slice(0, SCOPE_TEXT_MAX)}…` : text }
+        : {}),
     }
   }
 
@@ -911,13 +946,7 @@ export function AiPanel({
                         aria-expanded={scopePreviewOpen}
                         data-tip={t('aiScopeSelectionTip')}
                       >
-                        {t('aiScopeSelection', {
-                          page:
-                            scopeSel!.lastPage > scopeSel!.page
-                              ? `${scopeSel!.page}-${scopeSel!.lastPage}`
-                              : scopeSel!.page,
-                          words: countWords(scopeSel!.text),
-                        })}
+                        {scopeLabel(scopeSel!)}
                       </button>
                       <button
                         className="ai-scope-clear"
@@ -939,7 +968,17 @@ export function AiPanel({
                         </svg>
                       </button>
                     </span>
-                    {scopePreviewOpen && (
+                    <button
+                      type="button"
+                      className={`ai-scope-only-btn${selectionOnly ? ' on' : ''}`}
+                      onClick={() => setSelectionOnly((v) => !v)}
+                      aria-pressed={selectionOnly}
+                      data-tip={t(selectionOnly ? 'aiScopeOnlyOnTitle' : 'aiScopeOnlyOffTitle')}
+                    >
+                      <span className="ai-scope-only-dot" aria-hidden />
+                      <span>{t('aiScopeOnly')}</span>
+                    </button>
+                    {scopePreviewOpen && scopeSel!.text.trim() && (
                       <div className="ai-scope-preview">
                         {scopeSel!.text.length > 400
                           ? `${scopeSel!.text.slice(0, 400)}…`

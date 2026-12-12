@@ -208,21 +208,43 @@ export function prepareInsertSlideWithLayout(
   deck: SlideDeck,
   sourceIndex: number,
   layoutPath: string,
+  placeholders?: readonly LayoutPlaceholder[],
 ): string | null {
   const src = deck.slides[sourceIndex]
-  if (!src) return null
-  if (!archive.readText(layoutPath)) return null
+  if (!src && !(sourceIndex === -1 && deck.slides.length === 0)) return null
+  const layoutXml = archive.readText(layoutPath)
+  const presPath = 'ppt/presentation.xml'
+  const presRelsPath = 'ppt/_rels/presentation.xml.rels'
+  const presRels = archive.readText(presRelsPath)
+  const pres = archive.readText(presPath)
+  if (!layoutXml || !presRels?.includes('</Relationships>') || !pres) return null
 
-  // Parse the layout placeholders and build the new slide XML with placeholder text boxes
-  const layoutXml = archive.readText(layoutPath) ?? ''
-  const layoutInfo: SlideLayoutInfo = {
-    path: layoutPath,
-    name: parseLayoutName(layoutXml, ''),
-    layoutType: parseLayoutType(layoutXml),
-    placeholders: parseLayoutPlaceholders(layoutXml),
-  }
-  const newSlideXml = buildSlideXmlWithPlaceholders(layoutInfo.placeholders)
+  const maxRid = maxRelationshipIdNumber(presRels)
+  const newRid = `rId${maxRid + 1}`
+  const newSldTag = `<p:sldId id="${nextSlideId(pres)}" r:id="${newRid}"/>`
 
+  // Insert after the source slide's sldId
+  const srcRid =
+    src &&
+    [...archive.readRels(presPath).values()].find(
+      (r) => resolveTarget(presPath, r.target) === src.path,
+    )?.id
+  const srcTag = srcRid
+    ? new RegExp(`<p:sldId\\s[^>]*r:id="${srcRid}"[^>]*/>`).exec(pres)?.[0]
+    : undefined
+  const list = `<p:sldIdLst>${newSldTag}</p:sldIdLst>`
+  const nextPres = srcTag
+    ? pres.replace(srcTag, () => `${srcTag}${newSldTag}`)
+    : pres.includes('</p:sldIdLst>')
+      ? pres.replace('</p:sldIdLst>', () => `${newSldTag}</p:sldIdLst>`)
+      : /<p:sldIdLst\s*\/>/.test(pres)
+        ? pres.replace(/<p:sldIdLst\s*\/>/, () => list)
+        : pres.replace(/<p:(?:sldSz|notesSz)\b/, (tag) => list + tag)
+  if (nextPres === pres) return null
+
+  const newSlideXml = buildSlideXmlWithPlaceholders(
+    placeholders ? [...placeholders] : parseLayoutPlaceholders(layoutXml),
+  )
   const newPath = nextSlidePath(archive)
   archive.entries.set(newPath, Buffer.from(newSlideXml, 'utf8'))
 
@@ -252,14 +274,6 @@ export function prepareInsertSlideWithLayout(
   }
 
   // presentation.xml.rels + presentation.xml
-  const presRelsPath = 'ppt/_rels/presentation.xml.rels'
-  const presPath = 'ppt/presentation.xml'
-  const presRels = archive.readText(presRelsPath)
-  const pres = archive.readText(presPath)
-  if (!presRels || !pres) return null
-
-  const maxRid = maxRelationshipIdNumber(presRels)
-  const newRid = `rId${maxRid + 1}`
   const relEntry = `<Relationship Id="${newRid}" Type="${SLIDE_REL_TYPE}" Target="${newPath.slice('ppt/'.length)}"/>`
   archive.entries.set(
     presRelsPath,
@@ -269,18 +283,6 @@ export function prepareInsertSlideWithLayout(
     ),
   )
 
-  const newSldTag = `<p:sldId id="${nextSlideId(pres)}" r:id="${newRid}"/>`
-
-  // Insert after the source slide's sldId
-  const srcRid = [...archive.readRels(presPath).values()].find(
-    (r) => resolveTarget(presPath, r.target) === src.path,
-  )?.id
-  const srcTag = srcRid
-    ? new RegExp(`<p:sldId\\s[^>]*r:id="${srcRid}"[^>]*/>`).exec(pres)?.[0]
-    : undefined
-  const nextPres = srcTag
-    ? pres.replace(srcTag, () => `${srcTag}${newSldTag}`)
-    : pres.replace('</p:sldIdLst>', () => `${newSldTag}</p:sldIdLst>`)
   archive.entries.set(presPath, Buffer.from(nextPres, 'utf8'))
 
   return newPath

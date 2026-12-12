@@ -10,3 +10,10 @@ export { pptToText } from './ppt'
 export { pptxToText } from './pptx'
 export { xlsxToText } from './xlsx'
 export { pdfPagesToText, pdfToText } from './pdf'
+export {
+  configureWorkbookImportConverter,
+  convertOfficeImport,
+  MAX_OFFICE_IMPORT_BYTES,
+  type OfficeImportResult,
+  type WorkbookImportConverter,
+} from './import-file'

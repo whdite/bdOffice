@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./file-types": "./src/file-types.ts",
+    "./import-file": "./src/import-file.ts",
     "./image-file": "./src/image-file.ts"
   },
   "scripts": {
@@ -21,7 +22,11 @@
     "jszip": "^3.10.1",
     "pdfjs-dist": "^6.2.108",
     "ppt-to-text": "^1.0.1",
-    "word-extractor": "^1.0.4"
+    "word-extractor": "^1.0.4",
+    "@genoffice/doc2docx": "*",
+    "@genoffice/hwp2docx": "*",
+    "@genoffice/odf2ooxml": "*",
+    "@genoffice/ppt2pptx": "*"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

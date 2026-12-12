@@ -1,10 +1,15 @@
 import { statSync } from 'node:fs'
 import { parseDocx } from '@genoffice/docx-engine'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileCapability } from '@genoffice/file-parse/file-types'
+import { convertOfficeImport } from '@genoffice/file-parse/import-file'
 import { openPptx } from '@genoffice/pptx-engine'
 import { flagString } from '../args'
 import { csvInfo } from '../formats/csv'
 import { pdfInfo } from '../formats/pdf'
-import { workbookSummary } from '../formats/xlsx'
+import { convertLegacyWorkbook, workbookSummary } from '../formats/xlsx'
 import { extension, readInput, resolveInput } from '../fs'
 import type { CommandDef } from '../registry'
 import { CliError, EXIT } from '../result'
@@ -32,6 +37,31 @@ interface Description {
 }
 
 async function describe(path: string, ext: string, password?: string): Promise<Description> {
+  const capability = fileCapability(path)
+  if (capability.importAdapter && capability.importAdapter !== 'delimited') {
+    const converted = await convertOfficeImport(path, { workbook: convertLegacyWorkbook })
+    let description: Description
+    if (converted.format === 'docx') description = await describeDocxBytes(converted.bytes)
+    else if (converted.format === 'pptx') description = await describePptxBytes(converted.bytes)
+    else {
+      const directory = await mkdtemp(join(tmpdir(), 'bigdogoffice-info-'))
+      try {
+        const target = join(directory, 'converted.xlsx')
+        await writeFile(target, converted.bytes)
+        description = await describeWorkbook(target)
+      } finally {
+        await rm(directory, { recursive: true, force: true })
+      }
+    }
+    return {
+      ...description,
+      fields: {
+        ...description.fields,
+        native_format: converted.format,
+        warnings: converted.warnings,
+      },
+    }
+  }
   switch (ext) {
     case 'docx':
       return describeDocx(path)
@@ -46,7 +76,8 @@ async function describe(path: string, ext: string, password?: string): Promise<D
     case 'pdf':
       return describePdf(path, password)
     case 'csv':
-      return describeCsv(path)
+    case 'tsv':
+      return describeCsv(path, ext === 'tsv' ? '\t' : undefined)
     case 'md':
     case 'markdown':
     case 'html':
@@ -61,7 +92,11 @@ async function describe(path: string, ext: string, password?: string): Promise<D
 }
 
 async function describeDocx(path: string): Promise<Description> {
-  const parsed = await parseDocx(readInput(path))
+  return describeDocxBytes(readInput(path))
+}
+
+async function describeDocxBytes(bytes: Uint8Array): Promise<Description> {
+  const parsed = await parseDocx(bytes)
   const counts: Record<string, number> = {}
   for (const b of parsed.blocks) counts[b.type] = (counts[b.type] ?? 0) + 1
   const headings = parsed.blocks
@@ -87,7 +122,11 @@ async function describeDocx(path: string): Promise<Description> {
 }
 
 async function describePptx(path: string): Promise<Description> {
-  const { deck } = await openPptx(readInput(path))
+  return describePptxBytes(readInput(path))
+}
+
+async function describePptxBytes(bytes: Uint8Array): Promise<Description> {
+  const { deck } = await openPptx(bytes)
   const elements: Record<string, number> = {}
   for (const slide of deck.slides) {
     for (const el of slide.elements) elements[el.type] = (elements[el.type] ?? 0) + 1
@@ -121,8 +160,8 @@ async function describePdf(path: string, password?: string): Promise<Description
   }
 }
 
-function describeCsv(path: string): Description {
-  const info = csvInfo(readInput(path))
+function describeCsv(path: string, delimiter?: string): Description {
+  const info = csvInfo(readInput(path), delimiter)
   return {
     headline: `${info.rows} rows × ${info.columns} columns`,
     fields: { rows: info.rows, columns: info.columns, delimiter: info.delimiter },

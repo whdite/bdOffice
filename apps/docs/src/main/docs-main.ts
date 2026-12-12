@@ -1,3 +1,4 @@
+import { READABLE_ATTACHMENT_EXTENSIONS } from '@genoffice/file-parse/file-types'
 import { registerChatContextIpc, type ChatContextController } from '@genoffice/project-store'
 import { createHash, randomUUID } from 'node:crypto'
 import { handOffBytes } from './byte-handoff'
@@ -99,7 +100,7 @@ import type {
   SaveDialogOptions,
   WebContents,
 } from 'electron'
-import { parseFileToText } from '@genoffice/file-parse'
+import { convertOfficeImport, parseFileToText } from '@genoffice/file-parse'
 import { convertLegacyDocToDocx } from '../../../../packages/doc2docx/src'
 import { convertHtmlToDocx } from '../../../../packages/html2docx/src'
 import { ElectronBrowserDriver } from '../../../../packages/html2docx/src/drivers/electron'
@@ -7217,12 +7218,12 @@ export function openExternalDocx(filePath: string | null): void {
     if (!prepared) return null
     if (
       rendererReady &&
-      !(await opensAsPasswordPrompt(prepared, wcId)) &&
+      !(typeof prepared === 'string' && (await opensAsPasswordPrompt(prepared, wcId))) &&
       !(await requestDocsClose(win.webContents, win))
     ) {
       return
     }
-    return loadDocx(prepared, wcId)
+    return loadPreparedDocument(prepared, wcId)
   })()
     .then((result) => {
       if (!result || win.isDestroyed()) return
@@ -7723,72 +7724,38 @@ async function showOpenError(wcId: number, detail: string): Promise<void> {
   else await dialog.showMessageBox(options)
 }
 
-/**
- * An .odt/.ott, a legacy Word .doc/.dot or an .hwp/.hwpx opens only as a
- * converted .docx copy: confirm the lossy import, pick the destination (the
- * sibling .docx by default), convert, write the file and open it — the
- * explicit-destination flow the PDF "Export as Word" path already uses, so
- * every later Save lands in the copy the user chose and the original is never
- * written. Anything that is not an import format passes through unchanged;
- * null cancels the open.
- */
+/** Legacy Word, ODF and HWP open as native in-memory working copies. The
+ * source is immutable and a subsequent save creates the durable DOCX. */
 async function prepareDocumentForOpen(
   filePath: string,
-  parent?: BrowserWindow | undefined,
-): Promise<string | null> {
-  const importKind = docImportKindForPath(filePath)
-  if (!importKind) return filePath
-  // .hwp and .hwpx route by content: sites serve each under the other's name
-  const isHwp = importKind === 'hwp'
-  const word97 = importKind === 'word97'
-  if (!(await confirmLossyImport(filePath, importKind, parent))) return null
-  const picked = await showSaveDialogWithMemory(
-    dialog,
-    parent,
-    {
-      title: tm('dlgSaveAs'),
-      defaultPath: join(
-        dirname(filePath),
-        basename(filePath).replace(/\.(odt|ott|hwpx?|doc|dot)$/i, '.docx'),
-      ),
-      filters: [{ name: tm('filterWord'), extensions: ['docx'] }],
-    },
-    defaultSaveDir(),
-  )
-  if (picked.canceled || !picked.filePath) return null
-  try {
-    // Imports are read whole and handed to one converter or another — the
-    // rhwp WASM path especially is unauditable — so the same cap as the
-    // .docx open (MAX_OPEN_BYTES) applies before a byte is read.
-    if ((await stat(filePath)).size > MAX_OPEN_BYTES) {
-      const mb = MAX_OPEN_BYTES / 1024 / 1024
-      if (parent && !parent.isDestroyed()) {
-        await dialog.showMessageBox(parent, {
-          type: 'error',
-          message: tm('dlgOpenDoc'),
-          detail: `${basename(filePath)}: ${tm('errTooLarge', { mb })}`,
-        })
-      }
-      return null
-    }
-    const source = new Uint8Array(await readFile(filePath))
-    const result = word97
-      ? await convertLegacyDocToDocx(source)
-      : isHwp
-        ? await convertHwpToDocx(source)
-        : await convertOdtToDocx(source)
-    await atomicWriteFile(picked.filePath, Buffer.from(result.docx))
-  } catch {
-    if (parent && !parent.isDestroyed()) {
-      await dialog.showMessageBox(parent, {
-        type: 'error',
-        message: tm('dlgOpenDoc'),
-        detail: `${basename(filePath)}: ${tm('errUnreadable')}`,
-      })
-    }
-    return null
+  _parent?: BrowserWindow | undefined,
+): Promise<string | Exclude<OpenDocxResult, null | { needsPassword: true }>> {
+  if (!docImportKindForPath(filePath)) return filePath
+  const imported = await convertOfficeImport(filePath)
+  if (imported.format !== 'docx') throw new Error('Expected a Word import.')
+  return {
+    path: '',
+    name: basename(filePath).replace(/\.(odt|ott|hwpx?|doc|dot)$/i, '.docx'),
+    dataUrl: handOffBytes(Buffer.from(imported.bytes)),
+    hash: '',
+    importedFrom: filePath,
+    importWarnings: imported.warnings,
   }
-  return picked.filePath
+}
+
+async function loadPreparedDocument(
+  prepared: Awaited<ReturnType<typeof prepareDocumentForOpen>>,
+  wcId: number,
+): Promise<OpenDocxResult> {
+  if (typeof prepared === 'string') return loadDocx(prepared, wcId)
+  // The derived document is an in-memory working copy. Only a subsequent
+  // save can publish a new DOCX; the source never receives a write grant.
+  if (prepared.importedFrom) {
+    rememberOpenDoc(wcId, prepared.importedFrom)
+    pushRecent(prepared.importedFrom)
+    fileOpenedHook?.(wcId, prepared.importedFrom)
+  }
+  return prepared
 }
 
 /** The lossy-import warning, unless the user asked not to see it again for this kind; false cancels. */
@@ -7907,48 +7874,7 @@ const IMAGE_MIME: Record<string, 'image/png' | 'image/jpeg' | 'image/gif'> = {
 
 const ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 /** plain-text extensions read as UTF-8 */
-const TEXT_EXTS = new Set([
-  'txt',
-  'md',
-  'markdown',
-  'csv',
-  'tsv',
-  'json',
-  'yaml',
-  'yml',
-  'xml',
-  'html',
-  'htm',
-  'log',
-  'js',
-  'ts',
-  'tsx',
-  'jsx',
-  'py',
-  'java',
-  'c',
-  'h',
-  'cpp',
-  'go',
-  'rs',
-  'rb',
-  'sh',
-  'sql',
-  'css',
-])
-/** office/pdf formats get text extracted via @genoffice/file-parse; images skip extraction and go multimodal (files:read-image) */
-const ATTACHMENT_EXTS = new Set([
-  ...TEXT_EXTS,
-  'doc',
-  'docx',
-  'pdf',
-  'pptx',
-  'ppt',
-  'xlsx',
-  'xlsm',
-  'xls',
-  ...ATTACHMENT_IMAGE_EXTS,
-])
+const ATTACHMENT_EXTS = new Set([...READABLE_ATTACHMENT_EXTENSIONS, ...ATTACHMENT_IMAGE_EXTS])
 
 const ATTACHMENT_IMAGE_MIME: Record<string, string> = {
   png: 'image/png',
@@ -8684,7 +8610,7 @@ export function registerDocsIpc(): void {
     if (result.canceled || result.filePaths.length === 0) return null
     const prepared = await prepareDocumentForOpen(result.filePaths[0], dialogParent(event))
     if (!prepared) return null
-    return loadDocx(prepared, event.sender.id)
+    return loadPreparedDocument(prepared, event.sender.id)
   })
 
   ipcMain.handle('docs:open-path', async (event, filePath: string) => {
@@ -8699,7 +8625,7 @@ export function registerDocsIpc(): void {
       return null
     const prepared = await prepareDocumentForOpen(filePath, dialogParent(event))
     if (!prepared) return null
-    return loadDocx(prepared, event.sender.id)
+    return loadPreparedDocument(prepared, event.sender.id)
   })
 
   // w:altChunk HTML: the same html2docx chain as the HTML app's export, in a
@@ -8830,14 +8756,14 @@ export function registerDocsIpc(): void {
       pendingWindowOpens.delete(event.sender.id)
       const prepared = await prepareDocumentForOpen(queued, dialogParent(event))
       if (!prepared) return null
-      return loadDocx(prepared, event.sender.id)
+      return loadPreparedDocument(prepared, event.sender.id)
     }
     const filePath = pendingOpenPath
     pendingOpenPath = null
     if (!filePath) return null
     const prepared = await prepareDocumentForOpen(filePath, dialogParent(event))
     if (!prepared) return null
-    return loadDocx(prepared, event.sender.id)
+    return loadPreparedDocument(prepared, event.sender.id)
   })
 
   /** returns true when this tab was opened via "New Document" and should start blank */

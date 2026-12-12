@@ -1,3 +1,4 @@
+import { fileCapability } from '@genoffice/file-parse/file-types'
 import type { WorkspaceFileEntry, WorkspaceFileType } from '../../shared/workspace-agent-api'
 
 export type ChatReferenceFile = Pick<WorkspaceFileEntry, 'path' | 'name' | 'type'> & {
@@ -66,26 +67,9 @@ export function workspaceNavigationFiles(
 }
 
 export function sessionReferenceFiles(paths: readonly string[]): ChatReferenceFile[] {
-  const types: WorkspaceFileType[] = [
-    'docx',
-    'pptx',
-    'xlsx',
-    'xlsm',
-    'pdf',
-    'txt',
-    'md',
-    'html',
-    'csv',
-    'json',
-    'png',
-    'jpg',
-    'jpeg',
-    'webp',
-  ]
   return paths.map((path) => {
     const name = path.split(/[\\/]/).pop() || path
-    const extension = name.split('.').pop()?.toLowerCase() as WorkspaceFileType
-    return { path, name, type: types.includes(extension) ? extension : 'unknown' }
+    return { path, name, type: fileCapability(name).kind }
   })
 }
 

@@ -115,16 +115,26 @@ Swaps a picture's bytes in place. The model uses `replace_image` with a URL.
 
 ### addTable
 
-`{rows,cols,offset:{x,y,cx,cy},colWidthsEmu?,rowHeightsEmu?,cellProps?:[[{gridSpan?,rowSpan?,hMerge?,vMerge?,anchor?}]]}`
+`{rows?,cols?,offset:{x,y,cx,cy},cells?:[[string|number]],header?,font?,sizePt?,headerFill?,headerColor?,bodyFill?,bodyColor?,borderPreset?,borderColor?,borderWidthPt?,colWidthsEmu?,rowHeightsEmu?,cellProps?:[[{gridSpan?,rowSpan?,hMerge?,vMerge?,anchor?}]]}`
 
-Inserts a native table with PowerPoint's default style and empty cells. Fill
-cells afterwards with `setTableCell` (one op per cell, same transaction is
-fine once you know the table id from the first result).
+Inserts a native table. Pass `cells` (a rectangular 2D array of strings or
+numbers) plus optional inline style fields to create, populate and style the
+table in a single atomic op; `rows` and `cols` are inferred from `cells` when
+omitted. Without `cells`, pass `rows` and `cols` to insert an empty grid and
+fill cells later with `setTableCell`.
 
 | Field         | Type                                                                | Notes                                                                    |
 | ------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| rows, cols    | integer >= 1                                                        |                                                                          |
+| rows, cols    | integer >= 1                                                        | Required when `cells` is omitted; inferred from `cells` otherwise        |
 | offset        | `{x, y, cx, cy}` EMU                                                | Columns and rows split the frame equally unless widths/heights are given |
+| cells         | `(string \| number)[][]`                                            | Optional rectangular row-major cell text to populate in one step         |
+| header        | boolean                                                             | Default `true`: bolds row 0 and applies `headerFill`/`headerColor`       |
+| font, sizePt  | string, number (4..144)                                             | Optional font family and size (default 13 pt) for `cells`                |
+| headerFill, bodyFill | `#RRGGBB`                                                    | Optional cell background fill for header row and body rows               |
+| headerColor, bodyColor | `#RRGGBB`                                                  | Optional text color for header row and body rows                         |
+| borderPreset  | `"all"` / `"none"` / `"horizontal"` / `"headerBottom"` / `"outer"`  | Optional border style (`"horizontal"` or `"headerBottom"` for clean UI)  |
+| borderColor   | `#RRGGBB`                                                           | Optional border color (defaults to `#CBD5E1` with a non-none preset)     |
+| borderWidthPt | number (0 < pt <= 1584)                                             | Optional border thickness in pt                                          |
 | colWidthsEmu  | number[]                                                            | Exactly `cols` positive values                                           |
 | rowHeightsEmu | number[]                                                            | Exactly `rows` positive values                                           |
 | cellProps     | array of rows of `{gridSpan?, rowSpan?, hMerge?, vMerge?, anchor?}` | Row-major; `anchor` `"t"`/`"ctr"`/`"b"`; use for pre-merged headers      |
@@ -133,9 +143,19 @@ fine once you know the table id from the first result).
 {
   "op": "addTable",
   "target": { "slide": 1 },
-  "rows": 3,
-  "cols": 3,
-  "offset": { "x": 914400, "y": 1371600, "cx": 7315200, "cy": 2286000 }
+  "offset": { "x": 914400, "y": 1371600, "cx": 7315200, "cy": 2286000 },
+  "cells": [
+    ["Model", "Latency", "Score"],
+    ["Alpha", "42 ms", "94.2"],
+    ["Beta", "31 ms", "96.8"]
+  ],
+  "headerFill": "#1E293B",
+  "headerColor": "#FFFFFF",
+  "bodyFill": "#FFFFFF",
+  "bodyColor": "#0F172A",
+  "borderPreset": "horizontal",
+  "borderColor": "#CBD5E1",
+  "borderWidthPt": 0.75
 }
 ```
 
@@ -157,7 +177,7 @@ fine once you know the table id from the first result).
 Common mistakes
 
 - `colWidthsEmu` with the wrong count: it must list exactly one width per column.
-- Passing cell text here: the op creates empty cells; write text with `setTableCell`.
+- Jagged `cells` rows: every row must have the same number of columns.
 
 ### addChart
 

@@ -7,7 +7,9 @@ import { wordToolReceipt, type AgentSkill } from '@genoffice/agent-core'
 import {
   AGENT_SYSTEM_PROMPT,
   buildDocContext,
+  buildSelectionOnlyContext,
   getSelectionScope,
+  partialSelection,
   type AiTrack,
   type NumIds,
 } from './protocol'
@@ -23,6 +25,8 @@ import {
   type AiDocExtras,
 } from './tools'
 import type { AiNotesAccess } from './note-ops'
+import { SCOPE_OFF_TOOLS, runScopedTool } from './selection-scope'
+import { clearAiScope, setAiScope } from '../editor/ai-scope-guard'
 
 const IMAGE_GEN_OFF_NOTE =
   '\n\nNote: generate_image is currently unavailable: no image-generation API is configured in Settings. Do not call or promise it; use image_search when appropriate.'
@@ -52,11 +56,14 @@ export function createDocsSkill(
   /** same as imageGenAvailable, for analyze_media (seeing pictures that are in the document) */
   mediaAnalysisAvailable?: () => boolean,
   getInstruction?: () => string,
+  /** the panel's "Selection only" toggle (#3161): a run with a selection sends and may change only that selection */
+  selectionOnly?: () => boolean,
 ): AgentSkill {
   // Selection frozen per run: tools act on the range the prompt described,
   // not on wherever the user's live selection has wandered mid-run. The doc
   // snapshot bounds the freeze's validity (see FrozenSelection).
   let frozen: FrozenSelection | null = null
+  let scoped = false
   /** tools that need a configured media API in Settings */
   const mediaToolsOff = (): Set<string> => {
     const hidden = new Set<string>()
@@ -76,7 +83,7 @@ export function createDocsSkill(
       // document without spans pays nothing and the model is not told to
       // look for markers that are not there
       const editor = getEditor()
-      const labels = editor
+      const labels = editor && !scoped
         ? redactLabelsOf(editor.getJSON() as unknown as Parameters<typeof redactLabelsOf>[0])
         : []
       const redact = labels.length > 0 ? `\n\n${placeholderInstruction(labels)}` : ''
@@ -84,6 +91,7 @@ export function createDocsSkill(
     },
     get tools() {
       const hidden = mediaToolsOff()
+      if (scoped) for (const name of SCOPE_OFF_TOOLS) hidden.add(name)
       return hidden.size === 0 ? AGENT_TOOLS : AGENT_TOOLS.filter((t) => !hidden.has(t.name))
     },
     buildContext: () => {
@@ -92,6 +100,12 @@ export function createDocsSkill(
       assertNoDocumentDraft(editor)
       markDocSeen(editor) // the context the model receives is the freshness baseline for index-addressed writes
       frozen = { scope: getSelectionScope(editor), doc: editor.state.doc }
+      scoped = selectionOnly?.() === true && frozen.scope.isRange
+      if (scoped) {
+        setAiScope(editor, frozen.scope.startIndex, frozen.scope.endIndex, partialSelection(editor, frozen.scope))
+        return buildSelectionOnlyContext(editor, frozen.scope)
+      }
+      clearAiScope(editor)
       return buildDocContext(
         editor,
         frozen.scope,
@@ -100,10 +114,10 @@ export function createDocsSkill(
         getPageSetup?.()?.list(),
       )
     },
-    executeTool: async (call, signal) =>
-      wordToolReceipt(
-        await executeTool(
-          getEditor(),
+    executeTool: async (call, signal) => {
+      const editor = getEditor()
+      const run = () => executeTool(
+          editor,
           call,
           getNumIds(),
           getTrack?.(),
@@ -116,8 +130,9 @@ export function createDocsSkill(
           getExtras?.(),
           getNotes?.(),
           getInstruction?.(),
-        ),
-        call.name,
-      ),
+        )
+      const outcome = scoped ? await runScopedTool(editor, call, run) : await run()
+      return wordToolReceipt(outcome, call.name)
+    },
   }
 }

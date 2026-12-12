@@ -109,6 +109,7 @@ const api: DesktopApi = {
   discardDocPasswordIntents: (throughRevision: number) =>
     ipcRenderer.invoke('docs:discard-password-intents', throughRevision),
   consumePendingOpenDocx: () => ipcRenderer.invoke('docs:consume-pending-open'),
+  reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
   consumeNewBlankDoc: () => ipcRenderer.invoke('docs:consume-new-blank'),
   finishGeneratedSave: (id: string, saved: boolean) =>
     ipcRenderer.invoke('docs:finish-generated-save', id, saved),

@@ -49,6 +49,8 @@ import {
   register,
   requireFinite,
   requireHexColor,
+  requireSchemeColor,
+  requireSchemeShade,
   requireLinkTarget,
   resolveElement,
   resolveGroup,
@@ -279,7 +281,12 @@ register({
     if (typeof op.font !== 'object' || op.font === null) {
       throw new GuidedError('op "setFont" needs "font": an ElementFontPatch object.')
     }
-    const font = op.font as { color?: unknown; fontSizePt?: unknown; fontSizeStep?: unknown }
+    const font = op.font as { color?: unknown; colorScheme?: unknown; fontSizePt?: unknown; fontSizeStep?: unknown }
+    if (font.colorScheme !== undefined) {
+      requireSchemeColor(font.colorScheme, 'setFont', 'font.colorScheme')
+      if (font.color === undefined) throw new GuidedError('op "setFont": "font.colorScheme" needs "font.color" (the resolved shade) beside it.')
+      requireSchemeShade(font.color, 'setFont', 'font.color')
+    }
     if (font.color !== undefined) requireHexColor(font.color, 'setFont', 'font.color')
     if (font.fontSizePt !== undefined) {
       requireFinite(font.fontSizePt, 'setFont', 'font.fontSizePt')
@@ -302,6 +309,12 @@ register({
         )
       }
     }
+    if (op.cells !== undefined) {
+      if (op.group || !Array.isArray(op.cells) || !op.cells.length || op.cells.some((cell) => !cell || typeof cell !== 'object' || !Number.isInteger(cell.row) || !Number.isInteger(cell.col) || cell.row < 0 || cell.col < 0)) {
+        throw new GuidedError('op "setFont": cells must be non-negative row/col addresses of a table.')
+      }
+      if (resolveElement(ctx, op).el.type !== 'table') throw new GuidedError('op "setFont": cells require a table element.')
+    }
     if (op.group) {
       const { index, slide } = resolveSlide(ctx, op)
       resolveGroup(op, index, slide.elements)
@@ -323,7 +336,7 @@ register({
       ok = setGroupChildFont(slide, groupId, id, font, sizeMap)
     } else {
       id = resolveElement(ctx, op).el.id
-      ok = setElementFont(slide, id, font, sizeMap)
+      ok = setElementFont(slide, id, font, sizeMap, op.cells as { row: number; col: number }[] | undefined)
     }
     if (!ok) {
       throw new GuidedError(`op "setFont": element "${id}" has no editable text to format.`)

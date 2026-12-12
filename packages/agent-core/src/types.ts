@@ -109,6 +109,8 @@ export interface WordPartEvidence {
 
 /** outcome of one tool execution */
 export interface ToolExecution {
+  /** URLs of public sources whose text was actually retrieved by a web tool. */
+  webSourceUrls?: string[]
   /** result text fed back to the model */
   output: string
   /** Bounded tool observations, sent to vision-capable model adapters, never persisted. */
@@ -116,7 +118,8 @@ export interface ToolExecution {
   isError?: boolean
   /** true when the tool changed the underlying artifact (document / sheet / deck) */
   mutated?: boolean
-  savedFile?: { path: string; sha256: string }
+  /** Host receipt for the persisted bytes. Verified read-back is recorded after artifact checks. */
+  savedFile?: { path: string; sha256: string; readBackVerified?: boolean }
   /** The Word writer observed no intervening user transaction while drafting. */
   exclusiveWordDraft?: boolean
   wordPart?: WordPartEvidence

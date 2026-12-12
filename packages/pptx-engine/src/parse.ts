@@ -414,6 +414,27 @@ function parseShapeFragment(
       // picture preview; otherwise keep the block byte-only (no chip, save replays it verbatim)
       const choicesRaw = node['mc:Choice']
       const choices: any[] = Array.isArray(choicesRaw) ? choicesRaw : choicesRaw ? [choicesRaw] : []
+      // A native equation choice is the editable content; a fallback picture/text
+      // can be stale. The semantic parse above already retained its math as raw runs.
+      for (const ch of choices) {
+        const raw = ch?.['p:sp']
+        const shape = Array.isArray(raw) ? raw[0] : raw
+        if (!shape) continue
+        const paragraphs = shape['p:txBody']?.['a:p']
+        const ps = Array.isArray(paragraphs) ? paragraphs : paragraphs ? [paragraphs] : []
+        if (
+          ps.some((p: any) => {
+            const r = p['a:r']
+            return (Array.isArray(r) ? r : r ? [r] : []).some((run: any) => {
+              // A self-closing/empty math placeholder has no editable equation;
+              // keep the visible fallback and its established formatting semantics.
+              const raw = run['@_gxRaw'] ? base64ToUtf8(String(run['@_gxRaw'])) : ''
+              return /<a14:m\b[^>]*>\s*<[^/]/.test(raw)
+            })
+          })
+        )
+          return parseSpShape(shape, anchor, ctx)
+      }
       for (const ch of choices) {
         const gfRaw = ch?.['p:graphicFrame']
         const gf = Array.isArray(gfRaw) ? gfRaw[0] : gfRaw

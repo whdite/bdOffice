@@ -16,6 +16,9 @@ export interface OpenFileResult {
   template?: boolean
   /** a document made in the app that no file holds yet: closing it asks to save */
   unsaved?: boolean
+  /** A read-only legacy source converted into an editable in-memory DOCX. */
+  importedFrom?: string
+  importWarnings?: string[]
 }
 
 /** Password-protected (ECMA-376 encrypted) docx: the renderer prompts for the
@@ -488,6 +491,7 @@ export interface DesktopApi {
   discardDocPasswordIntents(throughRevision: number): Promise<{ ok: boolean }>
   /** mark the renderer ready and consume a file passed by Finder/Explorer at launch */
   consumePendingOpenDocx(): Promise<OpenDocxResult>
+  reportOpenOutcome?(status: 'opened' | 'failed' | 'cancelled', detail?: string): void
   /** returns true when this tab was created via "New Document" and should start blank */
   consumeNewBlankDoc(): Promise<boolean>
   /** AI-authored content queued for this tab by create_document; one-shot, null when none */

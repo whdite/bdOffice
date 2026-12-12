@@ -1405,7 +1405,10 @@ const tabsApi: TabsApi = {
 contextBridge.exposeInMainWorld('aiOfficeTabs', tabsApi)
 
 // open documents dragged from the OS anywhere over Home or the tab strip
-installDropOpenBridge()
+installDropOpenBridge((target) => {
+  if (!(target instanceof Element)) return undefined
+  return target.closest('[data-file-drop-tab-id]')?.getAttribute('data-file-drop-tab-id') ?? undefined
+})
 
 contextBridge.exposeInMainWorld('editorApproval', {
   getMode: () => ipcRenderer.invoke('agent:editor-approval-mode'),

@@ -44,7 +44,8 @@
     "@genoffice/odf2ooxml": "*",
     "@rhwp/core": "0.8.7",
     "@genoffice/zip-gate": "*",
-    "@genoffice/ppt2pptx": "*"
+    "@genoffice/ppt2pptx": "*",
+    "@genoffice/file-parse": "*"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

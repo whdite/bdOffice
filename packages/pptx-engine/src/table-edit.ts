@@ -9,6 +9,8 @@
 import type { Slide } from './types'
 import { escapeXmlAttr } from './xml-utils'
 
+export type TableBorderPreset = 'all' | 'none' | 'horizontal' | 'headerBottom' | 'outer'
+
 /** Table style edit parameters (engine side of the IPC EditTableStyleOp) */
 export interface TableStyleEdit {
   /** Whole-block tblPr XML replacement applied directly (used for styleName presets) */
@@ -27,10 +29,10 @@ export interface TableStyleEdit {
   rtl?: boolean
   /** Shading color #RRGGBB or 'none' (<a:solidFill> / <a:noFill> per tc) */
   shadingColor?: string | null
-  /** Border color + width (all = all borders; none = clear) */
+  /** Border color + width ('all' | 'none' | 'horizontal' | 'headerBottom' | 'outer') */
   borderColor?: string | null
   borderWidthEmu?: number | null
-  borderPreset?: 'all' | 'none' | null
+  borderPreset?: TableBorderPreset | null
   /** Clear all tcPr direct fills/borders (what PowerPoint does when applying a gallery preset; otherwise direct cell formatting hides the style) */
   clearDirectFormatting?: boolean
   /** Cells the shading/border edit applies to, as (row, tc index); undefined = whole table */
@@ -305,7 +307,16 @@ function outsideLns(src: string, fn: (seg: string) => string): string {
   return out + fn(src.slice(cursor))
 }
 
-function applyTcPrEdit(inner: string, edit: TableStyleEdit): string {
+interface CellPos {
+  row: number
+  col: number
+  minRow: number
+  maxRow: number
+  minCol: number
+  maxCol: number
+}
+
+function applyTcPrEdit(inner: string, edit: TableStyleEdit, pos?: CellPos): string {
   if (edit.clearDirectFormatting) {
     inner = inner.replace(/<a:(solidFill|gradFill|pattFill|blipFill)(?:\s[^>]*)?>.*?<\/a:\1>/gs, '')
     inner = inner.replace(/<a:(noFill|grpFill)\/>/g, '')
@@ -343,32 +354,124 @@ function applyTcPrEdit(inner: string, edit: TableStyleEdit): string {
   if (edit.borderPreset !== undefined) {
     inner = inner.replace(/<a:(lnL|lnR|lnT|lnB)(?:\s[^>]*)?\/>/g, '')
     inner = inner.replace(/<a:(lnL|lnR|lnT|lnB)(?:\s[^>]*)?>.*?<\/a:\1>/gs, '')
-    if (edit.borderPreset === 'all' && edit.borderColor) {
+    const noLn = (tag: string) => `<${tag} w="0"><a:noFill/></${tag}>`
+    if (edit.borderPreset === 'none') {
+      inner = insertLns(noLn('a:lnL') + noLn('a:lnR') + noLn('a:lnT') + noLn('a:lnB'))
+    } else if (edit.borderPreset && edit.borderColor) {
       const c = edit.borderColor.replace('#', '').toUpperCase()
       const w = edit.borderWidthEmu ?? 12700
-      const lnXml = (tag: string) =>
-        `<${tag} w="${w}"><a:solidFill><a:srgbClr val="${c}"/></a:solidFill></${tag}>`
-      inner = insertLns(lnXml('a:lnL') + lnXml('a:lnR') + lnXml('a:lnT') + lnXml('a:lnB'))
-    } else if (edit.borderPreset === 'none') {
-      inner = insertLns(
-        '<a:lnL w="0"><a:noFill/></a:lnL><a:lnR w="0"><a:noFill/></a:lnR><a:lnT w="0"><a:noFill/></a:lnT><a:lnB w="0"><a:noFill/></a:lnB>',
-      )
+      const lnXml = (tag: string, width = w) =>
+        `<${tag} w="${width}"><a:solidFill><a:srgbClr val="${c}"/></a:solidFill></${tag}>`
+      if (edit.borderPreset === 'all') {
+        inner = insertLns(lnXml('a:lnL') + lnXml('a:lnR') + lnXml('a:lnT') + lnXml('a:lnB'))
+      } else if (edit.borderPreset === 'horizontal') {
+        // Minimalist row dividers: suppress vertical rules and draw crisp bottom rules per row.
+        inner = insertLns(noLn('a:lnL') + noLn('a:lnR') + noLn('a:lnT') + lnXml('a:lnB'))
+      } else if (edit.borderPreset === 'headerBottom') {
+        // Booktabs-style rule under header row and closing rule on the last row; no vertical rules.
+        const isHeader = !pos || pos.row === pos.minRow
+        const isLast = !pos || pos.row === pos.maxRow
+        const lnB = isHeader || isLast ? lnXml('a:lnB') : noLn('a:lnB')
+        inner = insertLns(noLn('a:lnL') + noLn('a:lnR') + noLn('a:lnT') + lnB)
+      } else if (edit.borderPreset === 'outer') {
+        const isLeft = !pos || pos.col === pos.minCol
+        const isRight = !pos || pos.col === pos.maxCol
+        const isTop = !pos || pos.row === pos.minRow
+        const isBottom = !pos || pos.row === pos.maxRow
+        inner = insertLns(
+          (isLeft ? lnXml('a:lnL') : noLn('a:lnL')) +
+            (isRight ? lnXml('a:lnR') : noLn('a:lnR')) +
+            (isTop ? lnXml('a:lnT') : noLn('a:lnT')) +
+            (isBottom ? lnXml('a:lnB') : noLn('a:lnB')),
+        )
+      }
     }
   }
   return inner
 }
 
-/** Patch the fill/borders of every <a:tcPr> in the XML. */
+/** Collect all non-nesting <tag> spans in [from, to). */
+function allSpans(
+  xml: string,
+  tag: string,
+  from = 0,
+  to = xml.length,
+): Array<{ start: number; end: number }> {
+  const spans: Array<{ start: number; end: number }> = []
+  const re = new RegExp(`<${tag}[\\s>]`, 'g')
+  re.lastIndex = from
+  let m: RegExpExecArray | null
+  while ((m = re.exec(xml)) !== null && m.index < to) {
+    const close = xml.indexOf(`</${tag}>`, m.index)
+    if (close < 0 || close + tag.length + 3 > to) break
+    const end = close + tag.length + 3
+    spans.push({ start: m.index, end })
+    re.lastIndex = end
+  }
+  return spans
+}
+
+/** Patch a single <a:tc> slice's <a:tcPr> (creating one when missing). */
+function patchSingleTcXml(tcXml: string, edit: TableStyleEdit, pos?: CellPos): string {
+  // Self-closing form first: in the paired form [^>]* also accepts the '/' of <a:tcPr/>,
+  // which would run on to a later </a:tcPr> and swallow intervening markup.
+  const m = /<a:tcPr([^>]*)\/>|<a:tcPr([^>]*)>(.*?)<\/a:tcPr>/s.exec(tcXml)
+  if (m) {
+    const inner = applyTcPrEdit(m[3] ?? '', edit, pos)
+    const attrs = m[1] ?? m[2] ?? ''
+    return (
+      tcXml.slice(0, m.index) + `<a:tcPr${attrs}>${inner}</a:tcPr>` + tcXml.slice(m.index + m[0].length)
+    )
+  }
+  // tcPr follows txBody in CT_TableCell
+  return tcXml.replace(/<\/a:tc>$/, `<a:tcPr>${applyTcPrEdit('', edit, pos)}</a:tcPr></a:tc>`)
+}
+
+/** Patch the fill/borders of every <a:tcPr> in the XML, with row/column awareness for directional border presets. */
 function patchAllTcPr(xml: string, edit: TableStyleEdit): string {
+  const trs = allSpans(xml, 'a:tr')
+  if (trs.length > 0) {
+    const totalRows = trs.length
+    const edits: Array<{ start: number; end: number; replacement: string }> = []
+    for (let r = 0; r < totalRows; r++) {
+      const tr = trs[r]!
+      const tcs = allSpans(xml, 'a:tc', tr.start, tr.end)
+      const totalCols = tcs.length
+      for (let c = 0; c < totalCols; c++) {
+        const tc = tcs[c]!
+        const pos: CellPos = {
+          row: r,
+          col: c,
+          minRow: 0,
+          maxRow: totalRows - 1,
+          minCol: 0,
+          maxCol: Math.max(0, totalCols - 1),
+        }
+        edits.push({
+          start: tc.start,
+          end: tc.end,
+          replacement: patchSingleTcXml(xml.slice(tc.start, tc.end), edit, pos),
+        })
+      }
+    }
+    if (edits.length > 0) {
+      const out: string[] = []
+      let cursor = 0
+      for (const e of edits) {
+        out.push(xml.slice(cursor, e.start), e.replacement)
+        cursor = e.end
+      }
+      out.push(xml.slice(cursor))
+      return out.join('')
+    }
+  }
+  // Fallback for minimal XML fragments without <a:tr>/<a:tc> wrappers
   const out: string[] = []
   let cursor = 0
-  // self-closing first: [^>]* in the paired form would also accept the '/' of <a:tcPr/> and run
-  // on to some later cell's </a:tcPr>, swallowing the cells in between
   const re = /<a:tcPr([^>]*)\/>|<a:tcPr([^>]*)>(.*?)<\/a:tcPr>/gs
   let m: RegExpExecArray | null
   while ((m = re.exec(xml)) !== null) {
     out.push(xml.slice(cursor, m.index))
-    // Existing children (non-self-closing form)
     const inner = applyTcPrEdit(m[3] ?? '', edit)
     const attrs = m[1] ?? m[2] ?? ''
     out.push(`<a:tcPr${attrs}>${inner}</a:tcPr>`)
@@ -403,31 +506,27 @@ function nthSpan(
 
 /** Patch the fill/borders of the <a:tcPr> of just the cells in edit.cells (creating a tcPr when a cell has none). */
 function patchCellsTcPr(xml: string, edit: TableStyleEdit): string {
+  const valid = edit.cells!.filter((c) => c.row >= 0 && c.col >= 0)
+  if (valid.length === 0) return xml
+  let minRow = Infinity
+  let maxRow = -Infinity
+  let minCol = Infinity
+  let maxCol = -Infinity
+  for (const c of valid) {
+    if (c.row < minRow) minRow = c.row
+    if (c.row > maxRow) maxRow = c.row
+    if (c.col < minCol) minCol = c.col
+    if (c.col > maxCol) maxCol = c.col
+  }
   // Back to front so earlier spans stay valid while splicing
-  const cells = [...edit.cells!].sort((a, b) => b.row - a.row || b.col - a.col)
+  const cells = [...valid].sort((a, b) => b.row - a.row || b.col - a.col)
   for (const { row, col } of cells) {
-    if (row < 0 || col < 0) continue
     const tr = nthSpan(xml, 'a:tr', row)
     if (!tr) continue
     const tc = nthSpan(xml, 'a:tc', col, tr.start, tr.end)
     if (!tc) continue
-    let tcXml = xml.slice(tc.start, tc.end)
-    // Self-closing form first, for the same reason as patchAllTcPr above: in the
-    // paired form [^>]* also accepts the '/' of <a:tcPr/>, so the lazy body would run
-    // on to the next </a:tcPr> — the one belonging to a nested table's cell — and the
-    // outer cell's <a:txBody>/<a:tbl> would be swallowed and rewritten.
-    const m = /<a:tcPr([^>]*)\/>|<a:tcPr([^>]*)>(.*?)<\/a:tcPr>/s.exec(tcXml)
-    if (m) {
-      const inner = applyTcPrEdit(m[3] ?? '', edit)
-      const attrs = m[1] ?? m[2] ?? ''
-      tcXml =
-        tcXml.slice(0, m.index) +
-        `<a:tcPr${attrs}>${inner}</a:tcPr>` +
-        tcXml.slice(m.index + m[0].length)
-    } else {
-      // tcPr follows txBody in CT_TableCell
-      tcXml = tcXml.replace(/<\/a:tc>$/, `<a:tcPr>${applyTcPrEdit('', edit)}</a:tcPr></a:tc>`)
-    }
+    const pos: CellPos = { row, col, minRow, maxRow, minCol, maxCol }
+    const tcXml = patchSingleTcXml(xml.slice(tc.start, tc.end), edit, pos)
     xml = xml.slice(0, tc.start) + tcXml + xml.slice(tc.end)
   }
   return xml

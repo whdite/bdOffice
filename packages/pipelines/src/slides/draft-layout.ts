@@ -5,10 +5,21 @@ import {
   getSlideTemplate,
   selectSlideTemplate,
   slideTemplateGuide,
+  SLIDE_TEMPLATE_IDS,
   type SlideTemplateId,
 } from './template-library'
+import {
+  getSlideResource,
+  listVisualSlideTemplates,
+  PPT_MASTER_EXAMPLE_TEMPLATES,
+  PPT_MASTER_STYLE_EXAMPLES,
+  type SlideVisualTheme,
+  type VisualSlideTemplate,
+} from './ppt-master-resources'
+import type { UserSlideTemplate } from './user-template-contract'
 export * from './template-library'
 export * from './ppt-master-resources'
+export * from './visual-theme'
 
 export type DraftSlideTheme = SlideTemplateId
 
@@ -342,4 +353,239 @@ export function renderDraftSlide(
     })
   }
   return cannotFit ? undefined : { background: dark ? c.ink : c.paper, elements }
+}
+
+export type VisualTemplateLayer = 'base' | 'style' | 'design'
+export interface TemplateLayerSelection {
+  baseId: string | null
+  styleId: string | null
+  designId: string | null
+}
+export const EMPTY_TEMPLATE_LAYERS: TemplateLayerSelection = {
+  baseId: null,
+  styleId: null,
+  designId: null,
+}
+export interface LayeredVisualTemplate extends Omit<VisualSlideTemplate, 'kind' | 'fit'> {
+  kind: VisualSlideTemplate['kind'] | 'builtin' | 'style' | 'example' | 'user'
+  fit: VisualSlideTemplate['fit'] | 'source'
+  layer: VisualTemplateLayer
+  nameZh?: string
+  category?: string
+  exampleTitle?: string
+  coverPageId: string
+  theme?: SlideVisualTheme
+  sourcePath?: string
+}
+
+export function userTemplateReference(template: UserSlideTemplate): LayeredVisualTemplate {
+  const pages = template.layouts.map((layout) => ({
+    id: template.id + '/' + layout.id,
+    name: layout.name,
+    previewAvailable: true,
+  }))
+  return {
+    id: template.id,
+    name: template.name,
+    description: template.format.toUpperCase(),
+    kind: 'user',
+    layer: 'base',
+    canvas: template.canvas,
+    fit: 'source',
+    pages,
+    pageCount: pages.length,
+    coverPageId:
+      pages[template.layouts.findIndex((layout) => layout.role === 'cover')]?.id ?? pages[0]!.id,
+  }
+}
+export type TemplateChoiceSummary = Pick<
+  LayeredVisualTemplate,
+  'id' | 'name' | 'nameZh' | 'kind' | 'canvas' | 'fit'
+>
+/** Lightweight, file-like template attachment. No thumbnail, SVG or template
+ * source contents are included in the prompt or chat history. */
+export interface VisualTemplateReference extends TemplateChoiceSummary {
+  layer: VisualTemplateLayer
+}
+export const MAX_VISUAL_TEMPLATE_REFS = 24
+export function toVisualTemplateReference(item: LayeredVisualTemplate): VisualTemplateReference {
+  return {
+    id: item.id,
+    layer: item.layer,
+    name: item.name,
+    ...(item.nameZh ? { nameZh: item.nameZh } : {}),
+    kind: item.kind,
+    canvas: item.canvas,
+    fit: item.fit,
+  }
+}
+export interface ResolvedTemplateLayers {
+  base: TemplateChoiceSummary | null
+  style: TemplateChoiceSummary | null
+  design: TemplateChoiceSummary | null
+  layoutResourceId?: string
+  builtinTemplateId?: SlideTemplateId
+  userTemplateId?: string
+  resourceIds: string[]
+  visualTheme?: SlideVisualTheme
+  references: VisualTemplateReference[]
+  supplementalBuiltinIds?: SlideTemplateId[]
+}
+
+let layeredCatalogue: Promise<Record<VisualTemplateLayer, LayeredVisualTemplate[]>> | undefined
+export function listVisualTemplateLayers() {
+  return (layeredCatalogue ??= (async () => {
+    const native: LayeredVisualTemplate[] = (await listVisualSlideTemplates()).map((t) => ({
+      ...t,
+      layer: 'base',
+      coverPageId: t.pages[0]!.id,
+      category: t.kind === 'deck' ? 'brand' : 'layout',
+    }))
+    const builtin: LayeredVisualTemplate[] = SLIDE_TEMPLATE_IDS.map((id) => {
+      const t = getSlideTemplate(id)!
+      const pages = t.preferredLayouts.map((role) => {
+        const layout = getSlideLayout(role)!
+        return { id: `builtin:${id}/${role}`, name: layout.name, previewAvailable: true }
+      })
+      return {
+        id: `builtin:${id}`,
+        kind: 'builtin',
+        layer: 'base',
+        name: t.name,
+        nameZh: t.nameZh,
+        category: 'builtin',
+        description: t.description,
+        pageCount: pages.length,
+        pages,
+        canvas: { width: 1280, height: 720 },
+        fit: 'native-16:9',
+        coverPageId: pages.find((p) => p.id.endsWith('/cover'))?.id ?? pages[0]!.id,
+      }
+    })
+    const designs: LayeredVisualTemplate[] = PPT_MASTER_EXAMPLE_TEMPLATES.map((t) => ({
+      ...t,
+      layer: 'design',
+      description: `${t.name} · ${t.pageCount} reusable example-derived layouts`,
+    }))
+    const styles: LayeredVisualTemplate[] = []
+    for (const [id, exampleId] of Object.entries(PPT_MASTER_STYLE_EXAMPLES)) {
+      const example = designs.find((t) => t.id === exampleId)
+      const detail = await getSlideResource(id)
+      if (!example || !detail || !('description' in detail))
+        throw new Error('Missing visual style example: ' + id)
+      styles.push({
+        id,
+        kind: 'style',
+        layer: 'style',
+        name: detail.name,
+        description: detail.description,
+        category: example.category,
+        exampleTitle: example.exampleTitle,
+        canvas: example.canvas,
+        fit: example.fit,
+        pages: example.pages,
+        pageCount: example.pageCount,
+        coverPageId: example.coverPageId,
+        theme: example.theme,
+        sourcePath: example.sourcePath,
+      })
+    }
+    return { base: [...native, ...builtin], style: styles, design: designs }
+  })())
+}
+
+/** The layers are independently selected. An explicit base owns geometry;
+ * otherwise a selected case owns geometry. Explicit style outranks case
+ * styling, while a case can still supply supplementary native page layouts. */
+export async function resolveVisualTemplateLayers(
+  selection: TemplateLayerSelection,
+  userTemplates: readonly UserSlideTemplate[] = [],
+): Promise<ResolvedTemplateLayers | null> {
+  const library = await listVisualTemplateLayers()
+  const base = selection.baseId
+    ? [...library.base, ...userTemplates.map(userTemplateReference)].find(
+        (t) => t.id === selection.baseId,
+      )
+    : undefined
+  const style = selection.styleId
+    ? library.style.find((t) => t.id === selection.styleId)
+    : undefined
+  const design = selection.designId
+    ? library.design.find((t) => t.id === selection.designId)
+    : undefined
+  if (
+    (selection.baseId && !base) ||
+    (selection.styleId && !style) ||
+    (selection.designId && !design)
+  )
+    return null
+  return resolveVisualTemplateReferences(
+    [base?.id, style?.id, design?.id].filter((id): id is string => !!id),
+    userTemplates,
+  )
+}
+
+/** Resolve several user-attached references in their chosen order. First in
+ * each layer is primary; further references are supplementary, never an
+ * implicit override of the user's selected geometry or palette. */
+export async function resolveVisualTemplateReferences(
+  ids: readonly string[],
+  userTemplates: readonly UserSlideTemplate[] = [],
+): Promise<ResolvedTemplateLayers | null> {
+  const library = await listVisualTemplateLayers()
+  const all = [
+    ...library.base,
+    ...library.style,
+    ...library.design,
+    ...userTemplates.map(userTemplateReference),
+  ]
+  const unique = [...new Set(ids)]
+  if (unique.length > MAX_VISUAL_TEMPLATE_REFS) return null
+  const selected = unique.map((id) => all.find((t) => t.id === id))
+  if (selected.some((t) => !t)) return null
+  const items = selected as LayeredVisualTemplate[]
+  const references = items.map(toVisualTemplateReference)
+  const base = items.find((t) => t.layer === 'base')
+  const style = items.find((t) => t.layer === 'style')
+  const design = items.find((t) => t.layer === 'design')
+  const summary = (t: LayeredVisualTemplate | undefined): TemplateChoiceSummary | null =>
+    t ? toVisualTemplateReference(t) : null
+  const builtinTemplateId =
+    base?.kind === 'builtin' ? getSlideTemplate(base.id.slice('builtin:'.length))?.id : undefined
+  const userTemplateId = base?.kind === 'user' ? base.id : undefined
+  const layoutResourceId =
+    base && (base.kind === 'layout' || base.kind === 'deck')
+      ? base.id
+      : !base
+        ? design?.id
+        : undefined
+  const resourceIds = [
+    ...new Set(
+      [
+        layoutResourceId,
+        style?.id,
+        design?.id,
+        ...items.filter((t) => t.kind !== 'builtin' && t.kind !== 'user').map((t) => t.id),
+      ].filter((v): v is string => !!v),
+    ),
+  ]
+  const visualTheme = style?.theme ?? design?.theme
+  const supplementalBuiltinIds = items
+    .filter((t) => t.kind === 'builtin' && t.id !== base?.id)
+    .flatMap((t) => {
+      const id = getSlideTemplate(t.id.slice('builtin:'.length))?.id
+      return id ? [id] : []
+    })
+  return {
+    base: summary(base),
+    style: summary(style),
+    design: summary(design),
+    resourceIds,
+    references,
+    ...(supplementalBuiltinIds.length ? { supplementalBuiltinIds } : {}),
+    ...(layoutResourceId ? { layoutResourceId } : {}),
+    ...(builtinTemplateId ? { builtinTemplateId } : {}),
+    ...(userTemplateId ? { userTemplateId } : {}),
+    ...(visualTheme ? { visualTheme } : {}),
+  }
 }

@@ -50,6 +50,7 @@ export {
   editorHarnessPrompt,
   editorHarnessTools,
   verifyEditorResponse,
+  verifyWebEvidence,
 } from './editor-harness'
 export type { EditorHarnessKind } from './editor-harness'
 export { withAttachedSkills, type AttachedSkill } from './attached-skills'
@@ -105,6 +106,7 @@ export type {
   AgentContextUsage,
   AgentLoopEvents,
   AgentLoopOptions,
+  AgentRunOptions,
   AgentRunResult,
   CompactionOptions,
   ToolExecutedEvent,

@@ -121,28 +121,30 @@ Sets one column's width in EMU.
 
 ### setTableStyle
 
-`{styleName} | {styleId?,firstRow?,lastRow?,firstCol?,lastCol?,bandRow?,bandCol?,keepFormatting?,shadingColor?,borderColor?,borderWidthPt?,borderPreset?}`
+`{styleName} | {styleId?,firstRow?,lastRow?,firstCol?,lastCol?,bandRow?,bandCol?,keepFormatting?,shadingColor?,borderColor?,borderWidthPt?,borderPreset?,cells?}`
 
-Restyles the whole table: apply one fixed-color preset by `styleName`, pick one
-of PowerPoint's 74 built-in styles by `styleId` (gallery name such as
-`"Medium Style 2 - Accent 1"` or its GUID; they follow the deck's theme
-colors), or change individual region flags, cell shading and border lines. A
-preset wins over the other fields; a preset or `styleId` clears direct cell
-fills and borders like PowerPoint's style gallery (`keepFormatting: true`
-keeps them). `slides read` shows a table's current `style`.
+Restyles the whole table (or a `cells` subset for shading and borders): apply
+one fixed-color preset by `styleName`, pick one of PowerPoint's 74 built-in
+styles by `styleId` (gallery name such as `"Medium Style 2 - Accent 1"` or its
+GUID; they follow the deck's theme colors), or change individual region flags,
+cell shading and border lines. A preset wins over the other fields; a preset or
+`styleId` clears direct cell fills and borders like PowerPoint's style gallery
+(`keepFormatting: true` keeps them). `slides read` shows a table's current
+`style`.
 
-| Field                               | Type                  | Notes                                                                                                                                                                                                                                          |
-| ----------------------------------- | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| styleName                           | string                | `none`, `lightGrid`, `zebraBlue`, `zebraGray`, `headerDarkBlue`, `headerOrange`, `noBorder`, `fullBorder`                                                                                                                                      |
-| styleId                             | string                | Built-in gallery name or `{GUID}`: `No Style, No Grid`, `No Style, Table Grid`, `Themed Style 1/2 - Accent N`, `Light Style 1/2/3 [- Accent N]`, `Medium Style 1/2/3/4 [- Accent N]`, `Dark Style 1 [- Accent N]`, `Dark Style 2 [- Accent N]` |
-| firstRow                            | boolean               | Header-row emphasis                                                                                                                                                                                                                            |
-| lastRow, firstCol, lastCol, bandCol | boolean               | Total row, first/last column emphasis, banded columns                                                                                                                                                                                          |
-| bandRow                             | boolean               | Banded rows                                                                                                                                                                                                                                    |
-| keepFormatting                      | boolean               | With `styleId`: keep direct cell fills/borders instead of clearing them                                                                                                                                                                        |
-| shadingColor                        | `#RRGGBB` or `"none"` | Cell fill for every cell                                                                                                                                                                                                                       |
-| borderColor                         | `#RRGGBB`             | Border line color                                                                                                                                                                                                                              |
-| borderWidthPt                       | number (pt)           | Border line width; 0 < pt <= 1584                                                                                                                                                                                                              |
-| borderPreset                        | `"all"` or `"none"`   | Draw all border lines, or clear them                                                                                                                                                                                                           |
+| Field                               | Type                                                               | Notes                                                                                                                                                                                                                                          |
+| ----------------------------------- | ------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| styleName                           | string                                                             | `none`, `lightGrid`, `zebraBlue`, `zebraGray`, `headerDarkBlue`, `headerOrange`, `noBorder`, `fullBorder`                                                                                                                                      |
+| styleId                             | string                                                             | Built-in gallery name or `{GUID}`: `No Style, No Grid`, `No Style, Table Grid`, `Themed Style 1/2 - Accent N`, `Light Style 1/2/3 [- Accent N]`, `Medium Style 1/2/3/4 [- Accent N]`, `Dark Style 1 [- Accent N]`, `Dark Style 2 [- Accent N]` |
+| firstRow                            | boolean                                                            | Header-row emphasis                                                                                                                                                                                                                            |
+| lastRow, firstCol, lastCol, bandCol | boolean                                                            | Total row, first/last column emphasis, banded columns                                                                                                                                                                                          |
+| bandRow                             | boolean                                                            | Banded rows                                                                                                                                                                                                                                    |
+| keepFormatting                      | boolean                                                            | With `styleId`: keep direct cell fills/borders instead of clearing them                                                                                                                                                                        |
+| shadingColor                        | `#RRGGBB` or `"none"`                                              | Cell fill for targeted cells (whole table when `cells` is omitted)                                                                                                                                                                             |
+| borderColor                         | `#RRGGBB`                                                          | Border line color                                                                                                                                                                                                                              |
+| borderWidthPt                       | number (pt)                                                        | Border line width; 0 < pt <= 1584                                                                                                                                                                                                              |
+| borderPreset                        | `"all"` / `"none"` / `"horizontal"` / `"headerBottom"` / `"outer"` | Draw all lines, clear all, horizontal row dividers only, header/bottom rules only, or outer frame only                                                                                                                                         |
+| cells                               | array of `{row, col}`                                              | Optional 0-based cell subset for `shadingColor` and border edits                                                                                                                                                                               |
 
 ```json
 { "op": "setTableStyle", "target": { "slide": 0, "el": "e_TABLE" }, "styleName": "zebraBlue" }

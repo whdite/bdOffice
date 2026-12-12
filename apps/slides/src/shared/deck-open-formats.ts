@@ -5,7 +5,9 @@
  * instead of drifting apart.
  */
 
-export const OPENABLE_DECK_EXTENSIONS = ['pptx', 'ppt', 'odp', 'otp'] as const
+import { extensionsForEditor } from '@genoffice/file-parse/file-types'
+
+export const OPENABLE_DECK_EXTENSIONS = extensionsForEditor('slides')
 
 const OPENABLE_DECK_PATTERN = new RegExp(`\\.(${OPENABLE_DECK_EXTENSIONS.join('|')})$`, 'i')
 

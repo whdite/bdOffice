@@ -51,6 +51,8 @@ export function mapScriptOps(opened: OpenedPptx, req: ApplyEditScriptOp): Op[] {
       }
     } else if (e.kind === 'fill') {
       ops.push({ op: 'setFill', target: target(e.id), fill: e.fill, ...grp })
+    } else if (e.kind === 'reorder') {
+      ops.push({ op: 'reorderElement', target: target(e.id), dir: e.direction })
     } else {
       ops.push({
         op: 'setStroke',

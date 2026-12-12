@@ -521,7 +521,7 @@ register({
       resolveGroup(op, index, slide.elements)
       return
     }
-    resolveElement(ctx, op, { types: ['text', 'shape'] })
+    resolveElement(ctx, op, { types: ['text', 'shape', 'picture'] })
   },
   apply(op, ctx): OpRecord {
     const path = op.path as CustGeomPath
@@ -531,12 +531,12 @@ register({
       const id = resolveGroupChildId(slide, groupId, String(op.target?.el ?? ''))
       if (!setGroupChildShapeCustomGeometry(slide, groupId, id, path)) {
         throw new GuidedError(
-          `op "setShapeCustomGeometry": no shape child "${id}" in group "${groupId}".`,
+          `op "setShapeCustomGeometry": no shape or picture child "${id}" in group "${groupId}".`,
         )
       }
       return { op, after: path }
     }
-    const { slide, el } = resolveElement(ctx, op, { types: ['text', 'shape'] })
+    const { slide, el } = resolveElement(ctx, op, { types: ['text', 'shape', 'picture'] })
     if (!setShapeCustomGeometry(slide, el.id, path)) {
       throw new GuidedError(`op "setShapeCustomGeometry": element "${el.id}" has no geometry.`)
     }

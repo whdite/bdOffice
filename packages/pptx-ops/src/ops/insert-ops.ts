@@ -14,6 +14,10 @@ import {
   addSmartArt,
   addTable,
   clearNarration,
+  editTableCellText,
+  editTableStyle,
+  EMU_PER_PT,
+  isPresetShapeType,
   MAX_INSERT_TABLE_DIM,
   pasteElements,
   replacePictureBytes,
@@ -24,6 +28,7 @@ import {
   type NewElementOptions,
   type NewTableOptions,
   type Paragraph,
+  type TableBorderPreset,
 } from '@genoffice/pptx-engine'
 import {
   coerceBytes,
@@ -151,6 +156,25 @@ register({
     if (typeof op.ext !== 'string' || !op.ext) {
       throw new GuidedError('op "addPicture" needs "ext": the image extension (png/jpg/…).')
     }
+    if (op.presetGeometry !== undefined) {
+      if (typeof op.presetGeometry !== 'string' || !isPresetShapeType(op.presetGeometry)) {
+        throw new GuidedError(
+          `op "addPicture": invalid "presetGeometry" ${JSON.stringify(op.presetGeometry)} (e.g. "rect", "roundRect", "ellipse", "hexagon").`,
+        )
+      }
+    }
+    if (op.adjustments !== undefined) {
+      if (
+        typeof op.adjustments !== 'object' ||
+        op.adjustments === null ||
+        Array.isArray(op.adjustments) ||
+        Object.values(op.adjustments).some((v) => typeof v !== 'number' || !Number.isFinite(v))
+      ) {
+        throw new GuidedError(
+          'op "addPicture": "adjustments" must map avLst guide names to finite numbers, e.g. {adj: 16667}.',
+        )
+      }
+    }
   },
   apply(op, ctx): OpRecord {
     const { slide } = resolveSlide(ctx, op)
@@ -160,6 +184,8 @@ register({
       offset: reqRect(op),
       ...(typeof op.name === 'string' && op.name ? { name: op.name } : {}),
       ...(typeof op.descr === 'string' && op.descr ? { descr: op.descr } : {}),
+      ...(typeof op.presetGeometry === 'string' ? { presetGeometry: op.presetGeometry } : {}),
+      ...(op.adjustments ? { adjustments: op.adjustments as Record<string, number> } : {}),
     })
     if (!el) {
       throw new GuidedError(
@@ -201,6 +227,51 @@ register({
 })
 
 // ── addTable / addChart / addSmartArt ───────────────────────────────────
+const ADD_TABLE_BORDER_PRESETS = new Set<TableBorderPreset>([
+  'all',
+  'none',
+  'horizontal',
+  'headerBottom',
+  'outer',
+])
+const HEX6_RE = /^#[0-9A-Fa-f]{6}$/
+
+function parseAddTableCells(raw: unknown): string[][] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_INSERT_TABLE_DIM) {
+    throw new GuidedError(
+      `op "addTable": "cells" must be a non-empty 2D rectangular array (at most ${MAX_INSERT_TABLE_DIM} rows).`,
+    )
+  }
+  const firstRow = raw[0]
+  if (!Array.isArray(firstRow) || firstRow.length === 0 || firstRow.length > MAX_INSERT_TABLE_DIM) {
+    throw new GuidedError(
+      `op "addTable": "cells" rows must be non-empty arrays (at most ${MAX_INSERT_TABLE_DIM} columns).`,
+    )
+  }
+  const cols = firstRow.length
+  return raw.map((row, r) => {
+    if (!Array.isArray(row) || row.length !== cols) {
+      throw new GuidedError(
+        `op "addTable": "cells[${r}]" must be an array of length ${cols} (rectangular grid).`,
+      )
+    }
+    return row.map((v, c) => {
+      if (typeof v === 'string') return v
+      if (typeof v === 'number' && Number.isFinite(v)) return String(v)
+      throw new GuidedError(
+        `op "addTable": "cells[${r}][${c}]" must be a string or finite number.`,
+      )
+    })
+  })
+}
+
+function inferCellLang(text: string): string | undefined {
+  if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)) return 'ja-JP'
+  if (/\p{Script=Hangul}/u.test(text)) return 'ko-KR'
+  if (/\p{Script=Han}/u.test(text)) return 'zh-CN'
+  return undefined
+}
+
 register({
   name: 'addTable',
   validate(op, ctx) {
@@ -208,10 +279,30 @@ register({
     reqRect(op)
     const dimOk = (n: unknown): n is number =>
       Number.isInteger(n) && (n as number) >= 1 && (n as number) <= MAX_INSERT_TABLE_DIM
-    if (!dimOk(op.rows) || !dimOk(op.cols)) {
-      throw new GuidedError(
-        `op "addTable" needs integer "rows" and "cols" (1..${MAX_INSERT_TABLE_DIM}).`,
-      )
+    let rows: number
+    let cols: number
+    if (op.cells !== undefined) {
+      const cells = parseAddTableCells(op.cells)
+      if (op.rows !== undefined && op.rows !== cells.length) {
+        throw new GuidedError(
+          `op "addTable": "rows" (${String(op.rows)}) must match cells.length (${cells.length}).`,
+        )
+      }
+      if (op.cols !== undefined && op.cols !== cells[0]!.length) {
+        throw new GuidedError(
+          `op "addTable": "cols" (${String(op.cols)}) must match cells[0].length (${cells[0]!.length}).`,
+        )
+      }
+      rows = cells.length
+      cols = cells[0]!.length
+    } else {
+      if (!dimOk(op.rows) || !dimOk(op.cols)) {
+        throw new GuidedError(
+          `op "addTable" needs integer "rows" and "cols" (1..${MAX_INSERT_TABLE_DIM}).`,
+        )
+      }
+      rows = op.rows
+      cols = op.cols
     }
     const reqEmuList = (key: 'colWidthsEmu' | 'rowHeightsEmu', count: number, dim: string) => {
       const v = op[key]
@@ -226,25 +317,117 @@ register({
         )
       }
     }
-    reqEmuList('colWidthsEmu', Math.floor(op.cols), 'column')
-    reqEmuList('rowHeightsEmu', Math.floor(op.rows), 'row')
+    reqEmuList('colWidthsEmu', cols, 'column')
+    reqEmuList('rowHeightsEmu', rows, 'row')
     if (op.cellProps !== undefined && !Array.isArray(op.cellProps)) {
       throw new GuidedError(
         'op "addTable": "cellProps" must be a row-major array of per-cell {gridSpan?,rowSpan?,hMerge?,vMerge?,anchor?}.',
       )
     }
+    for (const key of ['headerFill', 'headerColor', 'bodyFill', 'bodyColor', 'borderColor'] as const) {
+      if (op[key] !== undefined && (typeof op[key] !== 'string' || !HEX6_RE.test(op[key].trim()))) {
+        throw new GuidedError(`op "addTable": "${key}" must be #RRGGBB.`)
+      }
+    }
+    if (op.sizePt !== undefined) {
+      requireFinite(op.sizePt, 'addTable', 'sizePt')
+      if (op.sizePt < 4 || op.sizePt > 144) {
+        throw new GuidedError('op "addTable": "sizePt" must be between 4 and 144.')
+      }
+    }
+    if (op.borderWidthPt !== undefined) {
+      requireFinite(op.borderWidthPt, 'addTable', 'borderWidthPt')
+      if (op.borderWidthPt <= 0 || op.borderWidthPt > 1584) {
+        throw new GuidedError('op "addTable": "borderWidthPt" must be > 0 and <= 1584.')
+      }
+    }
+    if (
+      op.borderPreset !== undefined &&
+      !ADD_TABLE_BORDER_PRESETS.has(op.borderPreset as TableBorderPreset)
+    ) {
+      throw new GuidedError(
+        'op "addTable": "borderPreset" must be "all", "none", "horizontal", "headerBottom", or "outer".',
+      )
+    }
   },
   apply(op, ctx): OpRecord {
     const { index } = resolveSlide(ctx, op)
+    const cells = op.cells !== undefined ? parseAddTableCells(op.cells) : undefined
+    const rows = cells ? cells.length : (op.rows as number)
+    const cols = cells ? cells[0]!.length : (op.cols as number)
     const r = addTable(ctx.opened, index, {
-      rows: op.rows as number,
-      cols: op.cols as number,
+      rows,
+      cols,
       offset: reqRect(op),
       ...(op.colWidthsEmu ? { colWidthsEmu: op.colWidthsEmu as number[] } : {}),
       ...(op.rowHeightsEmu ? { rowHeightsEmu: op.rowHeightsEmu as number[] } : {}),
       ...(op.cellProps ? { cellProps: op.cellProps as NewTableOptions['cellProps'] } : {}),
     })
     if (!r) throw new GuidedError('op "addTable": the table could not be inserted.')
+    const slide = r.slide
+    const hasHeader = op.header !== false
+    if (cells) {
+      const font = typeof op.font === 'string' && op.font.trim() ? op.font.trim() : undefined
+      const sizePt = typeof op.sizePt === 'number' ? op.sizePt : 13
+      const headerColor =
+        typeof op.headerColor === 'string' ? op.headerColor.trim() : undefined
+      const bodyColor = typeof op.bodyColor === 'string' ? op.bodyColor.trim() : undefined
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols; col++) {
+          const text = cells[row]![col]!
+          const isHeader = hasHeader && row === 0
+          const lang = inferCellLang(text)
+          const color = isHeader ? headerColor : bodyColor
+          editTableCellText(slide, r.elementId, row, col, [
+            {
+              runs: [
+                {
+                  text,
+                  fontSize: sizePt,
+                  ...(isHeader ? { bold: true } : {}),
+                  ...(color ? { color } : {}),
+                  ...(font ? { fontFamily: font, latinFont: font, eaFont: font } : {}),
+                  ...(lang ? { lang } : {}),
+                },
+              ],
+              ...(lang ? { eaLnBrk: true, hangingPunct: false } : {}),
+            },
+          ])
+        }
+      }
+    }
+    const wantsStyle =
+      op.headerFill !== undefined ||
+      op.bodyFill !== undefined ||
+      op.borderPreset !== undefined ||
+      op.borderColor !== undefined ||
+      op.borderWidthPt !== undefined ||
+      op.header === false
+    if (wantsStyle) {
+      const borderPreset =
+        (op.borderPreset as TableBorderPreset | undefined) ??
+        (op.borderColor !== undefined || op.borderWidthPt !== undefined ? 'horizontal' : undefined)
+      editTableStyle(slide, r.elementId, {
+        firstRow: hasHeader,
+        bandRow: false,
+        ...(typeof op.bodyFill === 'string' ? { shadingColor: op.bodyFill.trim() } : {}),
+        ...(borderPreset ? { borderPreset } : {}),
+        ...(typeof op.borderColor === 'string'
+          ? { borderColor: op.borderColor.trim() }
+          : borderPreset && borderPreset !== 'none'
+            ? { borderColor: '#CBD5E1' }
+            : {}),
+        ...(typeof op.borderWidthPt === 'number'
+          ? { borderWidthEmu: Math.round(op.borderWidthPt * EMU_PER_PT) }
+          : {}),
+      })
+      if (hasHeader && typeof op.headerFill === 'string') {
+        editTableStyle(slide, r.elementId, {
+          shadingColor: op.headerFill.trim(),
+          cells: Array.from({ length: cols }, (_, col) => ({ row: 0, col })),
+        })
+      }
+    }
     return { op, created: [r.elementId] }
   },
 })

@@ -5,10 +5,12 @@ export interface ExecutedToolCall {
   name: string
   /** false when the execution returned an error result */
   ok: boolean
+  webSourceUrls?: string[]
   /** Actual artifact changes (including a partially failed operation). */
   mutated?: boolean
   externalEffect?: import('./tool-capability').ToolEffect
   placedImage?: boolean
+  savedFile?: ToolExecution['savedFile']
   wordPart?: import('./types').WordPartEvidence
   effect?: import('./tool-capability').ToolEffect
   /** Explicit host denial, never model-supplied authorization. */
@@ -47,7 +49,10 @@ export interface AgentSkill {
   /** Version-bound persistence check for hosts without a durable task executor. */
   checkSaved?(instruction: string): Promise<boolean | undefined>
   /** A receipt-backed fallback replaces a claim that still fails after the one correction. */
-  verifyResponse?(finalText: string, executed: readonly ExecutedToolCall[]): string | { correction: string; fallback: string } | null
+  verifyResponse?(
+    finalText: string,
+    executed: readonly ExecutedToolCall[],
+  ): string | { correction: string; fallback: string } | null
 }
 
 /**

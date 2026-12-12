@@ -12,6 +12,7 @@ import { isTiffMime, tiffToDataUrlAsync } from './tiff'
 import { readKeyCustomizations } from './key-customizations'
 import { ommlEndsWithBreak, ommlFragmentsOf, ommlToLatex, ommlToMathML } from './math'
 import { isMathTypeProgId, oleBytesToOmml } from './mtef'
+import { equationNumberFields, mayHaveMathTypeNumbering } from './equation-number-fields'
 import { readMathPr, type MathLimits, type MathPr } from './math-pr'
 import { splitXmlChildren } from './generate'
 import { dropStoryOwnedRecords, readPropChangeXml, readTrackedChangeRecords } from './revision-xml'
@@ -90,7 +91,6 @@ import type {
   RevisionInfo,
   RuleOverlay,
   Run,
-  RunOpenType,
   SectionSettings,
   SourceInfo,
   StrayIndent,
@@ -114,6 +114,7 @@ import {
   readWatermarkShape,
   readWatermarkText,
 } from './watermark'
+import { pictureParagraphRevision } from './picture-paragraph-revision'
 import {
   attrsOf,
   boolProp,
@@ -289,6 +290,7 @@ import {
   parseNumbering,
   parseProtection,
   parseRels,
+  parseRemoveDateAndTime,
   parseRemovePersonalInfo,
   parseWriteProtection,
   resolveMainDocumentPath,
@@ -305,7 +307,7 @@ import {
   rowGridEdges,
   tableWidthFields,
 } from './table-widths'
-import { paraCsFormat, parseStyles, runBorderOf } from './parse-styles'
+import { paraCsFormat, parseStyles, runBorderOf, w14OpenTypeOf } from './parse-styles'
 import {
   VML_PICT_RID_RE,
   VML_WORDART_RE,
@@ -470,6 +472,7 @@ export async function parseDocx(
   const protection = await parseProtection(zip)
   const writeProtection = await parseWriteProtection(zip)
   const removePersonalInfo = await parseRemovePersonalInfo(zip)
+  const removeDateAndTime = await parseRemoveDateAndTime(zip)
   const { sources, style: citationStyle } = await parseSources(zip)
   // a damaged docProps/custom.xml must not keep the document from opening
   const zoteroDocumentData = await readZoteroDocumentData(zip).catch(() => '')
@@ -667,6 +670,7 @@ export async function parseDocx(
           group,
         }
         block.sdtShells = chain
+        attachRevisionRecords(block, childXml)
         if (part.name === 'w:p') attachInlineContentControls(block, childXml)
         if (!block.label) block.label = meta.alias || meta.tag || 'Content control'
         blocks.push(block)
@@ -708,19 +712,7 @@ export async function parseDocx(
       if (link) block.imageLink = link
     }
     if (el.name === 'w:p') attachInlineContentControls(block, xml)
-    // a passthrough block's original bytes may carry tracked changes (a deleted
-    // field, records inside unknown content): the summary attr is what lets the
-    // editor list and resolve them (see readTrackedChangeRecords)
-    if (block.type === 'passthrough') {
-      const records = readTrackedChangeRecords(xml)
-      // records the block's own textbox display models list and resolve
-      // through the story path never ride the summary: once a decision
-      // leaves the display model (a reject), a summary copy would re-list as
-      // pending and Accept All could resolve it on the original bytes —
-      // saving the opposite of what the editor shows
-      const summary = dropStoryOwnedRecords(records, block.textboxes)
-      if (summary.length > 0) block.revisionRecords = summary
-    }
+    attachRevisionRecords(block, xml)
     if (permRanges?.paragraphs.has(el.start)) block.permEditable = true
     blocks.push(block)
     buildCtx.floatTableAhead = floatTableColumnSpan(block, sectionAt(el.start))
@@ -825,6 +817,7 @@ export async function parseDocx(
     protection,
     writeProtection,
     removePersonalInfo,
+    ...(removeDateAndTime ? { removeDateAndTime } : {}),
     footnotes,
     endnotes,
     ...(footnoteSeparator ? { footnoteSeparator } : {}),
@@ -1127,6 +1120,22 @@ function inlineContentControlsOf(xml: string): InlineContentControl[] {
   return out
 }
 
+function attachRevisionRecords(block: Block, xml: string): void {
+  // a passthrough block's original bytes may carry tracked changes (a deleted
+  // field, records inside unknown content): the summary attr is what lets the
+  // editor list and resolve them (see readTrackedChangeRecords)
+  if (block.type === 'passthrough') {
+    const records = readTrackedChangeRecords(xml)
+    // records the block's own textbox display models list and resolve
+    // through the story path never ride the summary: once a decision
+    // leaves the display model (a reject), a summary copy would re-list as
+    // pending and Accept All could resolve it on the original bytes —
+    // saving the opposite of what the editor shows
+    const summary = dropStoryOwnedRecords(records, block.textboxes)
+    if (summary.length > 0) block.revisionRecords = summary
+  }
+}
+
 /** attach the inline controls of a paragraph block, when it has any */
 function attachInlineContentControls(block: Block, xml: string): void {
   if (block.inlineContentControls || !/^<w:p[\s/>]/.test(xml)) return
@@ -1135,6 +1144,24 @@ function attachInlineContentControls(block: Block, xml: string): void {
 }
 
 async function buildBlock(
+  el: BodyElement,
+  index: number,
+  xml: string,
+  ctx: BuildContext,
+  zoteroField?: ZoteroFieldParagraph,
+): Promise<Block> {
+  const block = await buildBlockOf(el, index, xml, ctx, zoteroField)
+  // a picture paragraph inserted or deleted as a whole (its runs in w:ins /
+  // w:del, its mark marked too) is a block revision: hidden in No Markup,
+  // removed or kept as a unit by Accept / Reject
+  if (block.type === 'image' && !block.blockRevision && el.name === 'w:p') {
+    const revision = pictureParagraphRevision(xml)
+    if (revision) block.blockRevision = revision
+  }
+  return block
+}
+
+async function buildBlockOf(
   el: BodyElement,
   index: number,
   xml: string,
@@ -1384,6 +1411,17 @@ async function buildBlock(
   // branch below, which keeps the caption as the block's field display
   const hasChart = detect.includes('<c:chart') || detect.includes('<cx:chart')
   if (hasFields && !hasChart && !zoteroField) {
+    const node = mayHaveMathTypeNumbering(fieldDetect) ? textParagraphNode(xml) : undefined
+    const fields = node && equationNumberFields(node)
+    if (node && fields) {
+      if (detect.includes('<w:object')) {
+        await resolveBlipMedia(detect, ctx)
+        await resolveOleMath(detect, ctx)
+        const objects = detect.match(/<w:object\b[\s\S]*?<\/w:object>/g) ?? []
+        if (!objects.every((object) => displayableOleObject(object, ctx))) return fieldPassthrough()
+      }
+      return buildTextParagraph(base, xml, ctx, true, el.start, undefined, { node, fields })
+    }
     // Legacy field-form OLE ({ EMBED ... } / { LINK ... } around a w:object):
     // take the OLE display path so the packaged preview picture and its
     // declared size survive instead of a bare "Field (EMBED)" chip.
@@ -1651,12 +1689,7 @@ async function buildBlock(
       await resolveBlipMedia(detect, ctx)
       await resolveOleMath(detect, ctx)
       const objects = detect.match(/<w:object[\s\S]*?<\/w:object>/g) ?? []
-      const displayable = objects.every((o) => {
-        const oleTarget = oleMathTargetOf(o)
-        if (oleTarget && ctx.oleMathByRid?.has(oleTarget.rId)) return true
-        const rId = /<v:imagedata[^>]*r:id="([^"]+)"/.exec(o)?.[1]
-        return rId !== undefined && ctx.mediaByRid?.has(rId)
-      })
+      const displayable = objects.every((object) => displayableOleObject(object, ctx))
       if (displayable && objects.length > 0)
         return buildTextParagraph(base, xml, ctx, true, el.start)
     }
@@ -2653,6 +2686,25 @@ function mathSourceXmlOf(xml: string): string {
   )
 }
 
+function textParagraphNode(xml: string): XNode | undefined | null {
+  try {
+    return (xmlParser.parse(xml) as XNode[]).find((n) => nameOf(n) === 'w:p')
+  } catch {
+    return null
+  }
+}
+
+function paragraphMathFragments(xml: string, numbered: boolean): string[] {
+  if (!numbered) return ommlFragmentsOf(xml)
+  if (!xml.includes('<m:oMath')) return []
+  // The numbered-field grammar accepts math only as direct paragraph children.
+  // Keep each display group, including its shared alignment and all its zones.
+  const inner = xml.slice(xml.indexOf('>') + 1, xml.lastIndexOf('</w:p>'))
+  return splitXmlChildren(inner)
+    .filter(({ name }) => name === 'm:oMath' || name === 'm:oMathPara')
+    .map(({ xml }) => xml)
+}
+
 function buildTextParagraph(
   base: Pick<Block, 'id' | 'docxIndex' | 'originalXml'>,
   xml: string,
@@ -2660,17 +2712,12 @@ function buildTextParagraph(
   withImages = false,
   docOffset?: number,
   zoteroField?: ZoteroFieldParagraph,
+  prepared?: { node: XNode; fields: ReadonlyMap<XNode, Run | null> },
 ): Block {
-  let parsed: XNode[]
-  try {
-    parsed = xmlParser.parse(xml) as XNode[]
-  } catch {
-    // unparseable paragraph (e.g. pathological nesting): keep the original bytes
-    return { ...base, type: 'passthrough', label: 'Paragraph', previewText: plainText(xml) }
-  }
-  const pNode = parsed.find((n) => nameOf(n) === 'w:p')
+  const pNode = prepared?.node ?? textParagraphNode(xml)
   if (!pNode) {
-    return { ...base, type: 'passthrough', label: 'Unknown paragraph', previewText: plainText(xml) }
+    const label = pNode === null ? 'Paragraph' : 'Unknown paragraph'
+    return { ...base, type: 'passthrough', label, previewText: plainText(xml) }
   }
 
   const pPr = findChild(pNode, 'w:pPr')
@@ -2712,11 +2759,12 @@ function buildTextParagraph(
   const runs = extractRuns(
     pNode,
     ctx,
-    ommlFragmentsOf(mathXml),
+    paragraphMathFragments(mathXml, !!prepared?.fields),
     rubyFragmentsOf(mathXml),
     withImages,
     zoteroField,
     { eff: eff0, rctx },
+    prepared?.fields,
   )
   shadowParaFormat(ctx, 'body', pPr, styleBidiOf(ctx, styleId, listRef), direct, runs)
   const spaceOnly = runs.length > 0 && spaceOnlyRuns(runs) && !hasLayoutRunContent(pNode)
@@ -2778,7 +2826,7 @@ function buildTextParagraph(
       }
     }
   }
-  const { bookmarks, hiddenBookmarks } = bookmarkNamesOf(stripTextboxes(xml))
+  const { bookmarks, hiddenBookmarks } = bookmarkNamesOf(stripTextboxes(xml), runs)
   const { commentStarts, commentEnds } = crossParaCommentMarkers(
     stripTextboxes(xml),
     new Set(runs.flatMap((run) => run.commentIds ?? [])),
@@ -4830,6 +4878,7 @@ function extractRuns(
   withImages = false,
   zoteroField?: ZoteroFieldParagraph,
   para?: ParaResolve,
+  protectedFields?: ReadonlyMap<XNode, Run | null>,
 ): Run[] {
   const runs: Run[] = []
   let mathIndex = 0
@@ -5349,6 +5398,11 @@ function extractRuns(
   }
   const walk = (nodes: XNode[], link?: Run['link'], rev?: RevCtx) => {
     for (const node of nodes) {
+      const field = protectedFields?.get(node)
+      if (field !== undefined) {
+        if (field) pushRun(field, rev)
+        continue
+      }
       const name = nameOf(node)
       if (name === 'w:commentRangeStart' || name === 'w:commentRangeEnd') {
         const id = attrsOf(node)['w:id']
@@ -5403,7 +5457,7 @@ function extractRuns(
         walk(childrenOf(node), link, next)
       } else if (name === 'w:r') {
         handleRun(node, link, rev)
-      } else if (name === 'm:oMath') {
+      } else if (name === 'm:oMath' || (protectedFields && name === 'm:oMathPara')) {
         // atomic inline formula; the raw fragment saves verbatim on regeneration
         const omml = mathFragments[mathIndex++]
         if (omml) {
@@ -5413,7 +5467,7 @@ function extractRuns(
               text: mathTokens(omml).join(''),
               math: {
                 omml,
-                ...(mathParaDepth > 0 ? { display: true } : {}),
+                ...(mathParaDepth > 0 || name === 'm:oMathPara' ? { display: true } : {}),
                 ...(ommlEndsWithBreak(omml) ? { breakAfter: true } : {}),
               },
               ...(Number.isFinite(sz) ? { sizeHalfPoints: Math.max(1, sz) } : {}),
@@ -5874,32 +5928,6 @@ function buildRun(
   return run
 }
 
-/** the run's own w14 OpenType elements; a key is present only when its element is */
-function w14OpenTypeOf(rPr: XNode): RunOpenType | undefined {
-  const val = (tag: string) => {
-    const node = findChild(rPr, tag)
-    return node ? (attrsOf(node)['w14:val'] ?? '') : undefined
-  }
-  const off = (v: string) => v === '0' || v === 'false' || v === 'off'
-  const out: RunOpenType = {}
-  const ligatures = val('w14:ligatures')
-  if (ligatures) out.ligatures = ligatures
-  const numForm = val('w14:numForm')
-  if (numForm === 'default' || numForm === 'lining' || numForm === 'oldStyle') out.numForm = numForm
-  const numSpacing = val('w14:numSpacing')
-  if (numSpacing === 'default' || numSpacing === 'proportional' || numSpacing === 'tabular')
-    out.numSpacing = numSpacing
-  const sets = findChild(rPr, 'w14:stylisticSets')
-  if (sets) {
-    out.stylisticSets = childrenOf(sets)
-      .filter((n) => nameOf(n) === 'w14:styleSet' && !off(attrsOf(n)['w14:val'] ?? ''))
-      .map((n) => parseInt(attrsOf(n)['w14:id'] ?? '', 10))
-      .filter((id) => id >= 1 && id <= 20)
-  }
-  const alts = val('w14:cntxtAlts')
-  if (alts !== undefined) out.cntxtAlts = !off(alts)
-  return Object.keys(out).length > 0 ? out : undefined
-}
 
 /** shadow mode: extractRun's former direct rPr reader for the keys the resolver now owns */
 function legacyDirectRunFormat(
@@ -6742,10 +6770,20 @@ function extractCell(
     const eff0 = resolveParagraphProps(pPr, rctx)
     // equations in cells: the m:oMath fragments the run walk turns into atomic
     // math runs (without them the walk yields nothing and the formula is lost)
+    const fields = equationNumberFields(p)
     const mathFragments = hasDeepChild(p, MATH_HOSTS)
-      ? ommlFragmentsOf(mathSourceXmlOf(serializeXNode(p)))
+      ? paragraphMathFragments(mathSourceXmlOf(serializeXNode(p)), !!fields)
       : []
-    const runs = extractRuns(p, ctx, mathFragments, [], true, undefined, { eff: eff0, rctx })
+    const runs = extractRuns(
+      p,
+      ctx,
+      mathFragments,
+      [],
+      true,
+      undefined,
+      { eff: eff0, rctx },
+      fields,
+    )
     const eff = eff0.indent.chars
       ? resolveParagraphProps(pPr, rctx, {
           charUnits: charUnitsOf(ctx, runs, p, pPr, cellStyleId, docOffset),
@@ -6768,7 +6806,7 @@ function extractCell(
     // on the model like the body paragraphs' names so a cell rebuild re-emits
     // them instead of silently dropping the anchor its REF fields point at
     const cellBookmarkNames = hasDeepChild(p, new Set(['w:bookmarkStart']))
-      ? bookmarkNamesOf(stripTextboxes(serializeXNode(p)))
+      ? bookmarkNamesOf(stripTextboxes(serializeXNode(p)), runs)
       : { bookmarks: undefined, hiddenBookmarks: undefined }
     const cellPPrChange = pPrChangeInfoOf(pPr, ctx)
     richParas.push({
@@ -7461,16 +7499,26 @@ async function parseLayoutSettings(zip: JSZip): Promise<{
   doNotExpandShiftReturn?: boolean
   doNotUseHTMLParagraphAutoSpacing?: boolean
   overrideTableStyleFontSizeAndJustification?: boolean
+  trackBottomHyphenation?: boolean
   mathPr?: MathPr
 }> {
   const file = zip.file('word/settings.xml')
   if (!file) return {}
   const xml = await file.async('string')
-  const overrideTableStyle = (xml.match(/<w:compatSetting\b[^>]*>/g) ?? []).some(
-    (tag) =>
-      /\sw:name="overrideTableStyleFontSizeAndJustification"/.test(tag) &&
-      /\sw:val="(?:1|true|on)"/.test(tag),
-  )
+  const compatOn = (name: string) =>
+    (xml.match(/<w:compatSetting\b[^>]*>/g) ?? []).some(
+      (tag) => tag.includes(` w:name="${name}"`) && /\sw:val="(?:1|true|on)"/.test(tag),
+    )
+  const overrideTableStyle = compatOn('overrideTableStyleFontSizeAndJustification')
+  // [MS-DOCX] 2.3.8: an absent useWord2013TrackBottomHyphenation counts as true (the
+  // hyphenated line moves to the next page or column); 2.3.7: allowHyphenationAtTrackBottom
+  // on overrides it. LibreOffice imports the same mapping (tdf#160518).
+  const compatPresent = (name: string) =>
+    (xml.match(/<w:compatSetting\b[^>]*>/g) ?? []).some((tag) => tag.includes(` w:name="${name}"`))
+  const trackBottom =
+    !compatOn('allowHyphenationAtTrackBottom') &&
+    (!compatPresent('useWord2013TrackBottomHyphenation') ||
+      compatOn('useWord2013TrackBottomHyphenation'))
   const tab = /<w:defaultTabStop[^>]*w:val="(-?\d+)"/.exec(xml)
   const zone = /<w:hyphenationZone[^>]*w:val="(\d+)"/.exec(xml)
   const hyphenLimit = /<w:consecutiveHyphenLimit[^>]*w:val="(\d+)"/.exec(xml)
@@ -7501,6 +7549,7 @@ async function parseLayoutSettings(zip: JSZip): Promise<{
       ? { doNotUseHTMLParagraphAutoSpacing: true }
       : {}),
     ...(overrideTableStyle ? { overrideTableStyleFontSizeAndJustification: true } : {}),
+    ...(trackBottom ? { trackBottomHyphenation: true } : {}),
   }
 }
 
@@ -9601,6 +9650,13 @@ async function tableOleMath(
     if (omml) out.set(rId, omml)
   }
   return out
+}
+
+function displayableOleObject(object: string, ctx: BuildContext): boolean {
+  const target = oleMathTargetOf(object)
+  if (target && ctx.oleMathByRid?.has(target.rId)) return true
+  const rId = /<v:imagedata[^>]*r:id="([^"]+)"/.exec(object)?.[1]
+  return rId !== undefined && ctx.mediaByRid?.has(rId) === true
 }
 
 /** resolve a paragraph's MathType OLE rIds into ctx.oleMathByRid so extractRuns (sync) can build math runs */

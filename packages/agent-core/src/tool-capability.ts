@@ -17,6 +17,8 @@ const readers = new Set([
   'list_style_templates',
   'search_slide_templates',
   'get_slide_template',
+  'list_user_slide_templates',
+  'get_user_slide_template',
   'search_slide_resources',
   'get_slide_resource',
   'resolve_slide_resource',
@@ -43,6 +45,7 @@ const readers = new Set([
   'read_source',
   'read_attachment',
   'web_search',
+  'web_fetch',
   'image_search',
   'search_files',
   'list_attachments',
@@ -185,6 +188,8 @@ export function declaredEditorToolCapability(
   }
   if (
     call.name === 'plan_deck' ||
+    call.name === 'prepare_deck_outline' ||
+    call.name === 'choose_visual_templates' ||
     (editor === 'docs' && call.name === 'apply_ops' && call.input.dryRun === true)
   )
     return 'preview'

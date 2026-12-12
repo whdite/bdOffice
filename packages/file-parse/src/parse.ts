@@ -7,6 +7,8 @@ import { pptToText } from './ppt'
 import { pptxToText } from './pptx'
 import { xlsxToText } from './xlsx'
 import { capabilityForExtension } from './file-types'
+import { decodeCsvBuffer } from '@genoffice/xlsx-gateway/gateway/csv-import'
+import { convertOfficeImport, importDelimitedEncoding } from './import-file'
 
 export type ParsedFileKind = 'text' | 'image' | 'unsupported'
 
@@ -85,7 +87,11 @@ export async function parseFileToText(
     return { ok: false, kind: 'unsupported', error: `Unsupported file type: .${ext || 'unknown'}` }
   try {
     if (capability.parser === 'plain') {
-      const text = decodeTextBytes(await readFile(filePath))
+      const bytes = await readFile(filePath)
+      const text =
+        ext === 'csv' || ext === 'tsv'
+          ? decodeCsvBuffer(bytes, importDelimitedEncoding())
+          : decodeTextBytes(bytes)
       if (text === null) {
         return {
           ok: false,
@@ -94,6 +100,17 @@ export async function parseFileToText(
             'Unsupported text encoding: BOM-declared UTF-32 cannot be decoded (UTF-8 and UTF-16 are supported)',
         }
       }
+      return { ok: true, kind: 'text', text }
+    }
+    if (capability.importAdapter && !['word97', 'ppt97'].includes(capability.importAdapter)) {
+      const imported = await convertOfficeImport(filePath)
+      const bytes = Buffer.from(imported.bytes)
+      const text =
+        imported.format === 'docx'
+          ? await docxToText(bytes, opts)
+          : imported.format === 'xlsx'
+            ? await xlsxToText(bytes, opts)
+            : await pptxToText(bytes)
       return { ok: true, kind: 'text', text }
     }
     const bytes = await readFile(filePath)
@@ -117,7 +134,7 @@ export async function parseFileToText(
     }
     // a DOCX saved under a .doc name is common enough that it parses as OOXML
     if (
-      (ext === 'doc' && sniffed !== 'ole2' && sniffed !== 'zip') ||
+      ((ext === 'doc' || ext === 'dot') && sniffed !== 'ole2' && sniffed !== 'zip') ||
       (ext === 'ppt' && sniffed !== 'ole2')
     ) {
       return {
@@ -128,6 +145,7 @@ export async function parseFileToText(
     }
     switch (ext) {
       case 'doc':
+      case 'dot':
         return {
           ok: true,
           kind: 'text',

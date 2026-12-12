@@ -53,6 +53,8 @@ export function configureSlidesRuntime(paths: RuntimePaths): void {
 // One session per renderer process (standalone window or shell tab), keyed by webContents.id
 export interface Session {
   path: string
+  /** Legacy source of an unsaved native working copy. Never a write target. */
+  importedFrom?: string
   opened: OpenedPptx
   fitWidthPx: number
   undoStack: HistorySnapshot[]

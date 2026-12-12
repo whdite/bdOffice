@@ -1,4 +1,5 @@
 import { typedFieldCode } from './field-codes'
+import { inlineDrawingRun } from './inline-drawing-run'
 import { citationRuns } from './citations'
 import {
   mergePPrFormat,
@@ -23,6 +24,7 @@ import {
   patchMathTokens,
   patchTableCellTexts,
   type CellParaPatch,
+  type CellParagraphPropertiesPatch,
   type CellTextsPatch,
   patchDrawingExtent,
   patchTextboxSizes,
@@ -33,6 +35,7 @@ import {
   patchTextboxParas,
   textboxParaTexts,
   generateTableModelXml,
+  bookmarkNamesOf,
   nextBookmarkIdAllocator,
   resolvePropChangeXml,
   inlinePictureDrawingXml,
@@ -67,6 +70,7 @@ import {
   type SectionInfo,
   type TableCell,
   type TableModel,
+  type TableParagraph,
   type TextboxDisplay,
   type TextboxParaPatch,
   type TextboxParasPatchSet,
@@ -74,12 +78,17 @@ import {
   type EffectivePPr,
   type EffectiveRPr,
   applyRevisionResolutions,
+  isWhollyDeletedParagraph,
+  countTrackedChangesXml,
   type RevisionResolution,
+  rawPPrOf,
+  dropPictureParagraphRevision,
 } from '@genoffice/docx-engine'
 import { t } from '../i18n/locale'
 import { defaultNoteNumFmt } from '../note-format'
 import { symbolFontCovers } from '../font-check'
 import { charScaleEm, textHasCjk, textHasComplexScript, wordKerns } from '../line-metrics'
+import { wordKernsFace } from '../text-layout/font-rules'
 import { blockFingerprint } from './carried-nodes'
 import type { SeqRenumber } from './field-results'
 import { inferredBidi } from './direction'
@@ -570,6 +579,10 @@ function blockToPmNode(
           previewText: block.previewText ?? '',
           imageDataUrl: block.imageDataUrl ?? null,
           imageVector: pictureVectorAttr(block.imageDataUrl, block.imageVectorUrl),
+          imageDrawingRun:
+            block.type === 'image' && !block.imageWrap && block.originalXml
+              ? inlineDrawingRun(block.originalXml)
+              : null,
           oleProgId: block.oleProgId ?? null,
           imageWidthPx: block.imageWidthPx ?? null,
           imageHeightPx: block.imageHeightPx ?? null,
@@ -875,6 +888,7 @@ export function tableModelToPmNode(
       tblAutoFit: model.autoFit ?? (model.autoLayout ? 'contents' : 'fixed'),
       tblAutoFitEdited: false,
       tblFixedLayout: model.fixedLayout ?? false,
+      tblDrawFixed: model.drawFixed ?? false,
       tblDxaWidth: model.dxaWidth ?? false,
       tblOverWide: resolved.overWide,
       // w:tblpPr supersedes w:tblInd: a float keeps only the legacy cell-margin hang
@@ -1188,9 +1202,19 @@ function paragraphText(node: PmNode): string {
     .join('')
 }
 
-function unwrapBlockRevisionXml(xml: string): string {
+/** the block's bytes with its whole-block revision dropped: a w:ins / w:del
+ *  wrapper around the block unwraps; a picture paragraph whose runs and mark
+ *  carry the change (Word's form) loses the markers, its content kept */
+function unwrapBlockRevisionXml(xml: string, kind?: 'ins' | 'del'): string {
   const match = /^<w:(ins|del)\b[^>]*>([\s\S]*)<\/w:\1>$/.exec(xml)
-  return match ? match[2] : xml
+  if (match) {
+    if (match[1] === 'ins') return match[2]
+    // a deletion that stays is text again
+    return match[2]
+      .replace(/(<\/?w:)delText\b/g, '$1t')
+      .replace(/(<\/?w:)delInstrText\b/g, '$1instrText')
+  }
+  return kind ? dropPictureParagraphRevision(xml, kind) : xml
 }
 
 /** Convert native table cells back to the physical OOXML-style TableModel grid. */
@@ -1408,6 +1432,7 @@ export function pmTableToModel(table: PmNode): TableModel {
           richParas: cellParas.map((paragraph) => {
             const bookmarks = nodeBookmarks(paragraph, 'bookmarks')
             const hiddenBookmarks = nodeBookmarks(paragraph, 'hiddenBookmarks')
+            const resolution = cellParagraphResolution(paragraph)
             return {
               ...nodeFormat(paragraph),
               // the cell paragraph's w:pStyle rides along (generate.ts writes it
@@ -1416,6 +1441,7 @@ export function pmTableToModel(table: PmNode): TableModel {
               ...(paragraph.attrs?.pPrChange
                 ? { pPrChange: String(paragraph.attrs.pPrChange) }
                 : {}),
+              ...(resolution ? { pPrResolution: resolution } : {}),
               // bookmark names opening inside the cell paragraph (REF/TOC anchors
               // would otherwise disappear when the cell rebuilds)
               ...(bookmarks?.length ? { bookmarks } : {}),
@@ -1656,6 +1682,18 @@ export function runsToInline(runs: Run[]): PmNode[] {
     noted = nodes.length
     const marks = runMarks(run, isWordBoundedScaleX(runs, i))
     const atomMarks = marks.length > 0 ? { marks } : {}
+    if (run.mathTypeFieldXml !== undefined) {
+      nodes.push({
+        type: 'docMathTypeField',
+        ...atomMarks,
+        attrs: {
+          text: run.text,
+          xml: run.mathTypeFieldXml,
+          ...bookmarkNamesOf(run.mathTypeFieldXml),
+        },
+      })
+      continue
+    }
     if (run.math) {
       // MathType OLE equations carry a negative w:position on the run only to
       // align their WMF preview image's bottom edge with the text baseline.
@@ -1851,6 +1889,26 @@ function styleXorValue(run: Run, key: 'bold' | 'italic'): boolean | null {
   return eff?.styleXor?.includes(key) ? eff[key] : null
 }
 
+/**
+ * The run's own kerning switch (null = inherit). A run in a face Word cannot
+ * kern stays unkerned under an inherited w:kern too; w14 typography counts
+ * only where the run sets it (style / document w14 reach the style CSS).
+ */
+function runKerns(run: Run): boolean | null {
+  const face = run.fontAscii ?? run.effective?.fonts.ascii
+  const bold = run.effective?.bold ?? run.bold ?? false
+  const italic = run.effective?.italic ?? run.italic ?? false
+  if (run.kernHalfPoints !== undefined)
+    return (
+      wordKernsFace(run.kernHalfPoints, run.sizeHalfPoints, face, run.otf, bold, italic) ?? null
+    )
+  if (!run.fontAscii && !run.otf) return null
+  const inherited = run.effective?.kernHalfPoints
+  const size = run.sizeHalfPoints ?? run.effective?.sizeHalfPoints
+  const on = wordKerns(inherited, size)
+  return on && !wordKernsFace(inherited, size, face, run.otf, bold, italic) ? false : null
+}
+
 function runMarks(run: Run, allowScaleX = true): PmMark[] {
   const marks: PmMark[] = []
   const cs = run.effective?.cs ? run.effective : undefined
@@ -2033,7 +2091,7 @@ function runMarks(run: Run, allowScaleX = true): PmMark[] {
         charScaleEm: scaleEm && !scaleX ? scaleEm : null,
         charScaleX: scaleX,
         charScalePct: run.charScalePct ?? null,
-        kern: wordKerns(run.kernHalfPoints, run.sizeHalfPoints) ?? null,
+        kern: runKerns(run),
         kernHalfPoints: run.kernHalfPoints ?? null,
         highlight: run.highlight ?? null,
         shading: run.shading ?? null,
@@ -2275,7 +2333,7 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
   newPictureSeq = 0
   newPictureTokenOf = new WeakMap()
   const doc = normalizeZoteroFieldParts(inputDoc)
-  readRangeBookmarks(doc)
+  const fieldBookmarkXml = readSaveBookmarks(doc)
   const originalByIndex = new Map<number, Block>()
   for (const block of originalBlocks) {
     if (!block.hidden && block.docxIndex !== null) originalByIndex.set(block.docxIndex, block)
@@ -2289,7 +2347,7 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
   // pre-rendered blocks), so one save never mints the same id twice.
   const tableBookmarkCtx = {
     allocateBookmarkId: nextBookmarkIdAllocator(
-      originalBlocks.map((b) => b.originalXml ?? '').join(''),
+      originalBlocks.map((b) => b.originalXml ?? '').join('') + fieldBookmarkXml,
     ),
   }
 
@@ -2472,7 +2530,10 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
             : null
         if (structurallyUnchanged && formattingUnchanged && tableTexts && original.originalXml) {
           changedCount++
-          pushBlock({ kind: 'xml', xml: patchTableCellTexts(original.originalXml, tableTexts) })
+          pushBlock({
+            kind: 'xml',
+            xml: patchTableCellTexts(original.originalXml, tableTexts, original.table),
+          })
         } else if (structurallyUnchanged && formattingUnchanged) {
           pushBlock({ kind: 'original', docxIndex: idx! })
         } else {
@@ -2494,10 +2555,6 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
       const fromFile =
         idx !== null && idx !== undefined && originalByIndex.has(idx) && !usedIndexes.has(idx)
       if (member || fromFile) {
-        if (fromFile) {
-          usedIndexes.add(idx!)
-          mapAnchor(idx!)
-        }
         const fromFileBlock = member ?? originalByIndex.get(idx!)!
         // a link field of the block was locked, renamed or broken: its XML as it stands now
         const linkXml = typeof node.attrs?.linkXml === 'string' ? node.attrs.linkXml : null
@@ -2505,7 +2562,7 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
         // Removing a whole-block revision changes the base for edits in that same block.
         const editedBase =
           fromFileBlock.blockRevision && !revision && baseXml
-            ? unwrapBlockRevisionXml(baseXml)
+            ? unwrapBlockRevisionXml(baseXml, fromFileBlock.blockRevision.kind)
             : linkXml
         const original = editedBase ? { ...fromFileBlock, originalXml: editedBase } : fromFileBlock
         // accepted / rejected records inside a passthrough block (a deleted
@@ -2526,8 +2583,27 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           const resolved = applyRevisionResolutions(original.originalXml, steps)
           if (resolved !== original.originalXml) {
             changedCount++
+            // A deleted field paragraph can be one member of a content control.
+            // Let the surviving members carry the shell when its mark and runs are gone.
+            const shell = original.sdtShell
+            if (
+              shell &&
+              original.type === 'passthrough' &&
+              steps.every((step) => step.mode === 'accept') &&
+              countTrackedChangesXml(resolved) === 0
+            ) {
+              const body = original.originalXml.slice(
+                shell.openXml.length,
+                original.originalXml.length - shell.closeXml.length,
+              )
+              if (isWhollyDeletedParagraph(body)) continue
+            }
             resolvedBase = resolved
           }
+        }
+        if (fromFile) {
+          usedIndexes.add(idx!)
+          mapAnchor(idx!)
         }
         const stepBase = resolvedBase ?? original.originalXml
         const sectMode = original.sectPrChange
@@ -3361,6 +3437,47 @@ function patchableCells(row: TableCell[] | undefined): TableCell[] {
   return (row ?? []).filter((cell) => !cell.gridGap)
 }
 
+function cellParagraphResolution(paragraph: PmNode): TableParagraph['pPrResolution'] {
+  const resolution = paragraph.attrs?.pPrResolution
+  if (
+    resolution &&
+    typeof resolution === 'object' &&
+    'source' in resolution &&
+    typeof resolution.source === 'string' &&
+    'mode' in resolution &&
+    (resolution.mode === 'accept' || resolution.mode === 'reject')
+  ) {
+    return { source: resolution.source, mode: resolution.mode }
+  }
+  return undefined
+}
+
+function cellParagraphPropertiesPatch(
+  cell: TableCell,
+  original: TableCell,
+): readonly CellParagraphPropertiesPatch[] | undefined {
+  const current = cell.richParas
+  const before = original.richParas
+  if (!before || !current?.some((p) => p.pPrResolution) || current.length !== before.length) return
+  const sourceIndices = new Map<string, number>()
+  before.forEach((paragraph, index) => {
+    if (paragraph.pPrChange) sourceIndices.set(paragraph.pPrChange, index)
+  })
+  const sources = current.map((paragraph) => {
+    const identity = paragraph.pPrChange ?? paragraph.pPrResolution?.source
+    return identity === undefined ? undefined : sourceIndices.get(identity)
+  })
+  const represented = new Set(sources)
+  const patches = current.map((paragraph, index): CellParagraphPropertiesPatch => {
+    const source = sources[index]
+    const mode = paragraph.pPrChange ? undefined : paragraph.pPrResolution?.mode
+    if (source !== index && cell.nestedTables?.length) return null
+    if (source === undefined) return represented.has(index) ? 'clear' : null
+    return source !== index || mode ? { source, mode } : null
+  })
+  return patches.some(Boolean) ? patches : undefined
+}
+
 /** per-cell text changes on an original table block; null when untouched */
 function tableTextsPatch(node: PmNode, original: Block): (string[] | null)[][] | null {
   if (original.type !== 'table' || node.attrs?.blockType !== 'table') return null
@@ -3393,6 +3510,7 @@ function tableTextsPatchFromModel(
       const originalCell = origRow[c]
       // the PM model never carries continuation-cell content: their original bytes stay
       if (!originalCell || cell.vMerge === 'continue') return null
+      const pPrPatches = cellParagraphPropertiesPatch(cell, originalCell)
       // nested tables: diff cell texts per table; changes go through the recursive surgical patch
       if (cell.nestedTables?.length && originalCell.nestedTables?.length) {
         const nested = cell.nestedTables.map((nt, i) => {
@@ -3401,9 +3519,9 @@ function tableTextsPatchFromModel(
           const grid = nestedTextsDiff(nt, origNt)
           return grid
         })
-        if (nested.some((g) => g !== null)) {
+        if (nested.some((g) => g !== null) || pPrPatches) {
           changed = true
-          return { nested }
+          return { nested, pPrPatches }
         }
         return null
       }
@@ -3414,32 +3532,47 @@ function tableTextsPatchFromModel(
         !!rich &&
         rich.length === origTexts.length &&
         rich.some((p, i) => cellParaMathChanged(p.runs, origRich?.[i]?.runs))
-      if (cell.paras.join('\n') === origTexts.join('\n') && !hasMathChange) return null
+      if (cell.paras.join('\n') === origTexts.join('\n') && !hasMathChange) {
+        if (!pPrPatches) return null
+        changed = true
+        return { pPrPatches }
+      }
       changed = true
       // rich paragraph patches keep per-run formatting, hyperlinks and images;
       // untouched paragraphs (per-index text and math match) keep their original bytes
       if (rich && rich.length === cell.paras.length) {
         if (rich.length === origTexts.length) {
-          return rich.map((p, i): CellParaPatch =>
+          const paras = rich.map((p, i): CellParaPatch =>
             p.runs.map((run) => run.text).join('') === origTexts[i] &&
             !cellParaMathChanged(p.runs, origRich?.[i]?.runs)
               ? null
               : { runs: p.runs },
           )
+          return pPrPatches ? { paras, pPrPatches } : paras
         }
-        return rich.map((p): CellParaPatch => ({ runs: p.runs }))
+        const paras = rich.map((p): CellParaPatch => ({ runs: p.runs }))
+        return pPrPatches ? { paras, pPrPatches } : paras
       }
-      return cell.paras
+      return pPrPatches ? { paras: cell.paras, pPrPatches } : cell.paras
     })
   })
   return changed ? texts : null
 }
 
 function cellParaMathChanged(current: Run[], original: Run[] | undefined): boolean {
-  const cur = current.filter((r) => r.math).map((r) => `${r.math!.omml}\0${r.math!.oleXml ?? ''}`)
-  const orig = (original ?? [])
-    .filter((r) => r.math)
-    .map((r) => `${r.math!.omml}\0${r.math!.oleXml ?? ''}`)
+  const mathItems = (runs: Run[]) => {
+    const items: string[] = []
+    let offset = 0
+    for (const run of runs) {
+      if (run.math) items.push(JSON.stringify([offset, run.math.omml, run.math.oleXml]))
+      if (run.mathTypeFieldXml !== undefined)
+        items.push(JSON.stringify([offset, run.mathTypeFieldXml]))
+      offset += run.text.length
+    }
+    return items
+  }
+  const cur = mathItems(current)
+  const orig = mathItems(original ?? [])
   return cur.length !== orig.length || cur.some((m, i) => m !== orig[i])
 }
 
@@ -3884,6 +4017,17 @@ function applyRawPPr(generated: GeneratedBlock, original: Block): void {
     (original.level ?? null) === (generated.level ?? null) &&
     (original.styleId ?? null) === (generated.styleId ?? null) &&
     JSON.stringify(original.list ?? null) === JSON.stringify(generated.list ?? null)
+  // the paragraph a picture was dragged out of (pictureIntoLine): an empty
+  // paragraph with the picture paragraph's own properties, as Word leaves it
+  if (
+    original.type === 'image' &&
+    generated.type === 'paragraph' &&
+    !(generated.runs ?? []).some((r) => r.text || r.image)
+  ) {
+    const pPr = original.originalXml ? rawPPrOf(original.originalXml) : undefined
+    if (pPr) generated.rawPPr = pPr
+    return
+  }
   if (original.rawPPr === undefined) {
     // a pPr-less paragraph laid out with the Normal style's character-unit
     // indents: an indent edit must also write their cancel attributes
@@ -4274,12 +4418,16 @@ function markBookmarkRanges(content: PmNode[]): void {
 let rangeEnds = new WeakMap<PmNode, { start: string[]; end: string[] }>()
 let rangeNames = new Set<string>()
 
-function readRangeBookmarks(doc: PmNode): void {
+/** Locate live bookmark ranges and reserve the ids of any pasted equation numbers. */
+function readSaveBookmarks(doc: PmNode): string {
   rangeEnds = new WeakMap()
   rangeNames = new Set()
+  const fields: string[] = []
   const first = new Map<string, PmNode>()
   const last = new Map<string, PmNode>()
   const walk = (node: PmNode): void => {
+    if (node.type === 'docMathTypeField' && (node.attrs?.bookmarks || node.attrs?.hiddenBookmarks))
+      fields.push(String(node.attrs.xml))
     for (const mark of node.marks ?? []) {
       if (mark.type !== RANGE_BOOKMARK_MARK) continue
       const name = String(mark.attrs?.name ?? '')
@@ -4300,6 +4448,7 @@ function readRangeBookmarks(doc: PmNode): void {
     endsOf(node).start.push(name)
     endsOf(last.get(name)!).end.push(name)
   }
+  return fields.join('')
 }
 
 /** pictures the editor placed in cells this save: placeholder token -> bytes (see SaveOptions.newPictures) */
@@ -4467,6 +4616,7 @@ export function inlineToRuns(inline: PmNode[]): Run[] {
           prev.sym ||
           prev.ruby ||
           prev.eqLayout ||
+          prev.mathTypeFieldXml !== undefined ||
           prev.image)
       if (node.marks?.length) runs.push(runFromMarks(ch, node.marks))
       // an unformatted break joins a plain run only: folding it into a
@@ -4546,6 +4696,17 @@ export function inlineToRuns(inline: PmNode[]): Run[] {
             ...(oleRawRPr ? { oleRawRPr } : {}),
             ...(oleProgId ? { oleProgId } : {}),
           },
+        })
+      }
+      continue
+    }
+    if (node.type === 'docMathTypeField') {
+      const xml = node.attrs?.xml
+      if (typeof xml === 'string' && xml) {
+        runs.push({
+          ...atomBase(node),
+          text: String(node.attrs?.text ?? ''),
+          mathTypeFieldXml: xml,
         })
       }
       continue
@@ -4861,6 +5022,7 @@ function mergeRuns(runs: Run[]): Run[] {
       run.sym ||
       run.ruby ||
       run.eqLayout ||
+      run.mathTypeFieldXml !== undefined ||
       run.image ||
       prev?.noteRef ||
       prev?.xeTerm !== undefined ||
@@ -4870,6 +5032,7 @@ function mergeRuns(runs: Run[]): Run[] {
       prev?.sym ||
       prev?.ruby ||
       prev?.eqLayout ||
+      prev?.mathTypeFieldXml !== undefined ||
       prev?.image
     if (prev && !atomic && runStyleKey(prev) === runStyleKey(run)) prev.text += run.text
     else merged.push({ ...run })
@@ -4960,6 +5123,7 @@ function runStyleKey(run: Run): string {
     run.sym ? [run.sym.font, run.sym.char] : null,
     run.ruby?.xml ?? null,
     run.eqLayout ?? null,
+    run.mathTypeFieldXml ?? null,
   ])
 }
 
@@ -5040,6 +5204,7 @@ function normalizedRuns(runs: Run[]): unknown[] {
           r.sym ? [r.sym.font, r.sym.char] : null,
           r.ruby?.xml ?? null,
           r.eqLayout ?? null,
+          r.mathTypeFieldXml ?? null,
           r.image?.xml ?? null,
         ],
   )

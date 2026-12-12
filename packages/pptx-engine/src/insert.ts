@@ -15,6 +15,7 @@ import { creationIdXml, escapeXmlAttr, hasDefaultFor, maxRelationshipIdNumber } 
 import { relsPathFor } from './zip'
 import type { OpenedPptx } from './index'
 import { cleanupDeletedElementResources } from './resource-cleanup'
+import { isPresetShapeType } from './preset-shape-types'
 
 /**
  * 'textbox' is a special value (plain text box without prstGeom); anything else is
@@ -519,6 +520,10 @@ export interface NewPictureOptions {
   descr?: string
   /** Only the audited static presentation resource pack may opt into SVG. */
   trustedSvg?: boolean
+  /** Optional clipping preset geometry (e.g. 'roundRect', 'ellipse', 'hexagon'). Defaults to 'rect'. */
+  presetGeometry?: string
+  /** Optional preset geometry adjust values (<a:avLst>), e.g. { adj: 16667 } for roundRect corners. */
+  adjustments?: Record<string, number>
 }
 
 /**
@@ -616,12 +621,22 @@ export function addPicture(
     opts.trustedSvg && opts.ext.toLowerCase() === 'svg'
       ? `<a:blip><a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="${rid}"/></a:ext></a:extLst></a:blip>`
       : `<a:blip r:embed="${rid}"/>`
+  const prst =
+    opts.presetGeometry && isPresetShapeType(opts.presetGeometry) ? opts.presetGeometry : 'rect'
+  const validAdj =
+    opts.adjustments &&
+    Object.keys(opts.adjustments).length > 0 &&
+    Object.entries(opts.adjustments).every(
+      ([k, v]) => /^[A-Za-z0-9]+$/.test(k) && typeof v === 'number' && Number.isFinite(v),
+    )
+      ? opts.adjustments
+      : undefined
   const xml =
     `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="${escapeXmlAttr(name)}"${descrAttr}>${creationIdXml()}</p:cNvPr>` +
     '<p:cNvPicPr/><p:nvPr/></p:nvPicPr>' +
     `<p:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
     `<p:spPr>${generateXfrmXml({ offset: opts.offset, rot: 0, flipH: false, flipV: false })}` +
-    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+    `<a:prstGeom prst="${prst}">${buildAvLstXml(validAdj)}</a:prstGeom></p:spPr></p:pic>`
 
   const el: PictureElement = {
     id: `picnew_${(insertCounter++).toString(36)}_${Date.now().toString(36)}`,
@@ -631,6 +646,8 @@ export function addPicture(
     name,
     ...(opts.descr ? { descr: opts.descr } : {}),
     mediaRef: mediaPath,
+    ...(prst !== 'rect' ? { presetGeometry: prst } : {}),
+    ...(validAdj ? { adjust: { ...validAdj } } : {}),
   }
   slide.elements.push(el)
   slide.structureDirty = true

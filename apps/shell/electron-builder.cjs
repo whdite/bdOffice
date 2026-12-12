@@ -477,6 +477,13 @@ const FILE_ASSOCIATIONS = [
     mimeType: 'application/vnd.ms-excel',
   },
   {
+    ext: 'xlsb',
+    name: 'Excel Binary Workbook',
+    role: 'Editor',
+    icon: 'xlsx',
+    mimeType: 'application/vnd.ms-excel.sheet.binary.macroEnabled.12',
+  },
+  {
     ext: 'csv',
     name: 'CSV Document',
     role: 'Editor',
@@ -484,7 +491,7 @@ const FILE_ASSOCIATIONS = [
     mimeType: 'text/csv',
   },
   {
-    // opens as a converted copy and saves as .xlsx (genoffice#1146)
+    // opens as a working copy and can save its original delimited data
     ext: 'tsv',
     name: 'TSV Document',
     role: 'Editor',
@@ -632,6 +639,14 @@ const config = {
     {
       from: '../../packages/pipelines/src/slides/vendor/ppt-master/ICON-NOTICES.md',
       to: 'licenses/PPT-MASTER-ICON-NOTICES.md',
+    },
+    {
+      from: '../../packages/pipelines/src/slides/vendor/ppt-master/EXAMPLES-LICENSE.txt',
+      to: 'licenses/PPT-MASTER-EXAMPLES-LICENSE.txt',
+    },
+    {
+      from: '../../packages/pipelines/src/slides/vendor/ppt-master/EXAMPLES-NOTICES.md',
+      to: 'licenses/PPT-MASTER-EXAMPLES-NOTICES.md',
     },
     { from: '../../packages/computer-use/CUA-LICENSE.txt', to: 'licenses/CUA-LICENSE.txt' },
     { from: '../../packages/computer-use/MPL-2.0.txt', to: 'licenses/MPL-2.0.txt' },

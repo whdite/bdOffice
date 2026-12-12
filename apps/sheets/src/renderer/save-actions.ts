@@ -32,6 +32,7 @@ import {
   cellPatternLookup,
   handleExportCsv,
   serializeActiveSheetCsv,
+  sheetHasFormulas,
 } from './csv-export'
 import { settleFormulas } from './formula-settle'
 import type { CellScalar, CellState } from '@genoffice/xlsx-gateway/domain/workbook.types'
@@ -662,7 +663,7 @@ export async function handleSave(
   const restoreWriteBack = mode === 'save' && state.file.restoredFromRecovery === true
   // An unsaved new workbook's Save is its first Save As, journal or not: a
   // quiet AutoSave may already have moved the work into the backing file.
-  const firstSaveAs = mode === 'save' && state.file.unsavedNew === true && !quiet
+  const firstSaveAs = mode === 'save' && (state.file.unsavedNew === true || !!state.file.needsSaveAs) && !quiet
   if (total === 0 && mode !== 'save-as' && !restoreWriteBack && !firstSaveAs) {
     // A quiet save is background work (autosave, the links panel's pre-Update
     // save): nothing to write is a no-op there, not a status message.
@@ -675,12 +676,35 @@ export async function handleSave(
   let csvContent: string | undefined
   if (mode === 'save' && state.file.csvPath !== undefined) {
     const csvPath = state.file.csvPath
+    const activeAtCheck = activeCsvSheet(ctx.univerRef.current)
+    // Typing an ordinary value also journals the grid's base font (Calibri 11
+    // for an imported delimited workbook). It is not an authored format change.
+    const defaultStyle = state.file.styles?.[0]
+    const hasNonDefaultStyle = (edit: (typeof edits)[number]) => Object.entries(edit.style ?? {}).some(([key, value]) => {
+      if (edit.writeValue && key === 'fontFamily' && value === (defaultStyle?.fontFamily ?? 'Calibri')) return false
+      if (edit.writeValue && key === 'fontSize' && value === (defaultStyle?.fontSize ?? 11)) return false
+      return true
+    })
+    const losesWorkbookFeatures = !activeAtCheck || activeAtCheck.sheetCount > 1 || sheetHasFormulas(activeAtCheck.sheet) ||
+      edits.some((edit) => !!edit.formula || hasNonDefaultStyle(edit) ||
+        (!edit.writeValue && !!edit.styleReset) || edit.rich?.some((run, index, runs) =>
+          run.bold || run.italic || run.underline || run.strikethrough || !!run.vertAlign || !!run.underlineStyle ||
+          (index > 0 && (run.color !== runs[0]?.color || run.family !== runs[0]?.family || run.size !== runs[0]?.size)))) ||
+      chartEdits.length + visualEdits.length + visualAdditions.length + cellImageAdditions.length +
+      tableAdditions.length + tableEdits.length + pivotAdditions.length + sparklineAdditions.length +
+      sheetOps.length + hyperlinkEdits.length + filterStates.length + cfStates.length + dvStates.length +
+      noteStates.length + pageSetupStates.length + sheetProtections.length + protectedRangeStates.length +
+      (redactionStates?.some((state) => state.marks.length > 0) ? 1 : 0) > 0 ||
+      (!!definedNamesState && (definedNamesState.names.length > 0 || definedNamesState.preserveNames.length > 0)) || workbookProtectionState !== null ||
+      themeState !== null || slicerState !== null
     // The format question comes BEFORE the full-load guard: a large streamed
     // session never reaches preloadComplete, so guarding first dead-ended ⌘S
     // forever ("wait for loading to finish") with the Save-As-.xlsx escape
     // hatch unreachable. Streamed sessions that insist on CSV still get the
     // message (and are asked again next time instead of being remembered).
-    if (!confirmedCsvSaves.has(csvPath)) {
+    if ((losesWorkbookFeatures || !state.flags.preloadComplete) && !confirmedCsvSaves.has(csvPath)) {
+      // Background work must never pop a format-loss dialog or silently discard features.
+      if (quiet) return { ok: false }
       const choice = await window.desktopApi.confirmCsvSave()
       if (choice === 'cancel') {
         ctx.setMessage(t('appSaveCanceled'))

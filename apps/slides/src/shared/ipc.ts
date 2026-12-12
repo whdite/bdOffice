@@ -11,6 +11,11 @@ import type { AiPanelPrefs } from '@genoffice/ui'
 import type { RenderSlide } from '@genoffice/pptx-render'
 import type { CustGeomPathCmd, SlideComment, SectionInfo } from '@genoffice/pptx-engine'
 import type { FontSizeStep } from '@genoffice/pptx-ops/font-size'
+import type {
+  UserSlideTemplate,
+  UserTemplatePage,
+  UserTemplateVerification,
+} from '@genoffice/pipelines/slides/user-template-contract'
 // the font catalog's shape is the store's to declare, not a copy kept in step by hand
 import type { CatalogEntry as FontCatalogEntry } from '@genoffice/electron-utils/font-store'
 import type { PrintDuplex, PrintJobOptions, PrinterInfo } from '@genoffice/electron-utils/print-job'
@@ -94,11 +99,31 @@ export interface SetEffectsPatch {
 
 export interface OpenResult {
   path: string
+  importedFrom?: string
+  importWarnings?: string[]
   slides: RenderSlide[]
   /** Slide page size in EMU */
   size: { cx: number; cy: number }
   /** Theme body default font (fallback shown in the font box when the selection has no text element) */
   defaultFont?: string
+}
+
+export type UserTemplateGenerationResult =
+  | {
+      ok: true
+      path: string
+      deck?: OpenResult
+      verification: UserTemplateVerification
+      warnings: string[]
+    }
+  | { ok: false; error: string; effect: 'not_applied' | 'unknown' }
+
+export interface GenerateUserTemplateRequest {
+  requestId: string
+  templateId: string
+  pages: UserTemplatePage[]
+  fitWidthPx: number
+  deckName: string
 }
 
 // ---- Chat attachments (local files fed to the agent via tools; structure copied from apps/docs) ----
@@ -1415,6 +1440,7 @@ export interface SlidesApi {
   /** The user font store changed (download/local install): re-sync private FontFaces */
   onFontsChanged: (handler: () => void) => () => void
   consumePendingOpen: (fitWidthPx: number) => Promise<OpenResult | null>
+  reportOpenOutcome?(status: 'opened' | 'failed' | 'cancelled', detail?: string): void
   /** Headless export mode: the PDF path this hidden renderer must export to, null in normal use */
   consumeHeadlessExport: () => Promise<string | null>
   /** Headless export mode: report the export outcome so the main process can quit */
@@ -1422,6 +1448,22 @@ export interface SlidesApi {
   /** New blank presentation (single blank 16:9 page, untitled) */
   /** `size` (EMU): the "Use for New Presentations" slide size; omitted keeps the 16:9 template */
   newBlank: (fitWidthPx: number, size?: { cx: number; cy: number }) => Promise<OpenResult>
+  listUserTemplates: () => Promise<UserSlideTemplate[]>
+  importUserTemplate: () => Promise<{
+    template?: UserSlideTemplate
+    cancelled?: boolean
+    error?: string
+  }>
+  renameUserTemplate: (
+    id: string,
+    name: string,
+  ) => Promise<{ template?: UserSlideTemplate; error?: string }>
+  removeUserTemplate: (id: string) => Promise<{ ok?: boolean; error?: string }>
+  userTemplatePreview: (id: string, layoutId: string) => Promise<RenderSlide | null>
+  generateUserTemplate: (
+    request: GenerateUserTemplateRequest,
+  ) => Promise<UserTemplateGenerationResult>
+  cancelUserTemplateGeneration: (requestId: string) => void
   /** Land generated pages: each pageMarkers entry is a marker (genpptx:<path>) redeemable for a one-slide pptx.
    *  mode="append" merges the new pages onto the existing deck (appendedFrom = existing page count);
    *  mode="replace_at" redoes page atIndex in place from a single marker (other pages untouched, undoable, replacedIndex = that page's index);

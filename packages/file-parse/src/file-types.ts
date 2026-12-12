@@ -17,15 +17,23 @@ export type FileEditor = 'docs' | 'sheets' | 'slides' | 'pdf' | 'markdown' | 'ht
 export type FileKind =
   | 'docx'
   | 'doc'
+  | 'dot'
+  | 'odt'
+  | 'hwp'
   | 'pptx'
   | 'ppt'
+  | 'odp'
   | 'xlsx'
   | 'xlsm'
+  | 'xls'
+  | 'xlsb'
+  | 'ods'
   | 'pdf'
   | 'txt'
   | 'md'
   | 'html'
   | 'csv'
+  | 'tsv'
   | 'json'
   | 'text'
   | 'png'
@@ -40,6 +48,9 @@ export type FileKind =
   | 'directory'
   | 'unknown'
 export type FileReadMode = 'document' | 'text' | 'image' | 'none'
+export type NativeImportFormat = 'docx' | 'xlsx' | 'pptx'
+export type FileImportAdapter =
+  'word97' | 'odf-word' | 'hwp' | 'binary-sheet' | 'delimited' | 'ppt97' | 'odf-slides'
 export interface FileCapability {
   family: FileFamily
   kind: FileKind
@@ -51,6 +62,9 @@ export interface FileCapability {
   read: FileReadMode
   parser: 'office' | 'plain' | 'image' | 'none'
   edit: 'native' | 'import' | 'none'
+  /** A derived editable copy, never a byte-for-byte rename of the input. */
+  targetFormat?: NativeImportFormat
+  importAdapter?: FileImportAdapter
   mime?: string
   /** Raw media that the existing vision transport accepts. Other readable
    * images need a trusted local raster decoder before they go to a model. */
@@ -125,8 +139,21 @@ export const FILE_CAPABILITIES: readonly FileCapability[] = [
   editor('word', 'doc', ['doc'], 'docs', 'text', 'office', 'import', {
     mime: 'application/msword',
     mobileDocument: 'doc',
+    targetFormat: 'docx',
+    importAdapter: 'word97',
   }),
-  editor('word', 'unknown', ['dot', 'odt', 'ott', 'hwpx', 'hwp'], 'docs', 'none', 'none', 'import'),
+  editor('word', 'dot', ['dot'], 'docs', 'text', 'office', 'import', {
+    targetFormat: 'docx',
+    importAdapter: 'word97',
+  }),
+  editor('word', 'odt', ['odt', 'ott'], 'docs', 'document', 'office', 'import', {
+    targetFormat: 'docx',
+    importAdapter: 'odf-word',
+  }),
+  editor('word', 'hwp', ['hwp', 'hwpx'], 'docs', 'document', 'office', 'import', {
+    targetFormat: 'docx',
+    importAdapter: 'hwp',
+  }),
   editor('sheet', 'xlsx', ['xlsx'], 'sheets', 'document', 'office', 'native', {
     mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
     mobileDocument: 'xlsx',
@@ -138,15 +165,33 @@ export const FILE_CAPABILITIES: readonly FileCapability[] = [
     mobilePdfPreview: true,
     botAttachment: true,
   }),
-  editor('sheet', 'unknown', ['xls'], 'sheets', 'none', 'none', 'import', {
+  editor('sheet', 'xls', ['xls'], 'sheets', 'document', 'office', 'import', {
     mime: 'application/vnd.ms-excel',
     mobileDocument: 'xls',
+    targetFormat: 'xlsx',
+    importAdapter: 'binary-sheet',
   }),
-  editor('sheet', 'csv', ['csv', 'tsv'], 'sheets', 'text', 'plain', 'import', {
+  editor('sheet', 'xlsb', ['xlsb'], 'sheets', 'document', 'office', 'import', {
+    mime: 'application/vnd.ms-excel.sheet.binary.macroenabled.12',
+    targetFormat: 'xlsx',
+    importAdapter: 'binary-sheet',
+  }),
+  editor('sheet', 'csv', ['csv'], 'sheets', 'text', 'plain', 'import', {
     mime: 'text/csv',
     botAttachment: true,
+    targetFormat: 'xlsx',
+    importAdapter: 'delimited',
   }),
-  editor('sheet', 'unknown', ['ods', 'ots'], 'sheets', 'none', 'none', 'import'),
+  editor('sheet', 'tsv', ['tsv'], 'sheets', 'text', 'plain', 'import', {
+    mime: 'text/tab-separated-values',
+    botAttachment: true,
+    targetFormat: 'xlsx',
+    importAdapter: 'delimited',
+  }),
+  editor('sheet', 'ods', ['ods', 'ots'], 'sheets', 'document', 'office', 'import', {
+    targetFormat: 'xlsx',
+    importAdapter: 'binary-sheet',
+  }),
   editor('slides', 'pptx', ['pptx'], 'slides', 'document', 'office', 'native', {
     mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
     mobileDocument: 'pptx',
@@ -156,8 +201,13 @@ export const FILE_CAPABILITIES: readonly FileCapability[] = [
   editor('slides', 'ppt', ['ppt'], 'slides', 'text', 'office', 'import', {
     mime: 'application/vnd.ms-powerpoint',
     mobileDocument: 'ppt',
+    targetFormat: 'pptx',
+    importAdapter: 'ppt97',
   }),
-  editor('slides', 'unknown', ['odp', 'otp'], 'slides', 'none', 'none', 'import'),
+  editor('slides', 'odp', ['odp', 'otp'], 'slides', 'document', 'office', 'import', {
+    targetFormat: 'pptx',
+    importAdapter: 'odf-slides',
+  }),
   editor('pdf', 'pdf', ['pdf'], 'pdf', 'document', 'office', 'native', {
     mime: 'application/pdf',
     mobileDocument: 'pdf',
@@ -267,11 +317,21 @@ export function fileCapability(name: string): FileCapability {
 }
 export type FileCapabilityInfo = Pick<
   FileCapability,
-  'family' | 'open' | 'preview' | 'read' | 'edit' | 'mime'
+  'family' | 'open' | 'preview' | 'read' | 'edit' | 'mime' | 'targetFormat' | 'importAdapter'
 >
 export function fileCapabilityInfo(name: string): FileCapabilityInfo {
-  const { family, open, preview, read, edit, mime } = fileCapability(name)
-  return { family, open, preview, read, edit, ...(mime ? { mime } : {}) }
+  const { family, open, preview, read, edit, mime, targetFormat, importAdapter } =
+    fileCapability(name)
+  return {
+    family,
+    open,
+    preview,
+    read,
+    edit,
+    ...(mime ? { mime } : {}),
+    ...(targetFormat ? { targetFormat } : {}),
+    ...(importAdapter ? { importAdapter } : {}),
+  }
 }
 export const EDITOR_FILE_EXTENSIONS = FILE_CAPABILITIES.flatMap((cap) =>
   cap.open !== 'none' && cap.open !== 'image' ? [...cap.extensions] : [],
@@ -286,8 +346,14 @@ export const DIRECT_VISION_MIMES = [
 export const PLAIN_TEXT_EXTENSIONS = FILE_CAPABILITIES.flatMap((cap) =>
   cap.parser === 'plain' ? [...cap.extensions] : [],
 )
+export const READABLE_ATTACHMENT_EXTENSIONS = FILE_CAPABILITIES.flatMap((cap) =>
+  cap.read === 'document' || cap.read === 'text' ? [...cap.extensions] : [],
+)
 export function extensionsForFamily(family: FileFamily) {
   return FILE_CAPABILITIES.filter((cap) => cap.family === family).flatMap((cap) => cap.extensions)
+}
+export function extensionsForEditor(editor: FileEditor): string[] {
+  return FILE_CAPABILITIES.filter((cap) => cap.open === editor).flatMap((cap) => cap.extensions)
 }
 export const FILE_FILTER_GROUPS: Readonly<Record<string, readonly string[]>> = {
   docx: extensionsForFamily('word'),

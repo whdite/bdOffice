@@ -1,5 +1,6 @@
 import { IMAGE_VARIATION, finishImageTool } from '@genoffice/agent-core'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
+import { textUnderRect } from './region'
 import type { AgentToolCall, AgentToolDef, ToolExecution } from '@genoffice/agent-core'
 import type { OutlineNode } from '../OutlinePanel'
 import type { PageEntry, SearchIndex } from '../search'
@@ -9,7 +10,7 @@ import type { RedactPattern } from '../redact-patterns'
 import { foldCase } from '@genoffice/ui'
 import { geomDispSize, pdfRectToCss, pdfToView, quadToRect, viewToPdf } from '../annotations'
 import type { PageGeom } from '../annotations'
-import { EDIT_FONTS, MAX_REDACTION_REGIONS } from '../../shared/ipc'
+import { MAX_REDACTION_REGIONS } from '../../shared/ipc'
 import type {
   CreateDocumentRequest,
   CreateDocumentResult,
@@ -31,7 +32,7 @@ import { t } from '../i18n/locale'
 import { buildFormCatalog, type FormWidget } from '../form-catalog'
 import { flattenThread, type NoteThreadItem } from '../note-threads'
 import type { StampConfig } from '../edit-state'
-import { boldToken } from '../text-edit-preview'
+import { boldToken, editFontCss } from '../text-edit-preview'
 import type { LocalTextInsert } from '../text-edit-preview'
 import { DEFAULT_HEADER_FOOTER, DEFAULT_WATERMARK } from '../stamps'
 import { STATIC_FORM_MARK_SIZE } from '../static-form-fill'
@@ -73,7 +74,27 @@ export interface PdfAiDeps {
   ocrText(origIdx: number): string | null
   /** Text selection cached at mouseup (native DOM selections collapse when focus moves
       into the panel); page..lastPage is the original-page span it covers */
-  selection(): { page: number; lastPage: number; text: string } | null
+  selection(): {
+    page: number
+    lastPage: number
+    text: string
+    /** set when the scope is a dragged region (#3161) rather than a text selection */
+    region?: {
+      /** points from the page's top-left as displayed */
+      x: number
+      y: number
+      width: number
+      height: number
+      /** a picture of the region exists (it holds no extractable text) */
+      picture: boolean
+    }
+  } | null
+  /** the run about to start is limited to the selection ("Selection only", #3161) */
+  selectionOnly?(): boolean
+  /** this run's message carries the region's picture (a vision model, a picture region) */
+  regionPictureSent?(): boolean
+  /** PNG (base64) of the region in scope, when it holds no text; null otherwise */
+  regionImage?(): string | null
   /** One-line summary of this session's unsaved pending edits; '' when none */
   pendingSummary(): string
   outline(): OutlineNode[] | null
@@ -1466,22 +1487,6 @@ const hexToRgb01 = (raw: unknown): [number, number, number] | undefined | null =
 const fmtNoteDate = (ms: number | null): string =>
   ms === null ? '' : ` (${new Date(ms).toISOString().slice(0, 10)})`
 
-/** Page text covered by a markup rect, best-effort via the search index */
-function textUnderRect(entry: PageEntry, rect: readonly [number, number, number, number]): string {
-  const [x1, y1, x2, y2] = rect
-  let out = ''
-  for (const it of entry.items) {
-    const yOverlap = Math.min(y2, it.y + it.h) - Math.max(y1, it.y)
-    if (yOverlap < it.h * 0.5) continue
-    const lo = Math.max(0, Math.min(1, (x1 - it.x) / (it.w || 1)))
-    const hi = Math.max(0, Math.min(1, (x2 - it.x) / (it.w || 1)))
-    if (hi <= lo) continue
-    const len = it.end - it.start
-    out += entry.text.slice(it.start + Math.round(len * lo), it.start + Math.round(len * hi))
-  }
-  return out.replace(/\s+/g, ' ').trim()
-}
-
 async function readAnnotations(
   deps: PdfAiDeps,
   input: Record<string, unknown>,
@@ -2349,9 +2354,7 @@ async function editBlock(
   const widthPt = block.rect[2] - block.rect[0]
   // Measure with the face that will actually be embedded: an explicit font choice
   // wraps in that face's CSS family (same as the UI commit path), else the body font
-  const cssFamily =
-    (newFont ? EDIT_FONTS.find((f) => f.id === newFont)?.css : undefined) ??
-    getComputedStyle(document.body).fontFamily
+  const cssFamily = editFontCss(newFont) ?? getComputedStyle(document.body).fontFamily
   const bold = input.bold === true ? true : undefined
   const italic = input.italic === true ? true : undefined
   // bold on the document's own face is a stroke with regular advances (boldToken)
@@ -2660,9 +2663,7 @@ async function insertTextTool(
 /** CSS face insert_text measures and previews with; the engine embeds the matching file */
 function faceCss(font: string | undefined, bold: boolean | undefined, italic: boolean | undefined) {
   return {
-    cssFamily:
-      (font ? EDIT_FONTS.find((f) => f.id === font)?.css : undefined) ??
-      getComputedStyle(document.body).fontFamily,
+    cssFamily: editFontCss(font) ?? getComputedStyle(document.body).fontFamily,
     cssStyle: `${italic ? 'italic ' : ''}${boldToken(bold, !!font)}`.trim(),
   }
 }

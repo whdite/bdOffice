@@ -1,6 +1,7 @@
 import type {
   GroupRenderNode,
   PictureRenderNode,
+  RenderFill,
   RenderNode,
   RenderSlide,
   ShapeRenderNode,
@@ -18,6 +19,8 @@ import type {
 interface AuditEntry {
   id: string
   type: string
+  /** Paint index among top-level non-decoration nodes (higher draws on top). */
+  zIndex: number
   x: number
   y: number
   w: number
@@ -32,6 +35,91 @@ interface AuditEntry {
   srcRect?: { l: number; t: number; r: number; b: number }
   /** audio/video poster frame: sized to the media, not to the bitmap */
   poster: boolean
+  /** Shape preset geometry (e.g. 'rect', 'roundRect', 'ellipse') when applicable. */
+  presetGeometry?: string
+  /** True when the shape uses custom vector path geometry (`<a:custGeom>` / pathData). */
+  hasCustomPath?: boolean
+  /** Effective fill color (#RRGGBB) for solid or averaged gradient fills. */
+  fillHex?: string
+  /** Opacity (0..1) of solid or averaged gradient fill; 0 when no fill. */
+  fillAlpha: number
+  /** Individual parsed stop colors when fill.kind === 'gradient'. */
+  fillStopHexes?: string[]
+  /** Solid stroke color (#RRGGBB) when stroke exists with solid fill. */
+  strokeHex?: string
+  /** Dominant solid text color (#RRGGBB) and max fontSizePx for contrast audit. */
+  textHex?: string
+  maxFontPx?: number
+}
+
+function parseSolidCssColor(raw: string | undefined): { hex: string; alpha: number } | undefined {
+  if (!raw) return undefined
+  const s = raw.trim()
+  const hexM = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(s)
+  if (hexM) {
+    return {
+      hex: `#${hexM[1]!.toUpperCase()}`,
+      alpha: hexM[2] ? parseInt(hexM[2], 16) / 255 : 1,
+    }
+  }
+  const rgbaM = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(s)
+  if (rgbaM) {
+    const ch = [1, 2, 3].map((i) =>
+      Math.max(0, Math.min(255, Number(rgbaM[i]))).toString(16).padStart(2, '0'),
+    )
+    const a = rgbaM[4] !== undefined ? Math.max(0, Math.min(1, Number(rgbaM[4]))) : 1
+    return { hex: `#${ch.join('')}`.toUpperCase(), alpha: a }
+  }
+  return undefined
+}
+
+function resolveFillColor(
+  fill: RenderFill | undefined,
+): { hex: string; alpha: number; stopHexes?: string[] } | undefined {
+  if (!fill) return undefined
+  if (fill.kind === 'solid') return parseSolidCssColor(fill.color)
+  if (fill.kind === 'gradient' && Array.isArray(fill.stops) && fill.stops.length > 0) {
+    const parsed = fill.stops
+      .map((s) => parseSolidCssColor(s.color))
+      .filter((c): c is { hex: string; alpha: number } => Boolean(c))
+    if (!parsed.length) return undefined
+    let r = 0
+    let g = 0
+    let b = 0
+    let a = 0
+    for (const c of parsed) {
+      r += parseInt(c.hex.slice(1, 3), 16)
+      g += parseInt(c.hex.slice(3, 5), 16)
+      b += parseInt(c.hex.slice(5, 7), 16)
+      a += c.alpha
+    }
+    const n = parsed.length
+    const avgHex =
+      '#' +
+      [r, g, b]
+        .map((v) => Math.max(0, Math.min(255, Math.round(v / n))).toString(16).padStart(2, '0'))
+        .join('')
+        .toUpperCase()
+    return {
+      hex: avgHex,
+      alpha: a / n,
+      stopHexes: parsed.map((c) => c.hex),
+    }
+  }
+  return undefined
+}
+
+function relativeLuminance(hex: string): number {
+  const rgb = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+  return 0.2126 * rgb[0]! + 0.7152 * rgb[1]! + 0.0722 * rgb[2]!
+}
+
+function contrastRatio(a: string, b: string): number {
+  const la = relativeLuminance(a)
+  const lb = relativeLuminance(b)
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
 }
 
 const PREVIEW_MAX = 18
@@ -54,11 +142,52 @@ function collectEntries(nodes: RenderNode[]): AuditEntry[] {
     let preview = ''
     let overflowPx = 0
     let overflowXPx = 0
+    let presetGeometry: string | undefined
+    let hasCustomPath = false
+    let fillHex: string | undefined
+    let fillAlpha = 0
+    let fillStopHexes: string[] | undefined
+    let strokeHex: string | undefined
+    let textHex: string | undefined
+    let maxFontPx: number | undefined
     if (n.type === 'shape' || n.type === 'text') {
       const sn = n as ShapeRenderNode
+      presetGeometry = sn.presetGeometry
+      hasCustomPath = Boolean(sn.pathData || sn.fillPathData || sn.strokePathData)
+      const parsedFill = resolveFillColor(sn.fill)
+      if (parsedFill) {
+        fillHex = parsedFill.hex
+        fillAlpha = parsedFill.alpha
+        fillStopHexes = parsedFill.stopHexes
+      }
+      if (sn.stroke?.color && (sn.stroke.widthPx ?? 0) > 0) {
+        const parsedStroke = parseSolidCssColor(sn.stroke.color)
+        if (parsedStroke && parsedStroke.alpha >= 0.35) strokeHex = parsedStroke.hex
+      }
       preview = textPreview(sn)
       hasText = preview.length > 0
       if (sn.text && hasText) {
+        const colorWeights = new Map<string, number>()
+        for (const ln of sn.text.lines) {
+          for (const r of ln.runs) {
+            const len = r.text.trim().length
+            if (!len) continue
+            if (typeof r.fontSizePx === 'number') {
+              maxFontPx = maxFontPx === undefined ? r.fontSizePx : Math.max(maxFontPx, r.fontSizePx)
+            }
+            const rc = parseSolidCssColor(r.color)
+            if (rc && rc.alpha >= 0.5) {
+              colorWeights.set(rc.hex, (colorWeights.get(rc.hex) ?? 0) + len)
+            }
+          }
+        }
+        let bestCount = 0
+        for (const [hex, cnt] of colorWeights) {
+          if (cnt > bestCount) {
+            bestCount = cnt
+            textHex = hex
+          }
+        }
         const inner = h - sn.text.insets.t - sn.text.insets.b
         overflowPx = Math.round(sn.text.contentHeight - inner)
         const innerW = w - sn.text.insets.l - sn.text.insets.r
@@ -94,6 +223,7 @@ function collectEntries(nodes: RenderNode[]): AuditEntry[] {
     out.push({
       id: n.sourceId,
       type: n.type,
+      zIndex: out.length,
       x,
       y,
       w,
@@ -105,6 +235,14 @@ function collectEntries(nodes: RenderNode[]): AuditEntry[] {
       rotationDeg: n.box.rotationDeg,
       ...(pic?.srcRect ? { srcRect: pic.srcRect } : {}),
       poster: Boolean(pic?.media),
+      ...(presetGeometry ? { presetGeometry } : {}),
+      ...(hasCustomPath ? { hasCustomPath: true } : {}),
+      ...(fillHex ? { fillHex } : {}),
+      fillAlpha,
+      ...(fillStopHexes ? { fillStopHexes } : {}),
+      ...(strokeHex ? { strokeHex } : {}),
+      ...(textHex ? { textHex } : {}),
+      ...(maxFontPx !== undefined ? { maxFontPx } : {}),
     })
   }
   return out
@@ -159,6 +297,9 @@ export type AuditCode =
   | 'text_overflow_width'
   | 'overlap'
   | 'picture_distorted'
+  | 'occluded_text'
+  | 'low_contrast'
+  | 'empty_card'
 
 export interface PictureSize {
   w: number
@@ -433,6 +574,134 @@ export function auditSlideFindings(
       if (findings.length >= budgetFor(0)) break
     }
     if (findings.length >= budgetFor(0)) break
+  }
+
+  // 4. Z-order occlusion: a later opaque solid shape painted over an earlier text element
+  for (let i = 0; i < entries.length && findings.length < MAX_ISSUES; i++) {
+    const a = entries[i]!
+    if (!a.hasText || (a.type !== 'shape' && a.type !== 'text')) continue
+    const areaA = a.w * a.h
+    if (areaA <= 0) continue
+    for (let j = i + 1; j < entries.length && findings.length < MAX_ISSUES; j++) {
+      const b = entries[j]!
+      if (b.type !== 'shape' || !b.fillHex || b.fillAlpha < 0.85) continue
+      if (b.w * b.h >= W * H * BACKGROUND_AREA_RATIO) continue
+      const ix = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+      const iy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+      if (ix <= 0 || iy <= 0) continue
+      const inter = ix * iy
+      if (inter < OVERLAP_MIN_AREA || inter < areaA * 0.15) continue
+      findings.push({
+        code: 'occluded_text',
+        level: 'error',
+        el: idOf(a.id),
+        els: [idOf(a.id), idOf(b.id)],
+        message: `Occluded text: ${label(a, idOf)} is covered by later opaque shape ${label(b, idOf)} (call reorder("${idOf(a.id)}", "front") or reorder("${idOf(b.id)}", "back"))`,
+        box: boxOf(a),
+      })
+      break
+    }
+  }
+
+  // Helper: resolve effective backing color (solid or averaged gradient) behind entry `e`
+  // (a shape only counts as backing when it covers at least 70% of `e`'s area — thin connector
+  // lines crossing a node dot do not mask the slide background behind the dot).
+  const slideBgHex = resolveFillColor(slide.background)?.hex
+  const backingHexAt = (e: AuditEntry): string | undefined => {
+    const areaE = e.w * e.h
+    if (areaE <= 0) return slideBgHex
+    for (let k = e.zIndex - 1; k >= 0; k--) {
+      const under = entries[k]!
+      if (under.type !== 'shape' || !under.fillHex || under.fillAlpha < 0.85) continue
+      const ix = Math.min(e.x + e.w, under.x + under.w) - Math.max(e.x, under.x)
+      const iy = Math.min(e.y + e.h, under.y + under.h) - Math.max(e.y, under.y)
+      if (ix > 0 && iy > 0 && ix * iy >= areaE * 0.7) {
+        return under.fillHex
+      }
+    }
+    return slideBgHex
+  }
+
+  // 5. Low contrast text & invisible same-color shapes
+  for (const e of entries) {
+    if (findings.length >= MAX_ISSUES) break
+    if (e.hasText && e.textHex) {
+      const bg = e.fillHex && e.fillAlpha >= 0.85 ? e.fillHex : backingHexAt(e)
+      if (bg) {
+        const cr = contrastRatio(e.textHex, bg)
+        const minCr = (e.maxFontPx ?? 16) >= 24 ? 2.4 : 3.0
+        if (cr < minCr) {
+          findings.push({
+            code: 'low_contrast',
+            level: 'warning',
+            el: idOf(e.id),
+            message: `Low contrast text: ${label(e, idOf)} (${e.textHex} on ${bg}, ratio ${cr.toFixed(2)}:1; adjust text color or backing fill)`,
+            box: boxOf(e),
+          })
+        }
+      }
+    } else if (
+      e.type === 'shape' &&
+      !e.hasText &&
+      e.fillHex &&
+      e.fillAlpha >= 0.85 &&
+      e.w >= 12 &&
+      e.h >= 12 &&
+      e.w * e.h < W * H * 0.65
+    ) {
+      const bg = backingHexAt(e)
+      if (bg) {
+        const fillCr = contrastRatio(e.fillHex, bg)
+        const gradientVisible = e.fillStopHexes
+          ? e.fillStopHexes.some((stopHex) => contrastRatio(stopHex, bg) >= 1.08)
+          : false
+        const strokeVisible = e.strokeHex ? contrastRatio(e.strokeHex, bg) >= 1.25 : false
+        if (fillCr < 1.08 && !gradientVisible && !strokeVisible) {
+          findings.push({
+            code: 'low_contrast',
+            level: 'warning',
+            el: idOf(e.id),
+            message: `Invisible shape: ${label(e, idOf)} fill ${e.fillHex} blends into backing ${bg} (ratio ${fillCr.toFixed(2)}:1; adjust fill or add stroke)`,
+            box: boxOf(e),
+          })
+        }
+      }
+    }
+  }
+
+  // 6. Empty cards: mid/large visible rectangular containers with no own text and no enclosed elements
+  const cardShapes = new Set(['rect', 'roundRect'])
+  for (const e of entries) {
+    if (findings.length >= MAX_ISSUES) break
+    if (e.type !== 'shape' || e.hasText) continue
+    if (e.hasCustomPath) continue
+    if (e.presetGeometry && !cardShapes.has(e.presetGeometry)) continue
+    if (e.w < 160 || e.h < 100 || e.w * e.h >= W * H * 0.65) continue
+    const aspect = e.w / e.h
+    if (aspect > 4.5 || aspect < 0.22) continue
+    const bg = backingHexAt(e)
+    const visibleFill = e.fillHex && e.fillAlpha >= 0.2 && (!bg || contrastRatio(e.fillHex, bg) >= 1.08)
+    const visibleStroke = !!e.strokeHex
+    if (!visibleFill && !visibleStroke) continue
+    const hasInnerContent = entries.some((other) => {
+      if (other.zIndex === e.zIndex) return false
+      if (other.w * other.h >= W * H * BACKGROUND_AREA_RATIO) return false
+      const ix = Math.min(e.x + e.w, other.x + other.w) - Math.max(e.x, other.x)
+      const iy = Math.min(e.y + e.h, other.y + other.h) - Math.max(e.y, other.y)
+      if (ix <= 0 || iy <= 0) return false
+      const otherArea = other.w * other.h
+      if (otherArea <= 0) return false
+      return (ix * iy) / otherArea >= 0.2
+    })
+    if (!hasInnerContent) {
+      findings.push({
+        code: 'empty_card',
+        level: 'warning',
+        el: idOf(e.id),
+        message: `Empty card: ${label(e, idOf)} (${Math.round(e.w)}×${Math.round(e.h)}px) has no text or inner content`,
+        box: boxOf(e),
+      })
+    }
   }
 
   return findings.slice(0, MAX_ISSUES)

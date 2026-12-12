@@ -196,6 +196,7 @@ export interface LayoutInterpreterGlobals {
   setStyle: HostCall
   setFill: HostCall
   setStroke: HostCall
+  reorder: HostCall
   log: HostCall
 }
 
@@ -252,6 +253,7 @@ export function interpretLayoutScript(
     'setStyle',
     'setFill',
     'setStroke',
+    'reorder',
     'log',
   ] as const) {
     exposeCall(name)

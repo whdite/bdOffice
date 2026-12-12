@@ -45,6 +45,7 @@ import {
   installContextMenu,
   installNavigationGuard,
   isHeadlessMode,
+  mkdirDirs,
   safeExternalUrl,
   saveAsSuggestion,
   showOpenDialogWithMemory,
@@ -59,8 +60,6 @@ import {
   readBodyCapped,
   recoveryCopyDiskNewer,
   configuredAuthorName,
-  readLegacyImportSkip,
-  writeLegacyImportSkip,
   sharedPathGrants,
 } from '@genoffice/electron-utils'
 import { createMainProcessProxyDispatcher } from '@genoffice/electron-utils/main-proxy'
@@ -74,9 +73,13 @@ import {
   mapScriptOps,
 } from '@genoffice/pptx-ops'
 import { matchesElementRef } from '@genoffice/pptx-engine/identity'
-import { buildPagePptx, parsePageSpec } from '@genoffice/pipelines/slides'
-import { convertOdpToPptx } from '../../../../packages/odf2ooxml/src'
-import { convertPptToPptx, LegacyPptError } from '../../../../packages/ppt2pptx/src'
+import { buildPagePptx, parsePageSpec, type BuildPageDeps } from '@genoffice/pipelines/slides'
+import { buildUserTemplateDeck } from '@genoffice/pipelines/slides/user-templates'
+import { registerUserTemplateIpc, userSlideTemplates } from './user-template-ipc'
+import type { GenerateUserTemplateRequest, UserTemplateGenerationResult } from '../shared/ipc'
+import { convertOfficeImport } from '@genoffice/file-parse'
+import { reportDocumentOpenOutcome } from '@genoffice/electron-utils/document-open-outcome'
+import { fileCapability } from '@genoffice/file-parse/file-types'
 import { sniffImageMime } from './media-mime'
 import {
   newPasteCascade,
@@ -798,81 +801,9 @@ async function maybeRecoverBytes(
   return { bytes: original, recovered: false }
 }
 
-/**
- * An .odp opens only as a converted .pptx deck: confirm the lossy import,
- * pick the destination (the sibling .pptx by default), convert, write the
- * file and open it — the explicit-destination flow the PDF "Export as
- * PowerPoint" path already uses, so every later Save lands in the copy the
- * user chose. Anything that is not an .odp passes through unchanged; null
- * cancels the open.
- */
-async function preparePresentationForOpen(filePath: string): Promise<string | null> {
-  const extension = deckExtension(filePath)
-  if (extension !== 'odp' && extension !== 'otp' && extension !== 'ppt') return filePath
-  // a legacy .ppt rides the same flow as the ODF decks: confirm the lossy
-  // import, pick the destination, convert, write atomically and open the copy
-  const legacyPpt = extension === 'ppt'
-  const detailKey = legacyPpt ? 'pptImportDetail' : 'odpImportDetail'
-  const failedTitleKey = legacyPpt ? 'pptImportFailedTitle' : 'odpImportFailedTitle'
-  const failedBodyKey = legacyPpt ? 'pptImportFailedBody' : 'odpImportFailedBody'
-  const skipFormat = legacyPpt ? 'ppt' : 'odp'
-  const parent = dialogParent()
-  if (!readLegacyImportSkip(APP_SETTINGS_PATH(), skipFormat)) {
-    const options = {
-      type: 'warning' as const,
-      message: tm('odpImportMsg', { ext: extension }),
-      detail: tm(detailKey),
-      buttons: [tm('odpImportConvertBtn'), tm('btnCancel')],
-      defaultId: 0,
-      cancelId: 1,
-      noLink: true,
-      checkboxLabel: tm('importSkipConfirm'),
-    }
-    const { response, checkboxChecked } = parent
-      ? await dialog.showMessageBox(parent, options)
-      : await dialog.showMessageBox(options)
-    if (response !== 0) return null
-    if (checkboxChecked) {
-      try {
-        writeLegacyImportSkip(APP_SETTINGS_PATH(), skipFormat, true)
-      } catch {
-        /* unwritable settings: ask again next time */
-      }
-    }
-  }
-  const r = await showSaveDialogWithMemory(
-    dialog,
-    parent,
-    {
-      defaultPath: join(
-        dirname(filePath),
-        basename(filePath).replace(/\.(odp|otp|ppt)$/i, '.pptx'),
-      ),
-      filters: [{ name: 'PowerPoint', extensions: ['pptx'] }],
-    },
-    getDraftsDir(),
-  )
-  if (r.canceled || !r.filePath) return null
-  try {
-    const source = new Uint8Array(await readFile(filePath))
-    const out = legacyPpt
-      ? (await convertPptToPptx(source)).bytes
-      : (await convertOdpToPptx(source)).pptx
-    // atomic like the Docs and shell copies: a plain write leaves a truncated
-    // .pptx where the user expects a deck if the process dies mid-write
-    await atomicWriteFile(r.filePath, Buffer.from(out))
-  } catch (error) {
-    const encrypted = error instanceof LegacyPptError && error.code === 'encrypted'
-    const errorOptions = {
-      type: 'error' as const,
-      message: tm(encrypted ? 'encryptedPptxTitle' : failedTitleKey),
-      detail: tm(encrypted ? 'encryptedPptxBody' : failedBodyKey),
-    }
-    if (parent) await dialog.showMessageBox(parent, errorOptions)
-    else await dialog.showMessageBox(errorOptions)
-    return null
-  }
-  return r.filePath
+// Conversion happens in openAndBuild and remains an unsaved native working copy.
+async function preparePresentationForOpen(filePath: string): Promise<string> {
+  return filePath
 }
 
 /**
@@ -881,6 +812,7 @@ async function preparePresentationForOpen(filePath: string): Promise<string | nu
  * EncryptedPackage stream is a password-protected pptx and gets dedicated copy (instead of being mislabeled as the legacy format).
  */
 async function rejectLegacyPpt(path: string): Promise<boolean> {
+  if (fileCapability(path).targetFormat === 'pptx') return false
   let head: Buffer
   try {
     const fh = await open(path, 'r')
@@ -947,22 +879,24 @@ async function openAndBuild(
   // scheduleDeckBroadcast. Untitled sessions have path '' and never alias.
   const wanted = resolve(path)
   for (const [id, existing] of sessions) {
-    if (id === wc.id || !existing.path || resolve(existing.path) !== wanted) continue
+    if (id === wc.id || !(existing.path || existing.importedFrom) || resolve(existing.path || existing.importedFrom!) !== wanted) continue
     sessions.set(wc.id, existing)
     scheduleHistoryNotify(existing)
     await pushRecent(path)
     slidesOpenedHook?.(wc, path)
     return {
       path: existing.path,
+      ...(existing.importedFrom ? { importedFrom: existing.importedFrom } : {}),
       slides: buildAllRenderSlides(existing.opened, fitWidthPx),
       size: { cx: existing.opened.deck.size.cx, cy: existing.opened.deck.size.cy },
       defaultFont: deckDefaultFont(existing.opened),
     }
   }
-  const raw = await readFile(path)
+  const imported = fileCapability(path).targetFormat === 'pptx' ? await convertOfficeImport(path) : null
+  const raw = imported?.bytes ?? await readFile(path)
   // a 0-byte .pptx is an empty deck, not a corrupt one: open the blank template
   // under the file's own path so Save writes back to it
-  const { bytes, recovered } = await maybeRecoverBytes(
+  const { bytes, recovered } = imported ? { bytes: imported.bytes, recovered: false } : await maybeRecoverBytes(
     path,
     raw.length === 0 ? await createBlankPptx() : new Uint8Array(raw),
   )
@@ -970,7 +904,8 @@ async function openAndBuild(
   const opened = await openPptx(bytes)
   adoptEmbeddedFonts(opened)
   sessions.set(wc.id, {
-    path,
+    path: imported ? '' : path,
+    ...(imported ? { importedFrom: path } : {}),
     opened,
     fitWidthPx,
     undoStack: [],
@@ -984,7 +919,8 @@ async function openAndBuild(
   // If the first layout pass had complex-script misses (Arabic/Thai etc.), re-lay out once with renderer-measured widths
   if (await refineComplexWidths(wc)) slides = buildAllRenderSlides(opened, fitWidthPx)
   return {
-    path,
+    path: imported ? '' : path,
+    ...(imported ? { importedFrom: path, importWarnings: imported.warnings } : {}),
     slides,
     size: { cx: opened.deck.size.cx, cy: opened.deck.size.cy },
     defaultFont: deckDefaultFont(opened),
@@ -1069,6 +1005,68 @@ async function saveDraftAfterGenerate(
       err,
     )
   }
+}
+
+function pageBuildDeps(): BuildPageDeps {
+  return {
+    fontMetrics: getFontMetrics(),
+    fetchImage: async (url) => {
+      const resp = await fetchRemoteImage(url)
+      if (!resp?.ok) return null
+      const bytes = await readBodyCapped(resp, MAX_REMOTE_IMAGE_BYTES)
+      const mime = sniffImageMime(bytes) ?? resp.headers.get('content-type') ?? ''
+      const ext = /png/.test(mime)
+        ? 'png'
+        : /gif/.test(mime)
+          ? 'gif'
+          : /webp/.test(mime)
+            ? 'webp'
+            : /bmp/.test(mime)
+              ? 'bmp'
+              : 'jpg'
+      return { bytes, ext }
+    },
+    imageDims: (bytes) => {
+      try {
+        const size = nativeImage.createFromBuffer(Buffer.from(bytes)).getSize()
+        return size.width > 0 && size.height > 0 ? size : null
+      } catch {
+        return null
+      }
+    },
+  }
+}
+
+class TemplateDraftWriteError extends Error {}
+
+async function writeUserTemplateDraft(bytes: Uint8Array, deckName: string) {
+  const directory = getDraftsDir()
+  mkdirDirs(directory)
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const path = pickDraftPath(directory, deckName)
+    let reserved
+    try {
+      reserved = await open(path, 'wx')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') continue
+      throw error
+    }
+    try {
+      await reserved.close()
+      await atomicWriteFile(path, Buffer.from(bytes))
+      return path
+    } catch (error) {
+      try {
+        await rm(path, { force: true })
+      } catch {
+        throw new TemplateDraftWriteError(
+          'The application could not confirm the result of writing ' + path + '.',
+        )
+      }
+      throw error
+    }
+  }
+  throw new Error('Could not reserve a new draft file name.')
 }
 
 /** Theme body (minor) Latin font: fallback shown in the ribbon font box when the selection has no text element. */
@@ -1393,6 +1391,7 @@ let ipcRegistered = false
 export function registerSlidesIpc(): void {
   if (ipcRegistered) return
   ipcRegistered = true
+  registerUserTemplateIpc()
 
   // AI-generated slide pages land in app-owned temp directories; sweep
   // expired ones at startup (never at land time — markers can be redeemed
@@ -1555,15 +1554,20 @@ export function registerSlidesIpc(): void {
       }
       // A CFB file (legacy .ppt / encrypted, possibly misnamed .pptx) can never
       // parse: tell the user and drop it, or every relaunch restores a blank tab
-      const prepared = await preparePresentationForOpen(queued)
-      if (!prepared || (await rejectLegacyPpt(prepared))) {
+      try {
+        const prepared = await preparePresentationForOpen(queued)
+        if (await rejectLegacyPpt(prepared)) {
+          reportDocumentOpenOutcome(e.sender.id, 'failed', 'Unsupported or encrypted presentation.')
+          return null
+        }
+        const result = await openAndBuild(e.sender, prepared, fitWidthPx)
+        return result
+      } catch (error) {
+        reportDocumentOpenOutcome(e.sender.id, 'failed', error instanceof Error ? error.message : String(error))
+        throw error
+      } finally {
         dropQueued()
-        return null
       }
-      // Clear the queue only after a successful open: keep it on parse failure or a mid-flight renderer reload, so a remount can retry
-      const result = await openAndBuild(e.sender, prepared, fitWidthPx)
-      dropQueued()
-      return result
     }
     // No queued path but the main process already has a session (remount after an HMR full
     // reload/crash recovery) -> restore from the session; otherwise the document is lost leaving
@@ -1574,6 +1578,7 @@ export function registerSlidesIpc(): void {
       session.fitWidthPx = fitWidthPx
       return {
         path: session.path,
+        ...(session.importedFrom ? { importedFrom: session.importedFrom } : {}),
         slides: buildAllRenderSlides(session.opened, fitWidthPx),
         size: { cx: session.opened.deck.size.cx, cy: session.opened.deck.size.cy },
         defaultFont: deckDefaultFont(session.opened),
@@ -1922,6 +1927,118 @@ export function registerSlidesIpc(): void {
     }
     return rendered ? { slide: rendered, ...(notes.length ? { notes } : {}) } : null
   })
+  const templateRuns = new Map<number, { id: string; controller: AbortController }>()
+  ipcMain.on('slides:user-template-cancel', (event, requestId: string) => {
+    const active = templateRuns.get(event.sender.id)
+    if (active?.id === requestId) active.controller.abort()
+  })
+  ipcMain.handle(
+    'slides:user-template-generate',
+    async (event, request: GenerateUserTemplateRequest): Promise<UserTemplateGenerationResult> => {
+      const sender = event.sender
+      const old = sessions.get(sender.id)
+      if (
+        !old ||
+        !request ||
+        typeof request.requestId !== 'string' ||
+        !request.requestId ||
+        typeof request.deckName !== 'string' ||
+        !Number.isFinite(request.fitWidthPx) ||
+        request.fitWidthPx < 1 ||
+        request.fitWidthPx > 10000 ||
+        templateRuns.has(sender.id)
+      ) {
+        return {
+          ok: false,
+          effect: 'not_applied',
+          error: 'The template generation request is invalid or another generation is running.',
+        }
+      }
+      const controller = new AbortController()
+      const abort = () => controller.abort()
+      templateRuns.set(sender.id, { id: request.requestId, controller })
+      sender.once('destroyed', abort)
+      const revision = old.opSeq
+      const metadataRevision = old.metaRev
+      const oldOpened = old.opened
+      const oldPath = old.path
+      const current = () =>
+        sessions.get(sender.id) === old &&
+        old.opSeq === revision &&
+        old.metaRev === metadataRevision &&
+        old.opened === oldOpened &&
+        old.path === oldPath
+      let saved: Extract<UserTemplateGenerationResult, { ok: true }> | undefined
+      try {
+        const source = await userSlideTemplates().open(request.templateId)
+        adoptEmbeddedFonts(source.opened)
+        const result = await buildUserTemplateDeck(
+          source,
+          request.pages,
+          pageBuildDeps(),
+          controller.signal,
+        )
+        const opened = await openPptx(result.bytes)
+        const slides = buildAllRenderSlides(opened, request.fitWidthPx)
+        controller.signal.throwIfAborted()
+        if (!current())
+          return {
+            ok: false,
+            effect: 'not_applied',
+            error:
+              'The current presentation changed during generation. Run again in the desired presentation.',
+          }
+        const path = await writeUserTemplateDraft(result.bytes, request.deckName)
+        const digest = await readFile(path).then(
+          (bytes) => createHash('sha256').update(bytes).digest('hex'),
+          () => undefined,
+        )
+        if (digest !== result.verification.sha256)
+          throw new TemplateDraftWriteError(
+            'The saved presentation could not be verified at ' + path + '.',
+          )
+        saved = { ok: true, path, verification: result.verification, warnings: result.warnings }
+        await pushRecent(path).catch(() => undefined)
+        if (sender.isDestroyed() || !current() || controller.signal.aborted) return saved
+        const replacement: Session = {
+          path,
+          opened,
+          fitWidthPx: request.fitWidthPx,
+          undoStack: [],
+          redoStack: [],
+        }
+        carryHistoryForReplacement(old, replacement)
+        sessions.set(sender.id, replacement)
+        for (const id of attachedIds(old)) sessions.set(id, replacement)
+        slidesOpenedHook?.(sender, path)
+        scheduleDeckBroadcast(replacement)
+        return {
+          ...saved,
+          deck: {
+            path,
+            slides,
+            size: opened.deck.size,
+            defaultFont: deckDefaultFont(opened),
+          },
+        }
+      } catch (error) {
+        if (saved) return saved
+        return {
+          ok: false,
+          effect: error instanceof TemplateDraftWriteError ? 'unknown' : 'not_applied',
+          error: controller.signal.aborted
+            ? 'Template generation was cancelled.'
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        }
+      } finally {
+        sender.removeListener('destroyed', abort)
+        templateRuns.delete(sender.id)
+      }
+    },
+  )
+
   // ── Single-page generation: a JSON slide spec written by the renderer's LLM call is built
   // directly into a one-slide pptx with pptx-engine primitives. Returns a marker that
   // slides:land-generated-pages redeems for the bytes.
@@ -1935,33 +2052,7 @@ export function registerSlidesIpc(): void {
       if (!parsed.ok) return { ok: false, error: parsed.error }
       try {
         const started = Date.now()
-        const { bytes, imageFailures } = await buildPagePptx(parsed.spec, {
-          fontMetrics: getFontMetrics(),
-          fetchImage: async (url) => {
-            const resp = await fetchRemoteImage(url)
-            if (!resp || !resp.ok) return null
-            const buf = await readBodyCapped(resp, MAX_REMOTE_IMAGE_BYTES)
-            const mime = sniffImageMime(buf) ?? resp.headers.get('content-type') ?? ''
-            const ext = /png/.test(mime)
-              ? 'png'
-              : /gif/.test(mime)
-                ? 'gif'
-                : /webp/.test(mime)
-                  ? 'webp'
-                  : /bmp/.test(mime)
-                    ? 'bmp'
-                    : 'jpg'
-            return { bytes: buf, ext }
-          },
-          imageDims: (bytes) => {
-            try {
-              const s = nativeImage.createFromBuffer(Buffer.from(bytes)).getSize()
-              return s.width > 0 && s.height > 0 ? s : null
-            } catch {
-              return null
-            }
-          },
-        })
+        const { bytes, imageFailures } = await buildPagePptx(parsed.spec, pageBuildDeps())
         console.log(
           `[local-slide] page generated: bytes=${bytes.length} imageFails=${imageFailures.length} ms=${Date.now() - started}`,
         )
@@ -4684,16 +4775,21 @@ export function registerSlidesIpc(): void {
     const session = sessions.get(e.sender.id)
     if (!session) return { ok: false, error: 'no file open' }
     // Untitled (new blank file): the first save lands silently in the drafts folder (Save As keeps its dialog)
-    if (!session.path) {
+    let target = session.path
+    if (!target) {
       const draftsDir = getDraftsDir()
       if (!existsSync(draftsDir)) mkdirSync(draftsDir, { recursive: true })
-      session.path = pickDraftPath(draftsDir, tm('untitledDeck'))
-      await pushRecent(session.path)
-      slidesOpenedHook?.(e.sender, session.path)
+      target = pickDraftPath(draftsDir, session.importedFrom ? basename(session.importedFrom).replace(/\.[^.]+$/, '') : tm('untitledDeck'))
     }
     try {
       const metaRevAtSave = session.metaRev ?? 0
-      await writeDeckFile(session.opened, session.path)
+      await writeDeckFile(session.opened, target)
+      if (!session.path) {
+        session.path = target
+        delete session.importedFrom
+        await pushRecent(target)
+        slidesOpenedHook?.(e.sender, target)
+      }
       autosaveBackoff.delete(session.path)
       void rm(autosavePathFor(session.path), { force: true }).catch(() => {})
       dropUntitledRecovery(e.sender.id)
@@ -4718,7 +4814,7 @@ export function registerSlidesIpc(): void {
     if (!session) return { ok: false, error: 'no file open' }
     const parent = dialogParent()
     const options = {
-      defaultPath: saveAsSuggestion(session.path, defaultName),
+      defaultPath: saveAsSuggestion(session.path || session.importedFrom?.replace(/\.[^.]+$/, '.pptx') || '', defaultName),
       filters: [{ name: 'PowerPoint', extensions: ['pptx'] }],
     }
     const r = await showSaveDialogWithMemory(dialog, parent, options, getDraftsDir())
@@ -4727,6 +4823,7 @@ export function registerSlidesIpc(): void {
       const metaRevAtSave = session.metaRev ?? 0
       await writeDeckFile(session.opened, r.filePath)
       session.path = r.filePath
+      delete session.importedFrom
       autosaveBackoff.delete(r.filePath)
       dropUntitledRecovery(e.sender.id)
       await pushRecent(r.filePath)

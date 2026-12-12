@@ -28,7 +28,8 @@
     "./safe-remote-url": "./src/safe-remote-url.ts",
     "./copy-file": "./src/copy-file.ts",
     "./generated-image-url": "./src/generated-image-url.ts",
-    "./program-files": "./src/program-files.ts"
+    "./program-files": "./src/program-files.ts",
+    "./document-open-outcome": "./src/document-open-outcome.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"

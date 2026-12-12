@@ -120,6 +120,10 @@ import { ToastHost } from './components/toast'
 import { showToast } from './components/toast-bus'
 import { t, useI18n } from './i18n/locale'
 import { AiPanel } from './ai/AiPanel'
+import { VisualTemplateLibrary, useVisualTemplatePicker } from './components/VisualTemplateLibrary'
+import { DeckOutlineReviewDialog, useDeckOutlineReview } from './components/DeckOutlineReview'
+import { creationCopy, templateLayerCopy } from './creation-copy'
+import { type VisualTemplateReference } from '@genoffice/pipelines/slides/draft-layout'
 import { ChartDataDialog } from './components/ChartDataDialog'
 import type { BrushFormat } from './format-brush'
 import { isTextUndoTarget, shouldRouteHistoryToDeck } from './undo-routing'
@@ -497,6 +501,21 @@ export function App() {
   const [showFormat, setShowFormat] = useState(false)
   const [showBgFormat, setShowBgFormat] = useState(false)
   const [aiSettings, setAiSettings] = useState<AiSettings | null>(null)
+  const [templateReferences, setTemplateReferences] = useState<VisualTemplateReference[]>([])
+  const {
+    request: templatePickerRequest,
+    open: openTemplatePicker,
+    requestFromAgent: requestTemplatePicker,
+    confirm: confirmTemplatePicker,
+    cancel: cancelTemplatePicker,
+  } = useVisualTemplatePicker()
+  const [aiBusy, setAiBusy] = useState(false)
+  const {
+    draft: outlineReview,
+    request: requestOutlineReview,
+    cancel: cancelOutlineReview,
+    approve: approveOutlineReview,
+  } = useDeckOutlineReview()
   const [aiPreset, setAiPreset] = useState<{
     text: string
     nonce: number
@@ -877,7 +896,7 @@ export function App() {
   }, [hasDoc, fitZoom, rawFit, viewMode])
 
   const applyOpen = useCallback(
-    (result: { path: string; slides: RenderSlide[]; defaultFont?: string } | null) => {
+    (result: { path: string; slides: RenderSlide[]; defaultFont?: string; importedFrom?: string; importWarnings?: string[] } | null) => {
       if (!result) return
       setSlides(result.slides)
       setDefaultFont(result.defaultFont ?? null)
@@ -890,12 +909,17 @@ export function App() {
       setInkTool('select')
       setUngroupedSets([])
       setAiPanelKey((k) => k + 1)
+      setTemplateReferences([])
+      cancelTemplatePicker()
+      cancelOutlineReview()
       // Queue anchors belong to the deck that was open; another file invalidates them all
       setEditQueue([])
       setAskState(null)
       needsFitRef.current = true
       setStatus(
-        result.path
+        result.importedFrom
+          ? [t('appStatusOpened', { name: `${baseName(result.importedFrom)} → .pptx` }), ...(result.importWarnings ?? [])].join(' · ')
+          : result.path
           ? t('appStatusOpened', {
               name: baseName(result.path),
               count: result.slides.length,
@@ -905,7 +929,7 @@ export function App() {
       // Fetch the layout list asynchronously (doesn't block opening)
       void window.slidesApi.getLayouts().then((r) => setLayoutsResult(r))
     },
-    [fitZoom],
+    [fitZoom, cancelOutlineReview, cancelTemplatePicker],
   )
 
   const setSelectedId = useCallback((id: string | null, additive = false) => {
@@ -1322,11 +1346,17 @@ export function App() {
       .then((r) => {
         if (bootHandledRef.current) return
         bootHandledRef.current = true
-        if (r) applyOpen(r)
-        else void bootBlank()
+        if (r) {
+          applyOpen(r)
+          window.slidesApi.reportOpenOutcome?.('opened')
+        } else {
+          window.slidesApi.reportOpenOutcome?.('cancelled')
+          void bootBlank()
+        }
       })
       // Open failures (corrupt file etc.) also land on a blank deck, or it stays at "Opening…" forever
-      .catch(() => {
+      .catch((error) => {
+        window.slidesApi.reportOpenOutcome?.('failed', String(error))
         if (bootHandledRef.current) return
         bootHandledRef.current = true
         void bootBlank()
@@ -3364,6 +3394,14 @@ export function App() {
         aiOpen={showAi}
         onToggleAi={toggleAi}
         onAiPreset={(text, opts) => pushAiPreset(text, true, undefined, undefined, opts?.slideShot)}
+        onOpenTemplateLibrary={() => openTemplatePicker(templateReferences)}
+        templateLibraryBusy={aiBusy}
+        templateLibraryLabel={creationCopy(lang).library}
+        baseTemplateLabel={
+          templateReferences.length
+            ? `${templateLayerCopy(lang).selected} · ${templateReferences.length}`
+            : undefined
+        }
         onPickShape={pickShape}
         onInsertImage={() => void insertImage()}
         onFormatBackground={openBgFormat}
@@ -3679,6 +3717,12 @@ export function App() {
                 current={current}
                 selectedIds={selectedIds}
                 deckEmpty={deckEmpty}
+                templateReferences={templateReferences}
+                onTemplateReferencesChange={setTemplateReferences}
+                onOpenTemplateLibrary={() => openTemplatePicker(templateReferences)}
+                onChooseVisualTemplates={requestTemplatePicker}
+                onReviewDeckOutline={requestOutlineReview}
+                onRunBusyChange={setAiBusy}
                 images={images}
                 applySlide={applySlide}
                 applyDeck={applyDeck}
@@ -4803,6 +4847,28 @@ export function App() {
                   )
                 }
           }
+        />
+      )}
+
+      {templatePickerRequest && !outlineReview && (
+        <VisualTemplateLibrary
+          initialReferences={templatePickerRequest.initialReferences}
+          mode={templatePickerRequest.mode}
+          onClose={cancelTemplatePicker}
+          onConfirm={(references) => {
+            if (!confirmTemplatePicker(references)) {
+              setTemplateReferences(references)
+              setShowAi(true)
+              rememberAiPanelOpen('ai-slides-show-ai', true)
+            }
+          }}
+        />
+      )}
+      {outlineReview && (
+        <DeckOutlineReviewDialog
+          draft={outlineReview}
+          onApprove={approveOutlineReview}
+          onCancel={cancelOutlineReview}
         />
       )}
 
