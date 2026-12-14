@@ -13,9 +13,9 @@ export function settingsCopy(lang: string) {
         copied: '已复制',
         reopen: '重新查看',
         integrationSummary:
-          '让外部 AI 助手创建、转换和编辑办公文件。文件处理在本机完成；助手及搜索、生图服务可能向其服务商发送相关内容。',
+          '让外部 AI 助手创建、转换和编辑办公文件。文件处理在本机完成，助手及搜索、生图服务可能向其服务商发送相关内容。',
         advancedMcp: '高级：MCP 连接',
-        sharedAgents: 'Codex、Cursor 等助手',
+        sharedAgents: '共享技能 · Agent Skills',
         sharedAgentsHint: '共用一份技能，无需逐个安装。',
       }
     : {
@@ -30,9 +30,9 @@ export function settingsCopy(lang: string) {
         copied: 'Copied',
         reopen: 'View again',
         integrationSummary:
-          'Let external AI assistants create, convert and edit Office files. File processing is local; assistants, search and image services may send relevant content to their providers.',
+          'Let external AI assistants create, convert and edit Office files. File processing is local. External assistants, search and image services may send relevant content to their providers.',
         advancedMcp: 'Advanced: MCP connections',
-        sharedAgents: 'Codex, Cursor and compatible assistants',
+        sharedAgents: 'Shared skill · Agent Skills',
         sharedAgentsHint: 'One shared skill installation for compatible assistants.',
       }
 }

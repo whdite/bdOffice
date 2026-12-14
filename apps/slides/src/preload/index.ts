@@ -175,12 +175,14 @@ const api: SlidesApi = {
   generateUserTemplate: (request) => ipcRenderer.invoke('slides:user-template-generate', request),
   cancelUserTemplateGeneration: (requestId) =>
     ipcRenderer.send('slides:user-template-cancel', requestId),
+  generationRevision: () => ipcRenderer.invoke('slides:generation-revision'),
   landGeneratedPages: (
     pageMarkers: string[],
     fitWidthPx: number,
     mode?: 'replace' | 'append' | 'replace_at' | 'insert_at',
     atIndex?: number,
     deckName?: string,
+    expectedRevision?: string,
   ) =>
     ipcRenderer.invoke(
       'slides:land-generated-pages',
@@ -189,6 +191,7 @@ const api: SlidesApi = {
       mode,
       atIndex,
       deckName,
+      expectedRevision,
     ),
   localGeneratePage: (op: { specJson: string }) =>
     ipcRenderer.invoke('slides:local-page-generate', op),
@@ -453,7 +456,9 @@ const api: SlidesApi = {
     return () => ipcRenderer.removeListener('slides:renamed', listener)
   },
   getAiSettings: () => ipcRenderer.invoke('ai:get-settings'),
-  setAiSettings: (settings: AiSettings) => ipcRenderer.invoke('ai:set-settings', settings),
+  setAiSettings: (settings: AiSettings, original?: AiSettings) =>
+    ipcRenderer.invoke('ai:set-settings', settings, original),
+  accountEffort: (update) => ipcRenderer.invoke('ai:account-effort', update),
   onAiSettingsChanged: (handler: () => void) => {
     const listener = () => handler()
     ipcRenderer.on('ai:settings-changed', listener)

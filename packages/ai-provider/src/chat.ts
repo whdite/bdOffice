@@ -1,3 +1,4 @@
+import { compatibleReasoning } from './reasoning'
 import { chatAnthropic } from './protocols/anthropic'
 import { chatGemini } from './protocols/gemini'
 import { chatOpenAiCompatible } from './protocols/openai-compatible'
@@ -31,6 +32,9 @@ export async function chatForProvider(
         error: e instanceof Error ? e.message : String(e),
       })
     }
+    // Preferences are keyed by the UI model, before endpoint aliasing.
+    const override = compatibleReasoning(provider, config)
+    const bodyExtras = override ? { ...endpoint.bodyExtras, ...override } : endpoint.bodyExtras
     if (endpoint.model) config = { ...config, model: endpoint.model }
     const budget =
       maxTokens > 0
@@ -69,7 +73,7 @@ export async function chatForProvider(
                 omitTemperature: endpoint.omitTemperature,
                 instructionRole: endpoint.instructionRole,
                 useMaxCompletionTokens: endpoint.useMaxCompletionTokens,
-                bodyExtras: endpoint.bodyExtras,
+                bodyExtras,
               },
               cap,
             )

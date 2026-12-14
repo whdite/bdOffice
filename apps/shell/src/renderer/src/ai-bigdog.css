@@ -813,10 +813,6 @@
   background: var(--accent-soft);
   color: var(--activity-ink);
 }
-.work-records-dialog[data-kind='messages'] .activity-panel-icon {
-  background: var(--success-bg);
-  color: var(--success);
-}
 .work-records-dialog button {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -894,13 +890,6 @@
   font-size: 12px;
   color: var(--text-muted);
 }
-.activity-message-filters {
-  position: sticky;
-  z-index: 1;
-  top: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--surface);
-}
 .activity-list-tools > button {
   border-color: transparent;
   color: var(--activity-ink);
@@ -959,110 +948,6 @@
   font-size: 11px;
   font-weight: 600;
 }
-.activity-source {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.activity-message-row > summary {
-  display: flex;
-  align-items: baseline;
-  gap: 7px;
-  cursor: pointer;
-  list-style: none;
-}
-.activity-message-row > summary::-webkit-details-marker {
-  display: none;
-}
-.activity-chevron {
-  align-self: flex-start;
-  margin-top: 2px;
-  color: var(--text-muted);
-  flex: none;
-}
-.activity-message-row[open] > summary .activity-chevron {
-  transform: rotate(90deg);
-}
-.activity-summary-text {
-  flex: 1;
-  min-width: 0;
-}
-.activity-preview {
-  display: block;
-  margin-top: 5px;
-  color: var(--text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.activity-message-detail {
-  margin: 10px 0 0 22px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
-}
-.activity-message-detail > :is(p, details, form, button) {
-  margin: 8px 4px 0 0;
-}
-.activity-message-detail form,
-.activity-message-detail form label {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-}
-.activity-message-detail form label {
-  flex: 1;
-  min-width: min(100%, 150px);
-}
-.activity-message-detail :is(input, select) {
-  flex: 1;
-  min-width: 0;
-  max-width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--border-strong);
-  padding: 5px 7px;
-  border-radius: 5px;
-  color: var(--text);
-  background: var(--surface);
-  font: inherit;
-}
-.activity-detail-meta {
-  margin-top: 10px;
-  font-size: 11px;
-  color: var(--text-muted);
-}
-.activity-recent h4,
-.activity-messages h3 {
-  margin: 0 0 5px;
-  font-size: 12px;
-  font-weight: 600;
-}
-.activity-messages h3 {
-  margin-top: 16px;
-}
-.activity-recent ul {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: grid;
-  gap: 5px;
-}
-.activity-recent li {
-  padding: 5px 9px;
-  border-radius: 6px;
-  background: var(--surface-subtle);
-  white-space: pre-wrap;
-}
-.work-records-dialog .activity-recent p {
-  margin: 0;
-}
-.activity-filename {
-  display: inline-block;
-  margin-inline-end: 6px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
 .work-records-dialog .office-task-actions {
   flex-wrap: wrap;
   margin-top: 8px;
@@ -1089,9 +974,6 @@
   .activity-announcement > span,
   .work-records-dialog[open] {
     animation: activity-appear 150ms ease-out;
-  }
-  .activity-chevron {
-    transition: transform 140ms ease;
   }
   @keyframes activity-appear {
     from {
@@ -1135,8 +1017,5 @@
   }
   .work-records-content > nav {
     padding-inline: 12px;
-  }
-  .activity-message-detail {
-    margin-inline-start: 0;
   }
 }

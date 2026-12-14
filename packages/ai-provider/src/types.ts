@@ -28,6 +28,8 @@ export type AiProviderId =
   | 'custom'
 
 export interface AiProviderConfig {
+  /** Explicit per-model overrides. Missing entries follow the route's original defaults. */
+  reasoningEfforts?: import('./reasoning').EffortMap | undefined
   apiKey: string
   model: string
   /** Legacy image setting, retained for migration. New writes use imageGeneration. */
@@ -44,6 +46,7 @@ export interface AiProviderConfig {
 
 /** Live picker data returned by Codex app-server's model/list method. */
 export interface CodexModelCatalog {
+  reasoningCatalog?: import('./reasoning').ReasoningCatalog
   models: string[]
   defaultModel: string
 }

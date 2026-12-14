@@ -41,7 +41,6 @@ export function ConversationRecords({
   const close = () => setOpen(false)
   return (
     <ActivityPanel
-      kind="records"
       lang={lang}
       title={zh ? '工作记录' : 'Work records'}
       open={open}

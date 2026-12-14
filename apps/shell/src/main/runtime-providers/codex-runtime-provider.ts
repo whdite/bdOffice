@@ -1,3 +1,13 @@
+import {
+  accountEfforts,
+  effectiveReasoning,
+  normalizeEfforts,
+  readCodexModelCatalog,
+  setModelEffort,
+  type CodexModelCatalog,
+  type EffortMap,
+  type EffortPreference,
+} from '@genoffice/ai-provider/browser'
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { AgentTokenUsage } from '@genoffice/agent-core'
@@ -27,7 +37,14 @@ import {
 
 type JsonObject = Record<string, unknown>
 
+export interface AccountModelPreference {
+  model: string
+  reasoningEfforts?: EffortMap | undefined
+}
+
 interface CodexRuntimeProviderOptions {
+  preference?: unknown
+  persistPreference?(value: AccountModelPreference): void
   root: string
   appVersion: string
   openExternal(url: string): Promise<unknown>
@@ -192,7 +209,19 @@ export class CodexRuntimeProvider implements RuntimeProvider {
   private phaseOverride: ProviderStatus['phase'] | null = null
   private lastError: string | undefined
 
+  private preference: AccountModelPreference
+  private catalog: CodexModelCatalog | undefined
+  private catalogOwner: string | undefined
+  private readonly persistPreference: CodexRuntimeProviderOptions['persistPreference']
+
   constructor(options: CodexRuntimeProviderOptions) {
+    const raw = asObject(options.preference)
+    const model = typeof raw?.model === 'string' ? raw.model.trim() : ''
+    this.preference = {
+      model: model.length <= 256 ? model : '',
+      reasoningEfforts: normalizeEfforts(raw?.reasoningEfforts),
+    }
+    this.persistPreference = options.persistPreference
     this.root = options.root
     this.workDir = join(this.root, 'work')
     this.installer = options.installer ?? new CodexRuntimeInstaller(this.root)
@@ -208,13 +237,58 @@ export class CodexRuntimeProvider implements RuntimeProvider {
 
   fork(): CodexRuntimeProvider {
     if (this.disposed || this.installing) throw new Error('ChatGPT is temporarily unavailable.')
-    return new CodexRuntimeProvider({
+    const provider = new CodexRuntimeProvider({
       root: this.root,
       appVersion: this.appVersion,
       openExternal: this.openExternal,
       installer: this.installer,
       generateTimeoutMs: this.generateTimeoutMs,
       platform: this.platform,
+      preference: structuredClone(this.preference),
+    })
+    provider.catalog = this.catalog && structuredClone(this.catalog)
+    provider.catalogOwner = this.catalogOwner
+    return provider
+  }
+
+  private savePreference(next: AccountModelPreference): void {
+    this.persistPreference?.(next)
+    this.preference = next
+  }
+
+  private effortForModel(model: string) {
+    return effectiveReasoning(
+      { model, reasoningEfforts: this.preference.reasoningEfforts },
+      accountEfforts(model, this.catalog?.reasoningCatalog),
+    )
+  }
+
+  async selectModel(model: string): Promise<void> {
+    const previous = this.preference
+    const status = await this.status(true)
+    if (
+      !status.authenticated ||
+      previous !== this.preference ||
+      (model && !this.catalog?.models.includes(model))
+    )
+      throw new Error('Refresh the current account model catalog.')
+    this.savePreference({ ...previous, model })
+  }
+
+  async selectEffort(model: string, effort: EffortPreference): Promise<void> {
+    const previous = this.preference
+    const status = await this.status(!this.catalog)
+    const selected = previous.model || this.catalog?.defaultModel
+    if (!status.authenticated || previous !== this.preference || !model || selected !== model)
+      throw new Error('The active account model changed.')
+    if (
+      effort !== 'auto' &&
+      !accountEfforts(model, this.catalog?.reasoningCatalog).includes(effort)
+    )
+      throw new Error('Unsupported reasoning effort.')
+    this.savePreference({
+      ...previous,
+      reasoningEfforts: setModelEffort({ ...previous, model }, effort),
     })
   }
 
@@ -323,6 +397,19 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       const account = accountFrom(accountResult)
       const accountType = stringField(account, 'type')
       const authenticated = accountType === 'chatgpt'
+      const owner = authenticated ? stringField(account, 'email') : undefined
+      if (!authenticated || !owner || this.catalogOwner !== owner) this.catalog = undefined
+      this.catalogOwner = owner
+      if (authenticated && (includeLimits || (!this.catalog && this.preference.reasoningEfforts))) {
+        try {
+          this.catalog = await readCodexModelCatalog((method, params) =>
+            client.request(method, params, 4000),
+          )
+        } catch {
+          // A catalog outage cannot make an authenticated connection unusable.
+        }
+      }
+      const model = this.preference.model || this.catalog?.defaultModel || ''
       const limits =
         authenticated && includeLimits
           ? await client
@@ -344,6 +431,13 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         version: installation.version,
         accountLabel: stringField(account, 'email'),
         plan: stringField(account, 'planType') ?? stringField(account, 'plan'),
+        ...(authenticated
+          ? {
+              ...this.catalog,
+              selectedModel: this.preference.model,
+              selectedEffort: this.effortForModel(model) ?? 'auto',
+            }
+          : {}),
         ...(limits ? { limits } : {}),
         ...(!sandboxReady
           ? {
@@ -403,6 +497,8 @@ export class CodexRuntimeProvider implements RuntimeProvider {
     const installation = await this.installer.current()
     if (!installation) return
     await (await this.ensureClient(installation)).request('account/logout', {})
+    this.catalog = undefined
+    this.catalogOwner = undefined
     this.phaseOverride = null
   }
 
@@ -435,6 +531,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       const tools = codexDynamicTools(options?.tools ?? [])
       const thread = await client.request('thread/start', {
         ...codexThreadParams(this.workDir),
+        ...(this.preference.model ? { model: this.preference.model } : {}),
         ...(tools.definitions.length ? { dynamicTools: tools.definitions } : {}),
       })
       if (
@@ -675,10 +772,13 @@ export class CodexRuntimeProvider implements RuntimeProvider {
           handleTurnError(params)
         }
       })
-      const turn = await client.request(
-        'turn/start',
-        codexTurnParams(threadId, prompt, this.workDir),
-      )
+      const actualModel =
+        stringField(thread, 'model') || this.preference.model || this.catalog?.defaultModel || ''
+      const effort = this.effortForModel(actualModel)
+      const turn = await client.request('turn/start', {
+        ...codexTurnParams(threadId, prompt, this.workDir),
+        ...(effort ? { effort } : {}),
+      })
       if (settled) return
       active.turnId = nestedString(turn, 'turn', 'id') ?? stringField(turn, 'turnId') ?? null
       if (!active.turnId) throw new Error('Codex did not create a turn.')

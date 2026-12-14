@@ -169,7 +169,13 @@ export function DeckOutlineReviewDialog({
           </div>
         </div>
         {draft.replacesExisting && (
-          <p className="ppt-outline-warning ppt-creation-warning">{c.replaceNotice}</p>
+          <p className="ppt-outline-warning ppt-creation-warning">
+            {draft.retainedPages
+              ? lang.startsWith('zh')
+                ? `已生成 ${draft.retainedPages} 页。只修改待生成页会保留已完成页。修改已完成页或调整总页数将重新生成整份文稿。`
+                : `${draft.retainedPages} pages already generated. Edit only unfinished pages to keep them. Changing a completed page or the page count rebuilds the deck.`
+              : c.replaceNotice}
+          </p>
         )}
         <div className="ppt-outline-workbench-body">
           <aside className="ppt-outline-nav">

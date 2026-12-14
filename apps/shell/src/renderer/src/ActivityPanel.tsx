@@ -1,18 +1,8 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import {
-  ChatMultiple20Regular,
-  ClipboardTask20Regular,
-  Dismiss20Regular,
-} from '@fluentui/react-icons'
-
-export function ActivityIcon({ kind }: { kind: 'messages' | 'records' }) {
-  const Icon = kind === 'messages' ? ChatMultiple20Regular : ClipboardTask20Regular
-  return <Icon aria-hidden="true" />
-}
+import { ClipboardTask20Regular, Dismiss20Regular } from '@fluentui/react-icons'
 
 export function ActivityPanel({
-  kind,
   lang,
   title,
   open,
@@ -24,7 +14,6 @@ export function ActivityPanel({
   navigation,
   children,
 }: {
-  kind: 'messages' | 'records'
   lang: string
   title: string
   open: boolean
@@ -43,22 +32,8 @@ export function ActivityPanel({
   const dialogId = useId()
   const previous = useRef<number | undefined>(undefined)
   const [announcement, setAnnouncement] = useState(0)
-  const unreadText =
-    kind === 'messages'
-      ? zh
-        ? `${unread} 条未读消息`
-        : `${unread} unread messages`
-      : zh
-        ? `${unread} 条更新`
-        : `${unread} unread updates`
-  const arrivalText =
-    kind === 'messages'
-      ? zh
-        ? '收到新消息'
-        : 'New message'
-      : zh
-        ? '有新的任务更新'
-        : 'New task update'
+  const unreadText = zh ? `${unread} 条更新` : `${unread} unread updates`
+  const arrivalText = zh ? '有新的任务更新' : 'New task update'
 
   useEffect(() => {
     if (latest === undefined) return
@@ -82,7 +57,7 @@ export function ActivityPanel({
   const label = [title, unread ? unreadText : '', status].filter(Boolean).join(' · ')
   return (
     <>
-      <span className="activity-entry" data-kind={kind}>
+      <span className="activity-entry" data-kind="records">
         <button
           type="button"
           ref={trigger}
@@ -94,7 +69,7 @@ export function ActivityPanel({
           aria-controls={dialogId}
           onClick={() => setOpen(true)}
         >
-          <ActivityIcon kind={kind} />
+          <ClipboardTask20Regular aria-hidden="true" />
           <span className="activity-entry-label">{title}</span>
           {status && (
             <small className={attention ? 'needs-attention' : 'activity-status'}>{status}</small>
@@ -114,7 +89,7 @@ export function ActivityPanel({
           ref={dialog}
           id={dialogId}
           className="work-records-dialog"
-          data-kind={kind}
+          data-kind="records"
           aria-labelledby={dialogId + '-title'}
           onCancel={(event) => {
             event.preventDefault()
@@ -136,7 +111,7 @@ export function ActivityPanel({
           <div className="work-records-content">
             <header>
               <span className="activity-panel-icon">
-                <ActivityIcon kind={kind} />
+                <ClipboardTask20Regular aria-hidden="true" />
               </span>
               <h2 id={dialogId + '-title'}>{title}</h2>
               <button

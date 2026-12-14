@@ -478,6 +478,9 @@ const homeApi: HomeApi = {
     ipcRenderer.on('update:state-changed', listener)
     return () => ipcRenderer.removeListener('update:state-changed', listener)
   },
+  desktopPresentation: () => ipcRenderer.invoke(HOME_CHANNELS.desktopPresentation),
+  setDesktopPalette: (value) => ipcRenderer.invoke(HOME_CHANNELS.setDesktopPalette, value),
+  rememberRelease: () => ipcRenderer.invoke(HOME_CHANNELS.rememberRelease),
   async onboardingSeen() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.onboardingSeen)
     return result === true
@@ -814,6 +817,11 @@ const homeApi: HomeApi = {
       ? { ok: true }
       : { ok: false, error: typeof raw.error === 'string' ? raw.error : 'Connection failed' }
   },
+  accountEffort: (update) => ipcRenderer.invoke('ai:account-effort', update),
+  selectRuntimeEffort: (id, model, effort) =>
+    ipcRenderer.invoke(RUNTIME_PROVIDER_CHANNELS.selectEffort, id, model, effort),
+  selectRuntimeModel: (id, model) =>
+    ipcRenderer.invoke(RUNTIME_PROVIDER_CHANNELS.selectModel, id, model),
   async getRuntimeProviders(includeLimits) {
     return (await ipcRenderer.invoke(
       RUNTIME_PROVIDER_CHANNELS.snapshot, includeLimits === true,
@@ -915,28 +923,6 @@ const assistantTasksApi: AssistantTasksApi = {
     ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.openArtifact, sessionId, artifactId),
 }
 contextBridge.exposeInMainWorld('aiOfficeTasks', assistantTasksApi)
-const coordinatorApi: CoordinatorApi = {
-  activity: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'activity'),
-  markMessagesRead: (through, jobId, from) =>
-    ipcRenderer.invoke(COORDINATOR_CHANNEL, 'markMessagesRead', { through, jobId, from }),
-  messages: (jobId, before) =>
-    ipcRenderer.invoke(COORDINATOR_CHANNEL, 'messages', { jobId, before }),
-  state: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'state'),
-  enable: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'enable'),
-  gateway: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'gateway'),
-  catalog: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'catalog'),
-  bind: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'bind', input),
-  tasks: () => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'tasks'),
-  pilot: (bindingId, jobId) =>
-    ipcRenderer.invoke(COORDINATOR_CHANNEL, 'pilot', { bindingId, jobId }),
-  history: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'history', input),
-  control: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'control', input),
-  memory: (input) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'memory', input),
-  memories: (bindingId) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'memories', { bindingId }),
-  metrics: (bindingId) => ipcRenderer.invoke(COORDINATOR_CHANNEL, 'metrics', { bindingId }),
-}
-contextBridge.exposeInMainWorld('aiOfficeCoordinator', coordinatorApi)
-
 const retainWorkspaceSession = sharedSubscriptions(
   id => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.subscribe, id),
   id => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.unsubscribe, id),
@@ -1264,6 +1250,13 @@ contextBridge.exposeInMainWorld('projectApi', projectApi)
 
 const integrationsApi: IntegrationsApi = {
   installCli: () => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.installCli),
+  setupAgent: (id, mode) => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.setupAgent, id, mode),
+  checkMcp: () => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.checkMcp),
+  checkOrcaMcp: () => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.checkOrcaMcp),
+  removeAgentMcp: (id) => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.removeAgentMcp, id),
+  repairLauncher: () => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.repairLauncher),
+  checkOrca: () => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.checkOrca),
+  installDetected: (ids) => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.installDetected, ids),
   async status() {
     return (await ipcRenderer.invoke(INTEGRATIONS_CHANNELS.status)) as IntegrationsStatus
   },
@@ -1467,4 +1460,3 @@ contextBridge.exposeInMainWorld('managedHomeChat', {
   pending: () => ipcRenderer.invoke('home:pending-conversation'),
 })
 import { ASSISTANT_TASK_CHANNELS, type AssistantTasksApi } from '../shared/assistant-task-api'
-import { COORDINATOR_CHANNEL, type CoordinatorApi } from '../shared/coordinator-api'

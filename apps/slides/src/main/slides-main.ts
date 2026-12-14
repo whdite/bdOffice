@@ -168,7 +168,7 @@ import { unplayableAudioCodec } from './mp4-audio-sniff'
 import { audioFrame, videoFrame, videoSize, type Point, type Size } from './video-size'
 import { AUDIO_EXTS, VIDEO_EXTS } from '../shared/media-kinds'
 import { baseName } from '../shared/base-name'
-import { OPENABLE_DECK_EXTENSIONS, deckExtension } from '../shared/deck-open-formats'
+import { OPENABLE_DECK_EXTENSIONS } from '../shared/deck-open-formats'
 import type {
   AddChartOp,
   AddCommentOp,
@@ -328,6 +328,23 @@ const lastSlidePaste = new Map<number, { afterIndex: number; undoLen: number; ch
 // by slides:local-page-generate are readable (the renderer can't point the reader at arbitrary files)
 const GENERATED_PAGE_PREFIX = 'genpptx:'
 const issuedGeneratedPages = new Set<string>()
+
+// This opaque local version guards page insertions. Never return paths or
+// hash a potentially image-heavy render tree for every generated page.
+const deckVersions = new WeakMap<
+  Session,
+  { opened: Session['opened']; path: string; key: string }
+>()
+function generationRevision(senderId: number): string {
+  const session = sessions.get(senderId)
+  if (!session) return `empty-${senderId}`
+  let version = deckVersions.get(session)
+  if (!version || version.opened !== session.opened || version.path !== session.path) {
+    version = { opened: session.opened, path: session.path, key: randomUUID() }
+    deckVersions.set(session, version)
+  }
+  return `${version.key}:${session.opSeq ?? 0}:${session.metaRev ?? 0}:${session.opened.deck.slides.length}`
+}
 import { registerPresenterIpc } from './presenter-show'
 import { registerAttachmentIpc } from './attachments-ipc'
 
@@ -532,7 +549,6 @@ export async function saveSessionDeckTo(session: Session, filePath: string): Pro
 }
 
 const RECENT_PATH = () => join(app.getPath('userData'), 'slides-recent.json')
-const APP_SETTINGS_PATH = () => join(app.getPath('userData'), 'app-settings.json')
 
 /** Settings → General author name, falling back to the OS account */
 function commentAuthorName(): string {
@@ -2072,6 +2088,7 @@ export function registerSlidesIpc(): void {
     },
   )
 
+  ipcMain.handle('slides:generation-revision', (event) => generationRevision(event.sender.id))
   ipcMain.handle(
     'slides:land-generated-pages',
     async (
@@ -2081,16 +2098,22 @@ export function registerSlidesIpc(): void {
       mode?: 'replace' | 'append' | 'replace_at' | 'insert_at',
       atIndex?: number,
       deckName?: string,
+      expectedRevision?: string,
     ): Promise<
       | (OpenResult & {
+          generationRevision?: string
           appendedFrom?: number
           replacedIndex?: number
           insertedIndex?: number
           fallbackReason?: string
           imageFailures?: { page: number; url: string }[]
         })
-      | { error: string }
+      | { error: string; stale?: boolean }
     > => {
+      const stale = () =>
+        expectedRevision !== undefined && expectedRevision !== generationRevision(e.sender.id)
+      const conflict = { error: 'The presentation changed. No page was written.', stale: true }
+      if (stale()) return conflict
       // Every page arrives as a marker (genpptx:<path> written by
       // slides:local-page-generate, pointing at a one-slide pptx temp file); this handler only
       // reads and lands the bytes.
@@ -2145,6 +2168,7 @@ export function registerSlidesIpc(): void {
           }
           let merged = 0
           if (sources.length > 0) {
+            if (stale()) return conflict
             pushHistory(existing)
             const r = journaledTxn(existing, 'generate', {
               isolation: 'per_op',
@@ -2169,6 +2193,7 @@ export function registerSlidesIpc(): void {
             existing.metaDirty = false
           }
           return {
+            generationRevision: generationRevision(e.sender.id),
             path: existing.path,
             slides: buildAllRenderSlides(existing.opened, fitWidthPx),
             size: { cx: existing.opened.deck.size.cx, cy: existing.opened.deck.size.cy },
@@ -2202,6 +2227,7 @@ export function registerSlidesIpc(): void {
           if (!source) {
             return { error: tm('errMergeFailed') }
           }
+          if (stale()) return conflict
           pushHistory(existing)
           const r = journaledTxn(existing, 'generate', {
             ops: [{ op: 'insertSlidePptx', source, at: atIndex, replace: true }],
@@ -2218,6 +2244,7 @@ export function registerSlidesIpc(): void {
             existing.metaDirty = false
           }
           return {
+            generationRevision: generationRevision(e.sender.id),
             path: existing.path,
             slides: buildAllRenderSlides(existing.opened, fitWidthPx),
             size: { cx: existing.opened.deck.size.cx, cy: existing.opened.deck.size.cy },
@@ -2248,6 +2275,7 @@ export function registerSlidesIpc(): void {
           if (!source) {
             return { error: tm('errMergeFailed') }
           }
+          if (stale()) return conflict
           pushHistory(existing)
           const r = journaledTxn(existing, 'generate', {
             ops: [{ op: 'insertSlidePptx', source, at: atIndex }],
@@ -2264,6 +2292,7 @@ export function registerSlidesIpc(): void {
             existing.metaDirty = false
           }
           return {
+            generationRevision: generationRevision(e.sender.id),
             path: existing.path,
             slides: buildAllRenderSlides(existing.opened, fitWidthPx),
             size: { cx: existing.opened.deck.size.cx, cy: existing.opened.deck.size.cy },
@@ -2282,6 +2311,7 @@ export function registerSlidesIpc(): void {
           undoStack: [],
           redoStack: [],
         }
+        if (stale()) return conflict
         const old = sessions.get(e.sender.id)
         carryHistoryForReplacement(old, replaceSession)
         sessions.set(e.sender.id, replaceSession)
@@ -2291,6 +2321,7 @@ export function registerSlidesIpc(): void {
         await saveDraftAfterGenerate(e.sender, replaceSession, bytes, 'replace', deckName)
         scheduleDeckBroadcast(replaceSession)
         return {
+          generationRevision: generationRevision(e.sender.id),
           path: replaceSession.path,
           slides: buildAllRenderSlides(opened, fitWidthPx),
           size: { cx: opened.deck.size.cx, cy: opened.deck.size.cy },

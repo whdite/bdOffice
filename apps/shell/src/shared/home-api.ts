@@ -435,6 +435,9 @@ export interface HomeApi {
   onUpdateStateChanged(handler: (state: UpdateUiState | null) => void): () => void
   /** whether the first-run onboarding has been completed or skipped (persisted in userData/app-settings.json) */
   onboardingSeen(): Promise<boolean>
+  desktopPresentation(): Promise<import('./desktop-presentation').DesktopPresentation>
+  setDesktopPalette(value: import('./desktop-presentation').DesktopPalette): Promise<void>
+  rememberRelease(): Promise<void>
   /** mark onboarding done; the separate telemetry notice controls reporting */
   setOnboardingSeen(choice?: OnboardingChoice): Promise<boolean>
   connectionSetup: ConnectionSetupApi
@@ -560,6 +563,13 @@ export interface HomeApi {
   /** one-shot round trip against the given (possibly unsaved) settings — the settings-UI connection test */
   testAiSettings(settings: AiSettings): Promise<AiChatResponse>
   /** Status of official local subscription runtimes and the Agent selection. */
+  accountEffort: import('@genoffice/ai-provider/browser').AccountEffortBridge['accountEffort']
+  selectRuntimeEffort(
+    id: RuntimeProviderId,
+    model: string,
+    effort: import('@genoffice/ai-provider/browser').EffortPreference,
+  ): Promise<RuntimeProvidersSnapshot>
+  selectRuntimeModel(id: RuntimeProviderId, model: string): Promise<RuntimeProvidersSnapshot>
   getRuntimeProviders(includeLimits?: boolean): Promise<RuntimeProvidersSnapshot>
   /** Install when needed, open official OAuth, then select the ready runtime. */
   connectRuntimeProvider(id: RuntimeProviderId): Promise<RuntimeProvidersSnapshot>
@@ -748,6 +758,9 @@ export const HOME_CHANNELS = {
   accountLoginOpenUrl: 'home:account-login-open-url',
   accountLogout: 'home:account-logout',
   getAppVersion: 'home:get-app-version',
+  desktopPresentation: 'home:desktop-presentation',
+  setDesktopPalette: 'home:set-desktop-palette',
+  rememberRelease: 'home:remember-release',
   onboardingSeen: 'home:onboarding-seen',
   setOnboardingSeen: 'home:set-onboarding-seen',
   getTheme: 'home:get-theme',

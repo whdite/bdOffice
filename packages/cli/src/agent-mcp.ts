@@ -3,24 +3,19 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { agentConfigDir, type AgentId } from './agent-skills'
 import { realizedPath, writeOutput } from './fs'
 import { withCompactSchemas, type McpLaunch } from './mcp-launch'
+import { editServer, sameEntry, serverRecord, SERVER, tomlTable } from './mcp-config-edit'
 
-/**
- * Registering `genoffice mcp` (stdio) in each coding agent's MCP config, the
- * MCP twin of agent-skills.ts. One key per file is set or removed; an entry
- * named genoffice that starts something other than a genoffice launcher is
- * never replaced unless forced. Paths and shapes follow each agent's docs.
- */
-
-export const MCP_SERVER_NAME = 'genoffice'
+// The app and CLI share server names, paths, client shapes and verification.
+export const MCP_SERVER_NAME = SERVER
 
 export type McpEntryStatus =
-  /** no genoffice entry in the file */
+  /** no BigDogOffice entry in the file */
   | 'absent'
-  /** genoffice entry starting our launcher, exactly as this CLI would write it */
+  /** BigDogOffice entry starting our launcher, exactly as this CLI would write it */
   | 'registered'
-  /** a genoffice launcher, but another path or extra fields */
+  /** a BigDogOffice launcher, but another path or extra fields */
   | 'stale'
-  /** an entry named genoffice that starts something else */
+  /** an entry named bigdogoffice that starts something else */
   | 'occupied'
   /** the file cannot be edited safely (unparsable, or a shape we do not know) */
   | 'manual'
@@ -39,7 +34,7 @@ export interface McpEntryState {
 interface JsonShape {
   kind: 'json'
   /** top-level key holding the server map */
-  key: string
+  key: 'mcp' | 'mcpServers'
   entry: (launch: McpLaunch) => Record<string, unknown>
   /** what an existing entry starts */
   launchOf: (entry: unknown) => { command: string | null; args: string[] }
@@ -98,6 +93,7 @@ const MCP_AGENTS: readonly McpAgentDef[] = [
     shape: stdioEntry,
   },
   { id: 'codex', file: (dir) => join(dir, 'config.toml'), shape: { kind: 'toml' } },
+  { id: 'workbuddy', file: (dir) => join(dir, 'mcp.json'), shape: bareEntry },
   { id: 'cursor', file: (dir) => join(dir, 'mcp.json'), shape: stdioEntry },
   { id: 'gemini', file: (dir) => join(dir, 'settings.json'), shape: bareEntry },
   {
@@ -163,7 +159,11 @@ export function mcpConfigFile(id: AgentId, opts: McpConfigOptions = {}): string 
   const dir = opts.dir ?? agentConfigDir(id, env, home)
   if (!dir) return null
   const explicit = opts.dir !== undefined || (id === 'claude-code' && !!env.CLAUDE_CONFIG_DIR)
-  return def.file(dir, home, explicit)
+  if (id === 'opencode' && !opts.dir && env.OPENCODE_CONFIG && isAbsolute(env.OPENCODE_CONFIG))
+    return env.OPENCODE_CONFIG
+  const file = def.file(dir, home, explicit)
+  if (id === 'opencode' && existsSync(jsoncTwin(file)) && !existsSync(file)) return jsoncTwin(file)
+  return file
 }
 
 function homeOf(env: NodeJS.ProcessEnv): string {
@@ -172,6 +172,8 @@ function homeOf(env: NodeJS.ProcessEnv): string {
 
 /** What a person pastes when the file cannot be edited for them. */
 export function mcpSnippet(id: AgentId, launch: McpLaunch): string {
+  if (id === 'orca')
+    return JSON.stringify({ mcpServers: { [SERVER]: bareEntry.entry(launch) } }, null, 2)
   const def = MCP_AGENTS.find((a) => a.id === id)!
   if (def.shape.kind === 'toml') return tomlTable(launch)
   if (def.shape.kind === 'yaml-cordis') return cordisSnippet(launch)
@@ -182,91 +184,83 @@ export function mcpSnippet(id: AgentId, launch: McpLaunch): string {
   )
 }
 
+function shapeFor(id: AgentId) {
+  const shape = MCP_AGENTS.find((a) => a.id === id)?.shape
+  if (!shape) throw new Error('No MCP file for this assistant.')
+  return shape
+}
+function entryKey(shape: JsonShape | TomlShape): 'mcp' | 'mcpServers' | 'mcp_servers' {
+  return shape.kind === 'toml' ? 'mcp_servers' : shape.key
+}
+
+function entryValue(shape: JsonShape | TomlShape, launch: McpLaunch) {
+  return shape.kind === 'toml' ? { ...launch } : shape.entry(launch)
+}
+
 export function readMcpEntry(id: AgentId, file: string, launch: McpLaunch): McpEntryState {
-  const def = MCP_AGENTS.find((a) => a.id === id)!
-  if (!existsSync(file)) {
-    return def.shape.kind === 'json' && existsSync(jsoncTwin(file))
-      ? { status: 'manual', command: null }
-      : { status: 'absent', command: null }
-  }
-  const text = readFileSync(file, 'utf-8')
-  if (def.shape.kind === 'toml') return tomlState(text, launch)
-  if (def.shape.kind === 'yaml-cordis') return cordisState(text, launch)
-  if (!text.trim()) return { status: 'absent', command: null }
-  const doc = parseJsonObject(text)
-  if (!doc) return { status: 'manual', command: null }
-  const map = doc[def.shape.key]
-  if (map === undefined) return { status: 'absent', command: null }
-  if (!isRecord(map)) return { status: 'manual', command: null }
-  const entry = map[MCP_SERVER_NAME]
-  if (entry === undefined) return { status: 'absent', command: null }
-  const { command, args } = def.shape.launchOf(entry)
-  // an entry written with --compact-schemas is the same launch plus one env toggle
-  for (const [compactSchemas, candidate] of [
-    [false, launch],
-    [true, withCompactSchemas(launch)],
-  ] as const) {
-    if (JSON.stringify(entry) === JSON.stringify(def.shape.entry(candidate))) {
-      return compactSchemas
-        ? { status: 'registered', command, compactSchemas: true }
-        : { status: 'registered', command }
+  const shape = shapeFor(id)
+  const manual: McpEntryState = { status: 'manual', command: null }
+  try {
+    if (id === 'opencode' && file.endsWith('.json') && existsSync(jsoncTwin(file))) return manual
+    if (!existsSync(file)) {
+      if (shape.kind === 'json' && file.endsWith('.json') && existsSync(jsoncTwin(file)))
+        return manual
+      return { status: 'absent', command: null }
     }
+    const text = readFileSync(file, 'utf-8')
+    if (shape.kind === 'yaml-cordis') return cordisState(text, launch)
+    const { entry } = serverRecord(text, entryKey(shape), id === 'opencode')
+    if (entry === undefined) return { status: 'absent', command: null }
+    const { command, args } = shape.kind === 'toml' ? plainLaunch(entry) : shape.launchOf(entry)
+    for (const [compactSchemas, candidate] of [
+      [false, launch],
+      [true, withCompactSchemas(launch)],
+    ] as const) {
+      if (sameEntry(entry, entryValue(shape, candidate))) {
+        return compactSchemas
+          ? { status: 'registered', command, compactSchemas: true }
+          : { status: 'registered', command }
+      }
+    }
+    return { status: isGenofficeLauncher(command, args) ? 'stale' : 'occupied', command }
+  } catch {
+    return manual
   }
-  return { status: isGenofficeLauncher(command, args) ? 'stale' : 'occupied', command }
 }
 
-/** Set the genoffice entry (replacing any existing one); the caller has already decided that is allowed. */
-export function writeMcpEntry(id: AgentId, file: string, launch: McpLaunch): void {
-  const def = MCP_AGENTS.find((a) => a.id === id)!
-  const text = existsSync(file) ? readFileSync(file, 'utf-8') : ''
-  if (def.shape.kind === 'toml') {
-    const stripped = removeTomlTable(text)
-    const body = stripped.length && !stripped.endsWith('\n') ? `${stripped}\n` : stripped
-    save(file, `${body}${body.trim().length ? '\n' : ''}${tomlTable(launch)}`)
-    return
-  }
-  if (def.shape.kind === 'yaml-cordis') {
-    save(file, cordisUpsert(text, launch))
-    return
-  }
-  const doc = text.trim() ? parseJsonObject(text) : {}
-  if (!doc) throw new Error(`${file} is not a JSON object`)
-  const map = isRecord(doc[def.shape.key]) ? (doc[def.shape.key] as Record<string, unknown>) : {}
-  doc[def.shape.key] = { ...map, [MCP_SERVER_NAME]: def.shape.entry(launch) }
-  save(file, `${JSON.stringify(doc, null, 2)}\n`)
-}
-
-/** Remove the genoffice entry; false when there was none. Other keys stay. */
-export function removeMcpEntry(id: AgentId, file: string): boolean {
-  const def = MCP_AGENTS.find((a) => a.id === id)!
-  if (!existsSync(file)) return false
-  const text = readFileSync(file, 'utf-8')
-  if (def.shape.kind === 'toml') {
-    const next = removeTomlTable(text)
-    if (next === text) return false
-    save(file, next)
-    return true
-  }
-  if (def.shape.kind === 'yaml-cordis') {
-    const next = cordisRemove(text)
-    if (next === text) return false
-    save(file, next)
-    return true
-  }
-  if (!text.trim()) return false
-  const doc = parseJsonObject(text)
-  if (!doc) throw new Error(`${file} is not a JSON object`)
-  const map = doc[def.shape.key]
-  if (!isRecord(map) || !(MCP_SERVER_NAME in map)) return false
-  const { [MCP_SERVER_NAME]: _dropped, ...rest } = map
-  doc[def.shape.key] = rest
-  save(file, `${JSON.stringify(doc, null, 2)}\n`)
+// Only the selected map entry is changed. The automatic path also rejects
+// changed, stale or custom entries before it gets here.
+function changeEntry(id: AgentId, file: string, launch?: McpLaunch) {
+  const shape = shapeFor(id)
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const next =
+    shape.kind === 'yaml-cordis'
+      ? launch
+        ? cordisUpsert(text, launch)
+        : cordisRemove(text)
+      : editServer(
+          text,
+          entryKey(shape),
+          id === 'opencode',
+          launch ? entryValue(shape, launch) : undefined,
+        )
+  if (next === text) return false
+  if ((existsSync(file) ? readFileSync(file, 'utf8') : '') !== text)
+    throw new Error('Configuration changed during setup.')
+  save(file, next)
   return true
+}
+
+export function writeMcpEntry(id: AgentId, file: string, launch: McpLaunch): void {
+  changeEntry(id, file, launch)
+}
+export function removeMcpEntry(id: AgentId, file: string): boolean {
+  return existsSync(file) && changeEntry(id, file)
 }
 
 // ---- the DSH Cordis patch (yaml-cordis shape) ----
 // The file is a YAML array of `{ insert: [...] }` blocks; this converter only
-// owns the block whose insert carries `id: mcp-genoffice`. Hand-rolled line
+// owns the block whose insert carries `id: mcp-bigdogoffice`. Hand-rolled line
 // walker, not a YAML parser: the format DSH reads is a strict subset of YAML
 // (one nesting shape, no anchors, no multi-line scalars in practice), and a
 // targeted line edit can never reorder or reformat entries the way a full
@@ -350,7 +344,15 @@ function cordisBlockInfo(block: string[]): { id: string | null; serverName: stri
 
 function isGenofficeCordisBlock(block: string[]): boolean {
   const { id, serverName } = cordisBlockInfo(block)
-  return id === 'mcp-genoffice' || serverName === MCP_SERVER_NAME
+  if (id === `mcp-${SERVER}` || serverName === SERVER) return true
+  if (id !== 'mcp-genoffice' && serverName !== 'genoffice') return false
+  const { command, args } = cordisLaunchOf(block)
+  return (
+    args.at(-1) === 'mcp' &&
+    [command, ...args].some(
+      (word) => word && /^bigdogoffice(?:\.(?:cjs|exe|cmd))?$/.test(fileName(word)),
+    )
+  )
 }
 
 /** The line range of the block this app owns, or null when there is none. */
@@ -392,7 +394,8 @@ function cordisState(text: string, launch: McpLaunch): McpEntryState {
   const { command, args } = cordisLaunchOf(block)
   // the block is ours by id: registered when it says exactly what we would write
   const written = block.join('\n').trim()
-  const entryText = (l: McpLaunch) => cordisEntryLines(l).join('\n').trim()
+  const key = cordisBlockInfo(block).id === 'mcp-genoffice' ? 'genoffice' : SERVER
+  const entryText = (l: McpLaunch) => cordisEntryLines(l, key).join('\n').trim()
   if (written === entryText(launch)) return { status: 'registered', command }
   // ... including the env toggle `mcp install --compact-schemas` writes
   if (written === entryText(withCompactSchemas(launch)))
@@ -402,16 +405,16 @@ function cordisState(text: string, launch: McpLaunch): McpEntryState {
   return { status: isGenofficeLauncher(command, args) ? 'stale' : 'occupied', command }
 }
 
-function cordisEntryLines(launch: McpLaunch): string[] {
+function cordisEntryLines(launch: McpLaunch, key: string = SERVER): string[] {
   const command = yamlPath(launch.command)
   const args = launch.args.map((a) => yamlScalar(yamlPath(a))).join(', ')
   const env = Object.entries(launch.env ?? {})
   return [
     '- insert:',
-    '  - id: mcp-genoffice',
+    `  - id: mcp-${key}`,
     "    name: '@deepseek-ai/dsh-mcp-client'",
     '    config:',
-    '      serverName: genoffice',
+    `      serverName: ${key}`,
     '      transport: stdio',
     `      command: ${command}`,
     `      args: [${args}]`,
@@ -509,101 +512,6 @@ function jsoncTwin(file: string): string {
   return file.replace(/\.json$/, '.jsonc')
 }
 
-function parseJsonObject(text: string): Record<string, unknown> | null {
-  try {
-    const raw: unknown = JSON.parse(text)
-    return isRecord(raw) ? raw : null
-  } catch {
-    return null
-  }
-}
-
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === 'object' && !Array.isArray(v)
-}
-
-const TOML_HEADER =
-  /^\s*\[\s*mcp_servers\s*\.\s*(?:"genoffice"|'genoffice'|genoffice)\s*(\.[^\]]*)?\]/
-
-/** `env` becomes the `[mcp_servers.genoffice.env]` sub-table Codex reads its `env` map from. */
-function tomlTable(launch: McpLaunch): string {
-  const head = `[mcp_servers.${MCP_SERVER_NAME}]\ncommand = ${JSON.stringify(launch.command)}\nargs = ${JSON.stringify(launch.args)}\n`
-  const env = Object.entries(launch.env ?? {})
-  if (!env.length) return head
-  const body = env.map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join('\n')
-  return `${head}\n[mcp_servers.${MCP_SERVER_NAME}.env]\n${body}\n`
-}
-
-/** The `[mcp_servers.genoffice]` table and its sub-tables (`[mcp_servers.genoffice.env]`), as line ranges. */
-function tomlTableLines(lines: string[]): Array<[number, number]> {
-  const out: Array<[number, number]> = []
-  for (let i = 0; i < lines.length; i++) {
-    if (!TOML_HEADER.test(lines[i]!)) continue
-    let end = i + 1
-    while (end < lines.length && !/^\s*\[/.test(lines[end]!)) end++
-    out.push([i, end])
-    i = end - 1
-  }
-  return out
-}
-
-const meaningful = (lines: string[]) =>
-  lines.map((l) => l.trim()).filter((l) => l && !l.startsWith('#'))
-
-function tomlState(text: string, launch: McpLaunch): McpEntryState {
-  const lines = text.split('\n')
-  const ranges = tomlTableLines(lines)
-  if (!ranges.length) return { status: 'absent', command: null }
-  const own = ranges.find(([start]) => !TOML_HEADER.exec(lines[start]!)?.[1])
-  const block = own ? lines.slice(own[0], own[1]) : []
-  const command = tomlString(block, 'command')
-  const written = ranges.flatMap(([s, e]) => meaningful(lines.slice(s, e))).join('\n')
-  const tableText = (l: McpLaunch) => meaningful(tomlTable(l).split('\n')).join('\n')
-  // an entry written with --compact-schemas adds one env row; it is still ours
-  if (written === tableText(launch)) return { status: 'registered', command }
-  if (written === tableText(withCompactSchemas(launch)))
-    return { status: 'registered', command, compactSchemas: true }
-  const args = tomlStrings(block, 'args')
-  return { status: isGenofficeLauncher(command, args) ? 'stale' : 'occupied', command }
-}
-
-function tomlValue(block: string[], key: string): string | null {
-  const line = block.find((l) => new RegExp(`^\\s*${key}\\s*=`).test(l))
-  return line ? line.replace(new RegExp(`^\\s*${key}\\s*=\\s*`), '').trim() : null
-}
-
-function tomlString(block: string[], key: string): string | null {
-  const m = /^("(?:[^"\\]|\\.)*"|'[^']*')\s*(?:#.*)?$/.exec(tomlValue(block, key) ?? '')
-  if (!m) return null
-  const lit = m[1]!
-  if (lit.startsWith("'")) return lit.slice(1, -1)
-  try {
-    return JSON.parse(lit) as string
-  } catch {
-    return null
-  }
-}
-
-function tomlStrings(block: string[], key: string): string[] {
-  const raw = tomlValue(block, key)
-  if (!raw) return []
-  try {
-    return strings(JSON.parse(raw.replace(/,\s*\]$/, ']')))
-  } catch {
-    return []
-  }
-}
-
-function removeTomlTable(text: string): string {
-  const lines = text.split('\n')
-  const ranges = tomlTableLines(lines)
-  if (!ranges.length) return text
-  const keep: string[] = []
-  let i = 0
-  for (const [start, end] of ranges) {
-    keep.push(...lines.slice(i, start))
-    i = end
-  }
-  keep.push(...lines.slice(i))
-  return keep.join('\n').replace(/\n{3,}/g, '\n\n')
 }

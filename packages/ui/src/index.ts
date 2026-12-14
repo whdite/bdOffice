@@ -184,3 +184,5 @@ export {
   officeTaskCopy,
 } from './office-task-results'
 export { createImeEnterGuard, useImeEnterGuard, type ImeEnterGuard } from './ime-enter'
+
+export { ReasoningControl } from './ReasoningControl'

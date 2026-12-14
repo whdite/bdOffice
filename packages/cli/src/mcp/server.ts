@@ -23,7 +23,7 @@ import { buildArgv, resolveTools, toolShape, type ResolvedTool } from './tools'
 const ABOUT =
   'BigDogOffice: create, read, convert, edit and render Office documents locally (docx, xlsx, pptx, pdf, md, html, csv). The app need not be running; render, convert-to-pdf and create_pdf start a hidden BigDogOffice process for a few seconds.'
 const WORKFLOW = [
-  'Editing: read the file with the *_read tool, write the ops with the op reference from guide (or the genoffice://guide/* resources), then *_apply. A rejected op names its index and reason; fix that op and resend the whole batch.',
+  'Editing: read the file with the *_read tool, write the ops with the op reference from guide (or the bigdogoffice://guide/* resources), then *_apply. A rejected op names its index and reason; fix that op and resend the whole batch.',
   'A new presentation: prefer actual local PPT Master assets: slides_search_resources, slides_get_resource, slides_resolve_resource. Select a style and concrete layout pages, fill real slots/data, use native chart/table components and local icons. Respect user-supplied templates; do not copy prototype examples or automatically apply a brand. Built-in slides_search_templates and slides_template_page are a lightweight fallback. Short decks: create_pptx with resolved specs. Longer decks: deck_start with the design guide/palette and outline (exact pm: page IDs are valid layouts), deck_page once per page, deck_build. Then slides_render and slides_audit, deck_replace to repair. Existing edits: slides_read + slides_apply, preserving design.',
 ]
 

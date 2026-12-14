@@ -122,6 +122,7 @@ export const HOME_CLI_BOOLEAN_FLAGS = new Set([
   'styles',
   'track',
   'update',
+  'verify',
   'version',
 ])
 

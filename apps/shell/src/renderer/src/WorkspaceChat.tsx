@@ -1,3 +1,4 @@
+import {WorkspaceWelcome} from './DesktopIllustrations'
 import { withAttachedSkills } from '@genoffice/agent-core'
 import {
   fileCapability,
@@ -8,7 +9,6 @@ import type { SessionContextSelection } from '@genoffice/project-store'
 import { ConversationContextPanel } from './ConversationContextPanel'
 import { RunReviewCard } from './RunReviewCard'
 import { AssistantTaskShelf } from './AssistantTaskShelf'
-import { CoordinatorInbox } from './OfficeCoordinator'
 import { WorkspaceContextCounter } from './WorkspaceContextUsage'
 import { ConversationRecords } from './ConversationRecords'
 import { WorkspaceToolSteps } from './WorkspaceToolSteps'
@@ -98,6 +98,8 @@ declare global {
 }
 
 interface WorkspaceChatProps {
+  guideDraft?: {text:string}
+  consumeGuideDraft?:()=>void
   botChat?: { botId: string; session: AgentSessionSummary; workspace: WorkspaceDescriptor }
   onClose: () => void
   presentation?: 'docked' | 'window' | 'home'
@@ -582,6 +584,7 @@ function dogVisualForTimeline(timeline: WorkspaceChatTimelineState): DogVisual {
 }
 
 export function WorkspaceChat({
+  guideDraft,consumeGuideDraft,
   botChat,
   onClose,
   presentation = 'home',
@@ -632,7 +635,8 @@ export function WorkspaceChat({
   const modelBridge = useMemo<AiModelPickerBridge>(
     () => ({
       getSettings: () => window.aiOffice.aiGetSettings(),
-      setSettings: (settings) => window.aiOffice.setAiSettings(settings),
+      setSettings: (settings, original) => window.aiOffice.setAiSettings(settings, original),
+      accountEffort: (update) => window.aiOffice.accountEffort(update),
       onSettingsChanged: (handler) => window.aiOffice.onAiSettingsChanged(handler),
       gskLoggedIn: async () => false,
       openModelSettings: () => onOpenModelSettings?.(),
@@ -747,7 +751,27 @@ export function WorkspaceChat({
   const fileRefreshVersion = useRef(0)
   const workspaceLoadVersion = useRef(0)
   const filesWorkspaceId=useRef<string|null>(null)
+  const workspaceTitle=workspace?.managedProjectId==='default'&&workspace.name==='Unassigned'?(zh?'默认工作区':'Default workspace'):workspace?.name
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const offered=useRef<{text:string}|undefined>(undefined)
+  const fillExample=useCallback((prompt:string)=>{
+    // Deliberate click only. Keep existing drafts and never send automatically.
+    setInput(input.trim()?input+'\n'+prompt:prompt)
+    window.requestAnimationFrame(()=>{
+      const node=inputRef.current
+      if(!node)return
+      node.focus()
+      node.setSelectionRange(node.value.length,node.value.length)
+      node.dispatchEvent(new Event('input',{bubbles:true}))
+    })
+  },[input,setInput])
+  useEffect(()=>{
+    if(!guideDraft||botChat||loading||switchingSession||running||!workspace||offered.current===guideDraft||input.trim())return
+    offered.current=guideDraft
+    fillExample(guideDraft.text)
+    consumeGuideDraft?.()
+  },[guideDraft,consumeGuideDraft,botChat,loading,switchingSession,running,workspace,input,fillExample])
+
   const panelRef = useRef<HTMLElement>(null)
   const mainRef = useRef<HTMLElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
@@ -2065,13 +2089,13 @@ export function WorkspaceChat({
                 aria-expanded={workspacePickerOpen}
                 aria-controls="agent-workspace-picker"
                 title={
-                  workspace ? `${copy.changeWorkspace}: ${workspace.name}` : copy.chooseWorkspace
+                  workspace ? `${copy.changeWorkspace}: ${workspaceTitle}` : copy.chooseWorkspace
                 }
               >
                 <img src={workspaceFolderIcon} alt="" aria-hidden="true" />
                 <span className="workspace-chat-workspace-label">{copy.workspacePanel}</span>
                 <span className="workspace-chat-workspace-current">
-                  {workspace ? workspace.name : copy.workspaceFallback}
+                  {workspaceTitle ?? copy.workspaceFallback}
                 </span>
                 {workspace && (
                   <span className="workspace-chat-workspace-source">
@@ -2464,7 +2488,6 @@ export function WorkspaceChat({
                 role="group"
                 aria-label={isChineseWorkspaceLanguage(lang) ? '任务与记录' : 'Tasks and records'}
               >
-                <CoordinatorInbox lang={lang} />
                 <ConversationRecords
                   lang={lang}
                   sessionId={activeSessionId}
@@ -2507,11 +2530,8 @@ export function WorkspaceChat({
               }}
             >
               {timeline.items.length === 0 && !running && (
-                <div className="workspace-chat-welcome">
-                  <DogIllustration scene="welcome" className="workspace-chat-welcome-mascot" />
-                  <div className="workspace-chat-welcome-title">{copy.welcomeTitle}</div>
-                  <p>{copy.welcomeDescription}</p>
-                </div>
+                <WorkspaceWelcome bot={!!botChat} zh={zh} title={copy.welcomeTitle} description={copy.welcomeDescription}
+                  canInsert={!input.trim()&&!loading&&!switchingSession&&!preparingSend} insert={fillExample}/>
               )}
               {timelineForDisplay(timeline, running || !!pendingPermission).map((item) => {
                 if (item.kind === 'work')
@@ -2695,6 +2715,11 @@ export function WorkspaceChat({
                   )}
                 </div>
               </details>
+              {guideDraft&&input.trim()&&<div className="desk-draft-offer">
+                <span>{zh?'已保留当前草稿':'Current draft kept'}</span>
+                <button type="button" disabled={running||loading} onClick={()=>{fillExample(guideDraft.text);consumeGuideDraft?.()}}>{zh?'追加引导示例':'Append example'}</button>
+                <button type="button" onClick={consumeGuideDraft}>{zh?'忽略':'Dismiss'}</button>
+              </div>}
               <div className="workspace-chat-input-anchor">
                 <textarea
                   ref={inputRef}

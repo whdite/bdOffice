@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
 import {
   accessSync,
   constants,
@@ -15,10 +15,8 @@ import { basename, dirname, isAbsolute, join, resolve, win32, posix, normalize }
 /**
  * Making `bigdogoffice` reachable from a terminal. The launcher ships inside the app
  * (Resources/cli/bigdogoffice, or bigdogoffice.cmd on Windows); nothing at install time puts
- * it on PATH for the dmg, so the app tries this on every launch until it
- * succeeds and `bigdogoffice install-cli` repeats it on demand. Best effort
- * everywhere: no prompts, no elevation, never an error on the app's startup
- * path. `inspectCliLink` reports the same states without writing anything.
+ * it on PATH for the dmg. Installation is an explicit Settings or CLI action.
+ * `inspectCliLink` reports the same states without writing anything.
  */
 export interface InstallOptions {
   /** absolute path of the launcher to expose */
@@ -278,44 +276,92 @@ const WIN_PATH_READ =
 // best effort: a locked-down PowerShell may refuse Add-Type, the PATH edit still stands
 const WIN_BROADCAST =
   'try { ' +
-  'Add-Type -Namespace GenOfficePath -Name Native -MemberDefinition \'[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);\'; ' +
+  'Add-Type -Namespace BigDogOfficePath -Name Native -MemberDefinition \'[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);\'; ' +
   '$r = [UIntPtr]::Zero; ' +
-  "[void][GenOfficePath.Native]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r) " +
+  "[void][BigDogOfficePath.Native]::SendMessageTimeout([IntPtr]0xffff, 0x1A, [UIntPtr]::Zero, 'Environment', 2, 5000, [ref]$r) " +
   '} catch {}; '
 
 function psQuote(text: string): string {
   return `'${text.replace(/'/g, "''")}'`
 }
 
-function installWindowsPath(opts: InstallOptions): InstallOutcome {
-  const dir = win32.dirname(opts.launcher)
-  const manual = `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';${dir}', 'User')`
-  const script =
-    `$dir = ${psQuote(dir)}; ` +
-    WIN_PATH_READ +
-    "if (($p -split ';') -contains $dir) { 'present'; exit 0 }; " +
+function windowsScript(dir: string, write: boolean): string {
+  const read = write
+    ? WIN_PATH_READ
+    : "$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); " +
+      "$p = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); "
+  // Compare expanded, unquoted names. Write the original value back verbatim
+  // plus one directory, without silently expanding other entries.
+  const contains = `$matchesDir = @($p -split ';' | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_.Trim().Trim([char]34)).TrimEnd([char]92) }) -contains $dir.TrimEnd([char]92); `
+  const head = `$ErrorActionPreference='Stop'; $dir = ${psQuote(dir)}; ` + read + contains
+  if (!write) return head + "if ($matchesDir) { 'present' } else { 'missing' }"
+  return (
+    head +
+    "if ($matchesDir) { 'present'; exit 0 }; " +
     "$next = (@($p, $dir) | Where-Object { $_ }) -join ';'; " +
     "$key.SetValue('Path', $next, [Microsoft.Win32.RegistryValueKind]::ExpandString); " +
+    "if ($key.GetValue('Path','','DoNotExpandEnvironmentNames') -cne $next) { exit 2 }; $key.Close(); " +
     WIN_BROADCAST +
     "'linked'"
-  const run = opts.runPowerShell ?? runPowerShell
-  const r = run(script)
-  if (!r.ok) return { status: 'unwritable', location: dir, manual }
-  return { status: r.stdout.trim() === 'present' ? 'present' : 'linked', location: dir }
+  )
 }
 
-function inspectWindowsPath(opts: InstallOptions): InstallOutcome {
+function windowsOutcome(dir: string, r: { ok: boolean; stdout: string }): InstallOutcome {
+  const manual = `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ${psQuote(';' + dir)}, 'User')`
+  const status = r.stdout.trim()
+  if (!r.ok || !['linked', 'present', 'missing'].includes(status))
+    return { status: 'unwritable', location: dir, manual }
+  if (status === 'linked' || status === 'present') return { status, location: dir }
+  return { status: 'missing', location: dir, manual }
+}
+
+function changeWindowsPath(opts: InstallOptions, write: boolean): InstallOutcome {
   const dir = win32.dirname(opts.launcher)
-  const manual = `[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path','User') + ';${dir}', 'User')`
-  const script =
-    `$dir = ${psQuote(dir)}; ` +
-    "$key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment'); " +
-    "$p = [string]$key.GetValue('Path', '', 'DoNotExpandEnvironmentNames'); " +
-    "if (($p -split ';') -contains $dir) { 'present' } else { 'missing' }"
-  const run = opts.runPowerShell ?? runPowerShell
-  const r = run(script)
-  if (!r.ok) return { status: 'unwritable', location: dir, manual }
-  return { status: r.stdout.trim() === 'present' ? 'present' : 'missing', location: dir, manual }
+  if (/[;\0\r\n%]/.test(dir)) return { status: 'unsupported', location: dir }
+  return windowsOutcome(dir, (opts.runPowerShell ?? runPowerShell)(windowsScript(dir, write)))
+}
+
+function installWindowsPath(opts: InstallOptions): InstallOutcome {
+  return changeWindowsPath(opts, true)
+}
+function inspectWindowsPath(opts: InstallOptions): InstallOutcome {
+  return changeWindowsPath(opts, false)
+}
+
+/** Keep the desktop responsive while PowerShell broadcasts a user PATH update. */
+export async function configureUserCli(
+  launcher: string,
+  env: NodeJS.ProcessEnv,
+  write: boolean,
+): Promise<InstallOutcome> {
+  const platform = process.platform
+  if (platform !== 'win32') {
+    // Do not create system-wide links for an individual assistant.
+    if (env.GENOFFICE_HOME) env = { ...env, HOME: env.GENOFFICE_HOME, XDG_BIN_HOME: undefined }
+    const dirs = userBinDirs(env)
+    if (!dirs.length) return { status: 'unsupported' }
+    const opts = { launcher, env, candidateDirs: dirs }
+    if (!write) return inspectCliLink(opts)
+    const installed = installCliLink(opts)
+    if (installed.status !== 'linked') return installed
+    const verified = inspectCliLink(opts)
+    return verified.status === 'present' ? installed : verified
+  }
+  const dir = win32.dirname(launcher)
+  // Isolated profiles must never manipulate the interactive user's registry.
+  if (env.GENOFFICE_HOME || env.GENOFFICE_E2E === '1' || /[;\0\r\n%]/.test(dir))
+    return { status: 'unsupported', location: dir }
+  const host = env.SystemRoot ?? env.SYSTEMROOT
+  if (!host || !win32.isAbsolute(host)) return { status: 'unsupported', location: dir }
+  const exe = win32.join(host, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+  return new Promise((resolveResult) => {
+    execFile(
+      exe,
+      ['-NoProfile', '-NonInteractive', '-Command', windowsScript(dir, write)],
+      { encoding: 'utf8', windowsHide: true, shell: false, timeout: 15000, maxBuffer: 64 * 1024 },
+      (error, stdout) => resolveResult(windowsOutcome(dir, { ok: !error, stdout: stdout || '' })),
+    )
+  })
 }
 
 function runPowerShell(script: string): { ok: boolean; stdout: string } {

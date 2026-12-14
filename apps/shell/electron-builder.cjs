@@ -137,19 +137,6 @@ const LINUX_SIDECAR =
   linuxSidecarCandidates[0]
 
 function assertExtraResourceSources() {
-  const coordinator = '../../packages/office-coordinator/dist'
-  for (const entry of [
-    'host.mjs',
-    'gateway.mjs',
-    'mingle/dist/cli/main.js',
-    'mingle/dist/web/index.html',
-    'mingle/node_modules/@botiverse/oar/package.json',
-  ]) {
-    if (!existsSync(join(__dirname, coordinator, entry)))
-      throw Error(
-        'Office coordinator resource missing: ' + entry + ' (run npm run build:coordinator)',
-      )
-  }
   for (const rel of [
     '../../node_modules/@genspark/cli',
     '../../node_modules/@genspark/cli/node_modules/commander',
@@ -612,11 +599,6 @@ const FILE_ASSOCIATIONS = [
   },
 ]
 
-const coordinatorResources = {
-  from: '../../packages/office-coordinator/dist',
-  to: 'office-coordinator',
-}
-
 const config = {
   appId: 'com.deepthinkx.bigdogoffice',
   productName: '大狗Office',
@@ -740,8 +722,9 @@ const config = {
       to: 'cli/package.json',
     },
     {
-      from: '../../skills/bigdogoffice/SKILL.md',
-      to: 'cli/skills/bigdogoffice/SKILL.md',
+      from: '../../skills/bigdogoffice',
+      to: 'cli/skills/bigdogoffice',
+      filter: ['SKILL.md', 'references/commands.md', 'agents/openai.yaml'],
     },
     {
       from: '../../skills/recommended',
@@ -800,7 +783,6 @@ const config = {
     },
     notarize: true,
     extraResources: [
-      coordinatorResources,
       {
         from: '../sheets/native/xlsx-engine/target/release/xlsx-sidecar',
         to: 'native/xlsx-sidecar',
@@ -822,8 +804,6 @@ const config = {
     ],
     // Windows associations are registered explicitly by build/installer.nsh.
     extraResources: [
-      // NSIS otherwise extracts and then copies every gateway dependency individually.
-      { ...coordinatorResources, filter: ['**/*', '!mingle{,/**/*}'] },
       {
         from: WIN_SIDECAR,
         to: 'native/bigdogoffice-xlsx-sidecar.exe',
@@ -898,7 +878,6 @@ const config = {
     // compares case-sensitively, so the taskbar shows an unlinked window.
     syncDesktopName: true,
     extraResources: [
-      coordinatorResources,
       {
         from: LINUX_SIDECAR,
         to: 'native/xlsx-sidecar',
@@ -998,15 +977,6 @@ const config = {
         )
       }
       assertLinuxSidecarArch(sidecar, linuxArm64)
-    }
-  },
-  afterPack: async (context) => {
-    if (context.electronPlatformName === 'win32') {
-      const packRuntime = require('../../integrations/mingle/pack-runtime.cjs')
-      await packRuntime(
-        join(__dirname, coordinatorResources.from, 'mingle'),
-        join(context.appOutDir, 'resources', coordinatorResources.to),
-      )
     }
   },
   dmg: {

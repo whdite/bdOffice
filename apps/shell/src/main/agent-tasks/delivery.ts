@@ -4,6 +4,7 @@ import { WordDelivery, type WordBaseline } from '../workspace-agent/word-deliver
 import { deliveryInstruction, wordBriefForFile, type AgentToolCall } from '@genoffice/agent-core'
 import type { TaskTargetVersion } from '../../shared/assistant-task-api'
 import { observeDeliveryDocument as observeDocument } from '../workspace-agent/change-evidence'
+import { tableInstruction, verifyTableCopy } from './table-delivery'
 import type { DocumentObservation } from './document-observation'
 
 interface Output {
@@ -19,6 +20,7 @@ type TextFact = {
   outputs?: string[]
 }
 export interface DeliveryState {
+  tableInputs?: TaskTargetVersion[]
   outputs: Output[]
   sources: Array<{
     target: TaskTargetVersion
@@ -104,6 +106,7 @@ export class DeliveryReview {
   observations: string[] = []
   readonly state: DeliveryState
   private readonly goal: string
+  private readonly table: ReturnType<typeof tableInstruction>
   private readonly zh: boolean
   private readonly word: WordDelivery
   private readonly cells: string[]
@@ -114,6 +117,7 @@ export class DeliveryReview {
   private readonly pageCache = new Map<string, number>()
   constructor(instruction: string, state?: DeliveryState) {
     this.goal = deliveryInstruction(instruction)
+    this.table = tableInstruction(this.goal)
     this.zh = /[\u3400-\u9fff]/.test(this.goal)
     this.word = new WordDelivery(this.goal)
     this.reconcile =
@@ -152,6 +156,11 @@ export class DeliveryReview {
     return this.zh ? zh : en
   }
   wantsSource(call: AgentToolCall) {
+    if (
+      this.table &&
+      ['docx.read', 'docx.read_blocks', 'xlsx.read', 'xlsx.read_range'].includes(call.name)
+    )
+      return true
     if (!this.reconcile) return false
     if (['xlsx.read', 'xlsx.read_range'].includes(call.name))
       return typeof call.input.sheet === 'string'
@@ -171,6 +180,14 @@ export class DeliveryReview {
       const target = after[0]?.version,
         sheet = String(call.input.sheet)
       if (!target) return false
+      if (this.table && (target.type === 'docx' || target.type === 'xlsx')) {
+        const inputs = (this.state.tableInputs ??= [])
+        const index = inputs.findIndex((t) => t.path === target.path)
+        if (index >= 0) inputs[index] = target
+        else inputs.push(target)
+        if (!this.reconcile || (target.type === 'docx' && !Array.isArray(call.input.deliveryFacts)))
+          return true
+      }
       const filename = basename(target.path).toLowerCase()
       if (/\.(?:docx|pdf|xlsx|xlsm)\b/i.test(this.authority) && !this.authority.includes(filename))
         return false
@@ -299,6 +316,7 @@ export class DeliveryReview {
       )
     if (
       !this.word.active &&
+      !this.table &&
       !this.reconcile &&
       !authored &&
       !this.names.length &&
@@ -502,6 +520,19 @@ export class DeliveryReview {
         continue
       }
       if (current.version.type === 'docx') {
+        if (
+          this.table &&
+          output.created &&
+          outputs.filter((o) => o.target.type === 'docx').length === 1
+        ) {
+          const checks = await verifyTableCopy(
+            this.table,
+            this.state.tableInputs ?? [],
+            current,
+            load,
+          )
+          for (const issue of checks) issues.push(name + ' · ' + issue)
+        }
         const word = await this.wordFor(current.version.path).verify(
           current,
           output.before,

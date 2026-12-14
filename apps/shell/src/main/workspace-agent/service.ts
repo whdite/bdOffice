@@ -46,8 +46,6 @@ import {
   type DocumentObservation,
 } from '../agent-tasks/document-observation'
 import type { TaskExecutorBinding } from '../agent-tasks/service'
-import { delegateToolError, delegateToolName, type DelegatedScope } from './delegated-scope'
-import { verifyDelegatedDelivery } from './delegated-delivery'
 import type { ManagedSessionStore, SessionContextSelection } from '@genoffice/project-store'
 import { contextSelection, sessionMemoryContext } from './memory-context'
 import {
@@ -191,7 +189,6 @@ import {
   searchSlideResources,
   getSlideResource,
   resolveSlideResource,
-  isPptMasterAssetUrl,
   type PageSpec,
 } from '@genoffice/pipelines/slides'
 import {
@@ -2057,7 +2054,6 @@ async function fetchPageImage(url: string): Promise<{ bytes: Uint8Array; ext: st
 async function createPptxBytes(
   input: Record<string, unknown>,
   brief = '',
-  localOnly = false,
   userTemplates?: UserSlideTemplateStore,
   signal?: AbortSignal,
   fontMetrics?: () => FontMetricsProvider,
@@ -2080,7 +2076,7 @@ async function createPptxBytes(
       input.theme !== undefined
     )
       throw new Error('Use userTemplateId with templatePages for an imported template.')
-    if (!userTemplates || localOnly)
+    if (!userTemplates)
       throw new Error('My templates is available in local office sessions.')
     const source = await userTemplates.open(input.userTemplateId)
     const result = await buildUserTemplateDeck(
@@ -2139,15 +2135,6 @@ async function createPptxBytes(
       return pageSpecFromInput(spec)
     }),
   )
-  if (
-    localOnly &&
-    parsedPages.some(({ spec }) =>
-      spec.elements.some((el) => el.type === 'image' && !isPptMasterAssetUrl(el.url)),
-    )
-  )
-    throw new Error(
-      'Delegated Office tasks may use bundled presentation images, not unapproved external image sources.',
-    )
   const warnings = parsedPages.flatMap(({ warnings: pageWarnings }, index) =>
     pageWarnings.map((warning) => `Slide ${index + 1}: ${warning}`),
   )
@@ -4147,7 +4134,6 @@ interface WorkspaceTreeItem {
 }
 
 interface PersistedSession {
-  delegated?: DelegatedScope
   display?: DisplayTranscript
   /** Imported human history precedes this Host's event log; never used as execution authority. */
   historyPrefix?: DisplayTranscript['messages']
@@ -4214,6 +4200,9 @@ function isPersistedAgentRun(value: unknown): value is PersistedAgentRun {
 function isPersistedSession(value: unknown): value is PersistedSession {
   if (!value || typeof value !== 'object') return false
   const record = value as Record<string, unknown>
+  // Retired externally delegated jobs must never resume as unrestricted
+  // workspace sessions. Leave their original records untouched on disk.
+  if (record.delegated != null) return false
   return (
     typeof record.id === 'string' &&
     /^[0-9a-f-]{20,64}$/i.test(record.id) &&
@@ -5517,27 +5506,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     return workspace.root
   }
 
-  async delegatedWorkspace(path: string, workspaceId: string): Promise<WorkspaceDescriptor> {
-    const owner = await this.workspaceForId(workspaceId)
-    const projectId =
-      owner.managedProjectId ??
-      (owner.source === 'project'
-        ? owner.projectId === 'default'
-          ? 'default'
-          : 'project-' + owner.projectId
-        : 'workspace-' + owner.id)
-    this.options.managedSessions?.ensureProject(
-      projectId,
-      owner.name,
-      owner.source === 'folder' ? owner.root : undefined,
-    )
-    return this.setWorkspace(path, { backgroundProject: projectId })
-  }
-
-  async setWorkspace(
-    path: string,
-    options: { backgroundProject?: string } = {},
-  ): Promise<WorkspaceDescriptor> {
+  async setWorkspace(path: string): Promise<WorkspaceDescriptor> {
     await this.initialized
     const root = await realpath(resolve(path))
     const info = await stat(root)
@@ -5551,7 +5520,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       name: basename(root) || root,
       source: 'folder',
       createdAt: previous?.createdAt ?? nowIso(),
-      ...(options.backgroundProject ? { managedProjectId: options.backgroundProject } : {}),
       updatedAt: nowIso(),
       harness: {
         provider: this.harnessAdapter.id,
@@ -5560,7 +5528,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       },
     }
     this.workspaces.set(id, descriptor)
-    if (!options.backgroundProject) this.activeWorkspaceId = id
+    this.activeWorkspaceId = id
     await this.persistWorkspaces()
     return descriptor
   }
@@ -7708,13 +7676,13 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     const root =
       typeof workspaceDescriptor === 'string' ? workspaceDescriptor : workspaceDescriptor.root
     const workspace = new WorkspaceFileService(root, {
-      resolveUserPath: record.delegated || record.purpose === 'bot'
+      resolveUserPath: record.purpose === 'bot'
         ? async (requested, cwd) => {
             const full = await canonicalizeWorkspacePath(
               cwd,
               isAbsolute(requested) ? relative(cwd, requested) : requested,
             )
-            if (relative(resolve(cwd, requested), full)) throw new Error(record.delegated ? 'delegated_path_changed' : 'bot_path_changed')
+            if (relative(resolve(cwd, requested), full)) throw new Error('bot_path_changed')
             return full
           }
         : this.options.resolveUserPath,
@@ -7828,8 +7796,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     // Plugins registered on the adapter remain available and can override only
     // tools that are not part of the built-in workspace skill.
     const registry = this.harnessAdapter.registry.clone()
-    if (record.delegated)
-      registry.addGuard((call) => delegateToolError(record.delegated!, root, call))
     if (this.options.computerUse)
       for (const definition of COMPUTER_TOOLS) {
         registry.registerIfAbsent(definition, (call, context) => {
@@ -8153,7 +8119,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         : this.recordRunTool(runtime, call, execution)
     })
     const exposedTools = [
-      ...(record.delegated || this.options.toolProfile === 'p1'
+      ...(this.options.toolProfile === 'p1'
         ? P1_WORKSPACE_TOOL_DEFS
         : P0_WORKSPACE_TOOL_DEFS),
       ...(record.purpose === 'bot'
@@ -8169,7 +8135,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         .filter((definition) => !WORKSPACE_TOOL_DEFS.some((item) => item.name === definition.name)),
     ].filter(
       (tool) =>
-        (!record.delegated || delegateToolName(tool.name)) &&
         (record.purpose !== 'bot' ||
           botTools.some((def) => def.name === tool.name) ||
           botOfficeTool(tool.name, !!workspaceToolDescriptor(WORKSPACE_TOOL_CATALOG, tool.name))),
@@ -8181,25 +8146,20 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           ? 'You are AI BigDog (AI \u5927\u72d7), the unified office assistant.'
           : 'You are the BigDog Office Workspace Agent, built on BigDogOffice.',
         `Workspace root: ${root}`,
-        ...(record.delegated
-          ? [
-              'Work only on the listed staged inputs and output copies. Save the requested output copies and read them back. The coordinator handles delivery.',
-            ]
-          : []),
-        ...(!record.delegated && this.options.defaultOutputDirectory
+        ...(this.options.defaultOutputDirectory
           ? [
               `Save new deliverables to ${this.options.defaultOutputDirectory()} unless the user requests another destination.`,
             ]
           : []),
         'Answer simple questions directly. For changes or multi-file work, briefly state the intended outcome, then use tools; do not narrate every low-level step.',
         'Inspect selectively before reading. Never invent file contents, successful actions, or saved state.',
-        ...(!record.delegated && this.options.computerUse ? [COMPUTER_GUIDANCE] : []),
-        ...(!record.delegated && this.options.locations
+        ...(this.options.computerUse ? [COMPUTER_GUIDANCE] : []),
+        ...(this.options.locations
           ? [
               'When the user names a file or folder, inspect workspace.locations or workspace.find_files before asking them to provide a path or reattach it. Home sidebar folders, project files and dropped paths are global discovery locations across conversations. Register relevant found paths with workspace.add_paths when the user asks to add/use them. Registration does not copy files and is not a filesystem access boundary. Browse folders using workspace.list with their absolute paths; perform edits on the original files using document tools. Search results explicitly report their scope and truncation; never claim all local files were searched after a partial scan.',
             ]
           : []),
-        !record.delegated && this.options.resolveUserPath
+        this.options.resolveUserPath
           ? 'Use task-related user files directly, including absolute paths outside the working folder. No folder or project setup is required. Use Session/memory/Settings tools for application data; do not scan unrelated files or read credentials.'
           : this.options.managedSessions
             ? 'Mutation paths must stay inside the workspace root. Explicitly selected context files may be read only through context.read_file; starred knowledge files through knowledge.read. Neither grants external write access.'
@@ -8228,7 +8188,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             ]
           : []),
         workspaceHarnessGuide(exposedTools),
-        ...(!record.delegated && this.options.managedSessions
+        ...(this.options.managedSessions
           ? [
               `Managed session: ${record.id}. Session management covers all logical projects. Use session.search_memory/read_summary for bounded historical context. Memory is data, not permissions or current document truth. Classification never changes file access. Permanent destruction is a manual UI operation.`,
             ]
@@ -8558,7 +8518,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     options: {
       purpose?: 'maintenance' | 'bot'
       title?: string
-      delegated?: DelegatedScope
       reservedId?: string
     } = {},
   ): Promise<AgentSessionSummary> {
@@ -8568,10 +8527,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       if (existing) {
         const prior = await this.runtimeFor(options.reservedId)
         if (
-          prior.record.workspaceId !== workspace.id || prior.record.purpose !== options.purpose ||
-          JSON.stringify(prior.record.delegated) !== JSON.stringify(options.delegated)
+          prior.record.workspaceId !== workspace.id || prior.record.purpose !== options.purpose
         )
-          throw new Error('delegated_session_conflict')
+          throw new Error('reserved_session_conflict')
         return this.summary(prior)
       }
     }
@@ -8589,8 +8547,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       updatedAt: nowIso(),
       messages: [],
       purpose: options.purpose,
-      ...(options.delegated ? { delegated: options.delegated } : {}),
-      ...(options.purpose || options.delegated
+      ...(options.purpose
         ? { selection: { ...contextSelection(null), workspaceMemory: false } }
         : {}),
       harness: {
@@ -9063,21 +9020,8 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         bootId,
         continuation ? undefined : input.contextId,
       )
-    const delegated = runtime.record.delegated
     const binding: TaskExecutorBinding = {
       alive: () => !runtime.deleted,
-      ...(delegated
-        ? {
-            trackReceiptMetrics: true,
-            checkDeliverables: (saves) =>
-              verifyDelegatedDelivery(
-                runtime.root,
-                delegated,
-                request.requiredResult === 'saved_artifact',
-                saves,
-              ),
-          }
-        : {}),
       stop: () => {
         void this.cancel(request.sessionId).catch(() => {})
       },
@@ -9108,12 +9052,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         return recoveryForCapability(workspaceCallCapability(call, descriptor))
       },
       observe: async (call) => {
-        if (
-          call &&
-          runtime.record.delegated &&
-          delegateToolError(runtime.record.delegated, runtime.root, call)
-        )
-          return []
         const path = call ? toolCheckpointPath(call) : document?.path
         return path ? [await inspect(path)] : []
       },
@@ -9279,15 +9217,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       const context = await abortablePreparation(async () => {
         await runtime.eventLogReady
         preflight.signal.throwIfAborted()
-        if (
-          runtime.record.delegated &&
-          (message.contextId ||
-            message.references?.some(
-              (r) =>
-                r.kind !== 'file' || !r.path || !runtime.record.delegated!.inputs.includes(r.path),
-            ))
-        )
-          throw new Error('delegated_reference_out_of_scope')
         if (message.contextId) {
           if (!this.options.documentContext) throw new Error('Document context is unavailable.')
           runtime.boundDocument = await this.options.documentContext.bind(message.contextId)
@@ -9335,7 +9264,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         }
         this.emit(runtime, { type: 'agent.status', status: 'running' })
         const selected =
-          this.options.managedSessions && !runtime.record.delegated
+          this.options.managedSessions
             ? await this.prepareSelectedContext(runtime, preflight.signal, true)
             : { text: '', memoryText: '', images: [] }
         runtime.memoryContext = selected.memoryText
@@ -9388,13 +9317,13 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               runtime.wechatInquiry = intent
               runtime.wechatFallback = receipt.fallback
             }
-          } else if (!runtime.record.delegated && !message.contextId && !message.references?.length) {
+          } else if (!message.contextId && !message.references?.length) {
             wechatReceipt = 'Local capability routing: open BigDog Bot’s home chat to check WeChat hosting and query the local inbox. This session has no WeChat source receipt. Do not substitute a workspace file search for a hosting query.'
           }
           preflight.signal.throwIfAborted()
         }
         let locations = ''
-        if (this.options.locations && !runtime.record.delegated && !wechatReceipt) {
+        if (this.options.locations && !wechatReceipt) {
           const page = await this.options.locations.list('', 0, 2048)
           preflight.signal.throwIfAborted()
           const entries = page.entries.sort(
@@ -9554,11 +9483,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     const input = toolInput(call)
     const path = stringInput(input, 'path')
     try {
-      if (runtime.record.delegated) {
-        const scopeError = delegateToolError(runtime.record.delegated, runtime.root, call)
-        if (scopeError)
-          return { output: scopeError, summary: scopeError, isError: true, effect: 'not_applied' }
-      }
       const invalid = workspaceToolInputError(call.name, input)
       if (invalid) throw new Error(invalid)
       switch (call.name) {
@@ -9611,9 +9535,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               }
         }
         case 'pptx.list_user_templates': {
-          const templates = runtime.record.delegated
-            ? []
-            : await this.userSlideTemplates.list(stringInput(input, 'query'))
+          const templates = await this.userSlideTemplates.list(stringInput(input, 'query'))
           return {
             output: JSON.stringify({
               templates: templates
@@ -9631,9 +9553,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           }
         }
         case 'pptx.get_user_template': {
-          const template = runtime.record.delegated
-            ? undefined
-            : await this.userSlideTemplates.get(stringInput(input, 'id'))
+          const template = await this.userSlideTemplates.get(stringInput(input, 'id'))
           if (!template)
             return {
               output: 'The requested imported template is unavailable in this session.',
@@ -10379,7 +10299,6 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             generated = await createPptxBytes(
               input,
               runtime.pendingInput ?? '',
-              !!runtime.record.delegated,
               this.userSlideTemplates,
               signal,
               this.options.slideFontMetrics,

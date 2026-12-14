@@ -1,3 +1,4 @@
+import { protocolReasoning } from '../reasoning'
 import type { AgentMessage, AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
 import { aiFetch } from '../fetch'
 import { httpBodyDetail } from '../http-error'
@@ -218,6 +219,7 @@ export async function streamOpenAiResponses(
       headers: requestHeaders(baseUrl, config, cb.sessionId),
       body: JSON.stringify({
         model: config.model,
+        ...protocolReasoning('responses', config),
         instructions: composeSystemPrompt(system),
         input: responseInput(messages, names, scope),
         ...(maxTokens > 0 ? { max_output_tokens: maxTokens } : {}),
@@ -397,6 +399,7 @@ export async function chatOpenAiResponses(
     headers: requestHeaders(baseUrl, config),
     body: JSON.stringify({
       model: config.model,
+      ...protocolReasoning('responses', config),
       instructions: composeSystemPrompt(system),
       input: user,
       ...(maxTokens > 0 ? { max_output_tokens: maxTokens } : {}),

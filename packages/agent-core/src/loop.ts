@@ -99,6 +99,9 @@ export interface AgentRunOptions {
    * still kept, so later ordinary runs see the whole conversation.
    */
   isolated?: boolean
+  /** Trusted editor buttons only. The selected tool still runs through
+   * schema validation, authorization, the task log and verification. */
+  deckAction?: { action: 'resume' | 'edit' | 'templates'; outlineId: string }
 }
 
 export interface AgentLoopOptions<TSnapshot = unknown> {
@@ -109,6 +112,11 @@ export interface AgentLoopOptions<TSnapshot = unknown> {
   taskExecution?(): AgentTaskExecution | undefined
   /** Opt-in editor contract, schema preflight and bounded execution/read-back checks. */
   editorHarness?: EditorHarnessKind
+  /** Optional editor projection, e.g. source excerpts from older chats.
+   * Implementations return copies, never edit the task history. */
+  projectProviderHistory?(messages: AgentMessage[]): AgentMessage[]
+  /** A file, clip or specific photo requested by the user is not optional. */
+  canUseNativeVisuals?(): boolean
   events?: AgentLoopEvents<TSnapshot>
   /** Cap on tool-executing turns (default DEFAULT_MAX_TURNS), plus one no-tools finalization. Summary, empty-stream retries and one response correction are separate. */
   maxTurns?: number
@@ -728,6 +736,8 @@ export class AgentLoop<TSnapshot = unknown> {
   private repeatedOutcomeCount = 0
   private recentToolTurns: TurnCycleEntry[] = []
   private repeatedErrorTool: string | null = null
+  private reviewedDeck?: string | undefined
+  private optionalImageFailure = false
   private repeatedErrorCount = 0
   private activeTask: AgentTaskExecution | undefined
   private taskFinishing = false
@@ -997,6 +1007,8 @@ export class AgentLoop<TSnapshot = unknown> {
     this.taskQuestion = undefined
     this.running = true
     this.isolatedRun = options?.isolated === true
+    this.reviewedDeck = undefined
+    this.optionalImageFailure = false
     this.cancelled = false
     this.turns = 0
     this.finalizing = null
@@ -1060,7 +1072,7 @@ export class AgentLoop<TSnapshot = unknown> {
       this.failRun(error)
       return
     }
-    void this.beginRun(userMsg, snapshot).catch((error) => this.failRun(error))
+    void this.beginRun(userMsg, snapshot, options?.deckAction).catch((error) => this.failRun(error))
   }
 
   private foldEarlierDocumentContexts(hasFreshSnapshot: boolean): void {
@@ -1088,6 +1100,11 @@ export class AgentLoop<TSnapshot = unknown> {
       : message
   }
 
+  private providerRequestHistory(): AgentMessage[] {
+    const messages = this.providerMessages()
+    return this.options.projectProviderHistory?.(messages) ?? messages
+  }
+
   private providerMessages(): AgentMessage[] {
     const latest = this.runUserMsg
     if (this.isolatedRun) {
@@ -1111,7 +1128,11 @@ export class AgentLoop<TSnapshot = unknown> {
   }
 
   /** Compact (if needed), push the user message, then start the turn. Compaction failure doesn't block the run. */
-  private async beginRun(userMsg: AgentMessage, snapshot?: DocumentContextSnapshot): Promise<void> {
+  private async beginRun(
+    userMsg: AgentMessage,
+    snapshot?: DocumentContextSnapshot,
+    deckAction?: AgentRunOptions['deckAction'],
+  ): Promise<void> {
     const generation = this.generation
     if (this.persistenceAvailable()) {
       let restored: AgentSessionSnapshot | null = null
@@ -1195,6 +1216,20 @@ export class AgentLoop<TSnapshot = unknown> {
       this.clearRunTimeout()
       this.rollbackFailedRun()
       this.options.events?.onDone?.({ text: '', cancelled: true, turnLimit: false })
+      return
+    }
+    if (deckAction && this.options.editorHarness === 'slides' && !this.taskContinuation) {
+      // A button is an explicit request. Do not spend a model turn
+      // decoding its intent or trust a command found in a chat transcript.
+      this.discardStreamingText()
+      this.turnUsage = null
+      this.turnText = ''
+      this.turnReasoning = ''
+      this.turnStopReason = null
+      this.offeredToolDefinitions = editorHarnessTools('slides', this.options.skill.tools)
+      this.toolCalls = [this.deckCall(deckAction)]
+      this.options.events?.onTurnStart?.()
+      await this.finishTurn()
       return
     }
     this.startTurn()
@@ -1755,7 +1790,7 @@ export class AgentLoop<TSnapshot = unknown> {
               ? '\nContinue the unfinished task from the recorded conversation and completed tool results. Do not repeat applied changes. Inspect current state before any remaining write.'
               : '') +
             (this.options.systemSuffix?.() ?? ''),
-          messages: this.providerMessages(),
+          messages: this.providerRequestHistory(),
           tools: this.offeredToolDefinitions,
         },
         {
@@ -1965,12 +2000,54 @@ export class AgentLoop<TSnapshot = unknown> {
     }
   }
 
+  private deckCall({
+    action,
+    outlineId,
+  }: NonNullable<AgentRunOptions['deckAction']>): AgentToolCall {
+    return {
+      id: `call_${crypto.randomUUID().replaceAll('-', '')}`,
+      name: action === 'resume' ? 'generate_deck' : 'edit_deck_outline',
+      input: { outline_id: outlineId, ...(action === 'templates' ? { edit_templates: true } : {}) },
+    }
+  }
+
+  /** A failed optional image source must not strand an explicit “Confirm
+   * and generate”. No fallback on denied actions, unknown writes, limits,
+   * generation failures, or approvals from restored history. */
+  private resumeAfterImageFailure(): void {
+    if (
+      this.options.editorHarness !== 'slides' ||
+      !this.reviewedDeck ||
+      !this.optionalImageFailure ||
+      this.options.canUseNativeVisuals?.() === false ||
+      this.cancelled ||
+      this.turns >= this.toolTurnLimit ||
+      this.abortController?.signal.aborted ||
+      this.executedCalls.some((c) => c.denied || c.effect === 'unknown') ||
+      (this.finalizing
+        ? this.finalizing !== 'repeated-error' || this.repeatedErrorTool !== 'image_search'
+        : this.toolCalls.length > 0)
+    )
+      return
+    const tools = editorHarnessTools('slides', this.options.skill.tools)
+    if (!tools.some((t) => t.name === 'generate_deck')) return
+    this.offeredToolDefinitions = tools
+    this.finalizing = null
+    this.toolCalls = [this.deckCall({ action: 'resume', outlineId: this.reviewedDeck })]
+    this.reviewedDeck = undefined
+    this.optionalImageFailure = false
+    this.turnText = ''
+    this.turnReasoning = ''
+    this.options.events?.onText?.('')
+  }
+
   private async finishTurn(): Promise<void> {
     if (this.taskQuestion) {
       this.finishWithQuestion()
       return
     }
     const { events, skill } = this.options
+    this.resumeAfterImageFailure()
     const toolCalls = this.toolCalls
 
     // Claimed-action guard: before accepting a final text turn, let the skill
@@ -2542,6 +2619,34 @@ export class AgentLoop<TSnapshot = unknown> {
   }
 
   private recordExecution(call: AgentToolCall, execution: ToolExecution): void {
+    if (this.options.editorHarness === 'slides') {
+      const review = call.name === 'prepare_deck_outline' || call.name === 'edit_deck_outline'
+      if (
+        review ||
+        call.name === 'generate_deck' ||
+        execution.denied ||
+        execution.mutated ||
+        execution.effect === 'unknown' ||
+        (execution.isError && call.name !== 'image_search')
+      ) {
+        this.reviewedDeck = undefined
+        this.optionalImageFailure = false
+      }
+      if (review && !execution.denied && !execution.isError && !execution.mutated) {
+        try {
+          const receipt = JSON.parse(execution.output)
+          if (
+            receipt?.status === 'approved' &&
+            typeof receipt.outline_id === 'string' &&
+            receipt.outline_id.length <= 128
+          )
+            this.reviewedDeck = receipt.outline_id
+        } catch {
+          /* No verified review receipt. */
+        }
+      } else if (this.reviewedDeck && call.name === 'image_search' && execution.isError)
+        this.optionalImageFailure = true
+    }
     if (execution.externalEffect && execution.externalEffect !== 'not_applied') {
       this.readInputCounts.clear()
       this.readOutputs.clear()
@@ -2591,6 +2696,24 @@ export class AgentLoop<TSnapshot = unknown> {
     let permit: TaskToolPermit | undefined
     let dispatched = false
     try {
+      // Account runtimes can retain their initial tool catalog for the
+      // whole turn. A disabled optional source has no further work to do.
+      if (
+        this.options.editorHarness === 'slides' &&
+        call.name === 'image_search' &&
+        this.offeredToolDefinitions.some((tool) => tool.name === call.name) &&
+        !this.options.skill.tools.some((tool) => tool.name === call.name)
+      ) {
+        return {
+          execution: {
+            summary: call.name,
+            isError: true,
+            effect: 'not_applied',
+            output:
+              'Image search unavailable for this run. Skip further lookups and continue the approved presentation with existing assets or native graphics.',
+          },
+        }
+      }
       if (
         call.name === ASK_TASK_USER.name &&
         this.activeTask?.supportsClarification &&

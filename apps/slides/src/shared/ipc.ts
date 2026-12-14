@@ -1470,21 +1470,24 @@ export interface SlidesApi {
    *  mode="insert_at" inserts a new page at atIndex from a single marker (later pages shift back, undoable, insertedIndex = that page's index);
    *  when the pipeline fails it falls back to element-level mode, fallbackReason explains why;
    *  deckName = the deck name AI derived from user input, used as the filename when saving a new draft (falls back to timestamp naming) */
+  generationRevision: () => Promise<string>
   landGeneratedPages: (
     pageMarkers: string[],
     fitWidthPx: number,
     mode?: 'replace' | 'append' | 'replace_at' | 'insert_at',
     atIndex?: number,
     deckName?: string,
+    expectedRevision?: string,
   ) => Promise<
     | (OpenResult & {
+        generationRevision?: string
         appendedFrom?: number
         replacedIndex?: number
         insertedIndex?: number
         fallbackReason?: string
         imageFailures?: { page: number; url: string }[]
       })
-    | { error: string }
+    | { error: string; stale?: boolean }
   >
   /** Single-page generation: a JSON slide spec (LLM output) built directly into a one-slide pptx; the marker goes into a landGeneratedPages pageMarkers slot */
   localGeneratePage: (op: {
@@ -1834,7 +1837,8 @@ export interface SlidesApi {
   /** The file was renamed externally (shell Home list rename) — pushes the new path, the renderer updates the title bar */
   onRenamed: (handler: (newPath: string) => void) => () => void
   getAiSettings: () => Promise<AiSettings>
-  setAiSettings: (settings: AiSettings) => Promise<void>
+  setAiSettings: (settings: AiSettings, original?: AiSettings) => Promise<void>
+  accountEffort: import('@genoffice/ai-provider/browser').AccountEffortBridge['accountEffort']
   /** ai-settings.json was rewritten by any renderer; re-read it */
   onAiSettingsChanged: (handler: () => void) => () => void
   /** shell only: switch to Home and open Settings › AI Model (rejects in standalone) */

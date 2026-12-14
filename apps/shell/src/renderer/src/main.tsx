@@ -11,6 +11,10 @@ import '@genoffice/ui/ai-usage.css'
 import '@genoffice/ui/ai-skills.css'
 import './home.css'
 import './tabbar.css'
+import './desktop-look.css'
+import './desktop-settings.css'
+import './desktop-workspaces.css'
+import './onboarding.css'
 import { installScreenTips } from '@genoffice/ui'
 
 installScreenTips()
@@ -29,7 +33,11 @@ void Promise.all([
   // if the flag is unreadable, skip onboarding rather than block the home screen
   window.aiOffice.onboardingSeen().catch(() => true),
   window.aiOffice.getTheme().catch(() => 'system' as const),
-]).then(([lang, onboardingSeen, theme]) => {
+  window.aiOffice
+    .desktopPresentation()
+    .catch(() => ({ palette: 'ocean' as const, showRelease: false, version: '' })),
+]).then(([lang, onboardingSeen, theme, desktop]) => {
+  document.documentElement.dataset.desktopPalette = desktop.palette
   document.documentElement.lang = htmlLang(lang)
   document.documentElement.dir = htmlDir(lang)
   // apply theme attribute before first paint to avoid flash
@@ -59,7 +67,7 @@ void Promise.all([
             <HelpScreen />
           </React.Suspense>
         ) : (
-          <AppFrame initialOnboardingSeen={onboardingSeen} />
+          <AppFrame initialOnboardingSeen={onboardingSeen} initialDesktop={desktop} />
         )}
       </LocaleProvider>
     </React.StrictMode>,

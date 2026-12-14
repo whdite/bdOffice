@@ -1,3 +1,5 @@
+import { readCodexModelCatalog } from './codex-model-catalog'
+import { effectiveReasoning, accountEfforts } from './reasoning'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { access, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
@@ -48,18 +50,10 @@ interface NativeSession {
   tempDir: string
 }
 
-interface ModelEntry {
-  id?: unknown
-  model?: unknown
-  hidden?: unknown
-  isDefault?: unknown
-}
-
 const DIAGNOSTIC_LIMIT = 16_000
 const REQUEST_TIMEOUT_MS = 30_000
 const IDLE_SHUTDOWN_MS = 120_000
 const MAX_NATIVE_SESSIONS = 64
-const MAX_MODEL_PAGES = 10
 const CODEX_TEMP_PREFIX = 'genoffice-codex-app-server-'
 const CODEX_BASE_INSTRUCTIONS =
   'You are the language-model backend embedded in BigDogOffice. Never inspect or modify local files, run shell commands, browse, call MCP, use apps, or invoke any built-in Codex tool. The caller supplies the complete relevant conversation and a JSON Schema. Return exactly one assistant response matching that schema; BigDogOffice itself executes document tools.'
@@ -870,12 +864,14 @@ async function runCodexAppServer(
     try {
       const imagePaths = await materializeImages(nextMessages, session.tempDir)
       const prompt = buildCodexAppServerPrompt(system, nextMessages, tools, maxTokens)
+      const effort = effectiveReasoning(config, accountEfforts(config.model))
       const raw = await waitForTurn(
         client,
         session.threadId,
         () =>
           client.request('turn/start', {
             threadId: session.threadId,
+            ...(effort ? { effort } : {}),
             input: [
               { type: 'text', text: prompt, text_elements: [] },
               ...imagePaths.map((path) => ({ type: 'localImage', path })),
@@ -946,31 +942,6 @@ export async function listCodexModels(cliPath?: string): Promise<CodexModelCatal
     if (account?.requiresOpenaiAuth === true && account.account == null) {
       throw new Error('Codex CLI is not signed in. Run codex login, then try again.')
     }
-    const models: string[] = []
-    let defaultModel = ''
-    let cursor: string | null = null
-    for (let page = 0; page < MAX_MODEL_PAGES; page++) {
-      const result = objectValue(
-        await client.request('model/list', { cursor, limit: 100, includeHidden: false }),
-      )
-      const data = Array.isArray(result?.data) ? result.data : []
-      for (const value of data) {
-        const entry = objectValue(value) as ModelEntry | undefined
-        if (!entry || entry.hidden === true) continue
-        const id =
-          typeof entry.id === 'string'
-            ? entry.id
-            : typeof entry.model === 'string'
-              ? entry.model
-              : ''
-        if (!id || models.includes(id)) continue
-        models.push(id)
-        if (entry.isDefault === true) defaultModel = id
-      }
-      cursor = typeof result?.nextCursor === 'string' ? result.nextCursor : null
-      if (!cursor) break
-    }
-    if (!defaultModel) defaultModel = models[0] ?? ''
-    return { models, defaultModel }
+    return readCodexModelCatalog((method, params) => client.request(method, params))
   })
 }

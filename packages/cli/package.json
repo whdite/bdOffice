@@ -8,8 +8,11 @@
   "exports": {
     ".": "./src/index.ts",
     "./install": "./src/install.ts",
+    "./launcher-discovery": "./src/launcher-discovery.ts",
+    "./orca-discovery": "./src/orca-discovery.ts",
     "./app-export": "./src/formats/app-export.ts",
     "./agent-skills": "./src/agent-skills.ts",
+    "./agent-setup": "./src/agent-setup.ts",
     "./control-protocol": "./src/control-protocol.ts",
     "./args": "./src/args.ts",
     "./mcp-launch": "./src/mcp-launch.ts"
@@ -34,9 +37,11 @@
     "@modelcontextprotocol/sdk": "^1.32.1",
     "@tiptap/core": "3.31.0",
     "jsdom": "^28.0.0",
+    "jsonc-parser": "3.3.1",
     "jszip": "^3.10.1",
     "numfmt": "^3.2.6",
     "pngjs": "^7.0.0",
+    "smol-toml": "1.9.1",
     "undici": "^6.29.1",
     "zod": "^4.6.7",
     "@genoffice/doc2docx": "*",

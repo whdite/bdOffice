@@ -1,11 +1,11 @@
 {
   "name": "@genoffice/shell",
   "productName": "大狗Office",
-  "version": "1.2.5",
+  "version": "1.3.0",
   "license": "Apache-2.0",
   "homepage": "https://github.com/whdite/bdOffice",
   "private": true,
-  "description": "Unified 大狗Office shell: one app hosting the docs and sheets modules behind a home/launcher window",
+  "description": "BigDogOffice desktop app for editing six file types and using AI across documents, spreadsheets and presentations.",
   "main": "out/main/index.js",
   "desktopName": "bigdogoffice.desktop",
   "scripts": {
@@ -16,9 +16,7 @@
     "dist:mac": "npm run notices && npm run build && electron-builder --mac",
     "dist:win": "npm run notices && npm run build && electron-builder --win",
     "dist:linux": "npm run notices && npm run build && electron-builder --linux",
-    "notices": "node ../../tools/gen-third-party-notices.mjs",
-    "prebuild": "npm --prefix ../.. run build:coordinator",
-    "predev": "npm --prefix ../.. run build:coordinator"
+    "notices": "node ../../tools/gen-third-party-notices.mjs"
   },
   "devDependencies": {
     "@genoffice/agent-core": "*",
@@ -56,7 +54,6 @@
     "react-dom": "^19.2.4",
     "typescript": "^5.9.3",
     "vite": "^7.3.7",
-    "@bigdogoffice/office-coordinator": "*",
     "@fluentui/react-icons": "^2.0.333"
   },
   "author": "大狗Office",

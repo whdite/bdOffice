@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react'
+import type { DesktopPresentation } from '../../shared/desktop-presentation'
+import { WhatsNew } from './WhatsNew'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { Home } from './Home'
 import { Onboarding } from './Onboarding'
 import { TabBar } from './TabBar'
@@ -10,9 +12,21 @@ import { TELEMETRY_PREFERENCE_CHANGED } from './telemetry-copy'
 interface AppFrameProps {
   /** resolved before first paint (main.tsx) so home never flashes under the overlay */
   initialOnboardingSeen: boolean
+  initialDesktop?: DesktopPresentation
 }
 
-export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
+export function AppFrame({ initialOnboardingSeen, initialDesktop }: AppFrameProps) {
+  const [releaseOpen, setReleaseOpen] = useState(initialDesktop?.showRelease === true)
+  const [tabsReady, setTabsReady] = useState(false)
+  const [noticeReady, setNoticeReady] = useState(false)
+  const marked = useRef(false)
+  const remember = useCallback(() => {
+    if (marked.current) return
+    marked.current = true
+    void window.aiOffice.rememberRelease().catch(() => {
+      marked.current = false
+    })
+  }, [])
   const [homeActive, setHomeActive] = useState(true)
   const [showOnboarding, setShowOnboarding] = useState(!initialOnboardingSeen)
   const [connectionOnly, setConnectionOnly] = useState(false)
@@ -20,12 +34,19 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
   useEffect(() => {
     let alive = true
     const refresh = () => {
+      if (!window.aiOffice.getTelemetryStatus) {
+        setNoticeReady(true)
+        return
+      }
       void window.aiOffice
-        .getTelemetryStatus?.()
+        .getTelemetryStatus()
         .then((status) => {
           if (alive) setTelemetryStatus(status)
         })
         .catch(() => {})
+        .finally(() => {
+          if (alive) setNoticeReady(true)
+        })
     }
     refresh()
     window.addEventListener(TELEMETRY_PREFERENCE_CHANGED, refresh)
@@ -47,10 +68,29 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
   useEffect(() => {
     const applyTabs = (tabs: Awaited<ReturnType<typeof window.aiOfficeTabs.list>>) => {
       const active = tabs.find((tab) => tab.active)
-      setHomeActive(!active || active.kind === 'home')
+      const home = !active || active.kind === 'home'
+      if (!home && marked.current) setReleaseOpen(false)
+      setHomeActive(home)
+      setTabsReady(true)
     }
-    void window.aiOfficeTabs.list().then(applyTabs)
-    return window.aiOfficeTabs.onChanged(applyTabs)
+    let alive = true,
+      changed = false
+    const off = window.aiOfficeTabs.onChanged((tabs) => {
+      changed = true
+      applyTabs(tabs)
+    })
+    void window.aiOfficeTabs
+      .list()
+      .then((tabs) => {
+        if (alive && !changed) applyTabs(tabs)
+      })
+      .catch(() => {
+        if (alive) setTabsReady(true)
+      })
+    return () => {
+      alive = false
+      off()
+    }
   }, [])
 
   const openAi = () => {
@@ -68,6 +108,13 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
     }
   }
 
+  const showLog =
+    homeActive &&
+    tabsReady &&
+    noticeReady &&
+    releaseOpen &&
+    !showOnboarding &&
+    !telemetryStatus?.noticeRequired
   return (
     <div className="app-frame">
       <TabBar onToggleChat={openAi} />
@@ -75,6 +122,7 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
        * by the main process to cover this area — only Home paints its own content here. */}
       <div
         className="app-frame-content"
+        inert={showLog || showOnboarding}
         style={{
           visibility: homeActive ? 'visible' : 'hidden',
           containerType: 'inline-size',
@@ -83,7 +131,21 @@ export function AppFrame({ initialOnboardingSeen }: AppFrameProps) {
         <Home />
       </div>
       {showOnboarding && homeActive && (
-        <Onboarding connectionOnly={connectionOnly} onDone={finishOnboarding} />
+        <Onboarding
+          version={initialDesktop?.version}
+          connectionOnly={connectionOnly}
+          onDone={finishOnboarding}
+        />
+      )}
+      {showLog && (
+        <WhatsNew
+          version={initialDesktop?.version ?? ''}
+          onShown={remember}
+          onClose={() => {
+            remember()
+            setReleaseOpen(false)
+          }}
+        />
       )}
       {homeActive && !showOnboarding && telemetryStatus?.noticeRequired && (
         <TelemetryNotice

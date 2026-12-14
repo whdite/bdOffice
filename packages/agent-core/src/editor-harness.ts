@@ -100,7 +100,7 @@ export function editorHarnessPrompt(
       : 'This host exposes a restricted tool subset. Follow its supplied inventory and task-specific guide; never assume the full editor tool catalog is available.',
     ...(kind === 'slides' && tools.some((tool) => tool.name === 'prepare_deck_outline')
       ? [
-          'Interactive Slides creation: the user selects optional layout, visual style and curated design in the product template library or attaches them in the composer. Explicit base controls geometry, otherwise curated design supplies page layouts; explicit style controls colors and fonts. First reference per layer is primary; additional selections are supplementary. For a new deck, prepare_deck_outline is a read-only content checkpoint: open the editable text plan and wait for confirmation. Do not replace selected references, generate pages or pursue image/layout design before the outline is approved. After approval, keep its exact edited order/count and pass its outline_id to generate_deck; use resource tools as supplementary design capabilities. Do not reuse example content or photos, request a second outline review, or bypass a cancellation. Existing-deck edits/append keep their ordinary narrow paths.',
+          'Interactive Slides creation: the user selects optional layout, visual style and curated design in the product template library or attaches them in the composer. Explicit base controls geometry, otherwise curated design supplies page layouts; explicit style controls colors and fonts. First reference per layer is primary; additional selections are supplementary. For a new deck, prepare_deck_outline is a read-only content checkpoint: open the editable text plan and wait for confirmation. Do not replace selected references, generate pages or pursue image/layout design before the outline is approved. After approval, keep its exact edited order/count and pass its outline_id to generate_deck; use resource tools as supplementary design capabilities. Never use example content or photos or bypass a cancellation. For explicit revisions, read_deck_outline and edit_deck_outline reuse the previous plan. For a retry, use the confirmed ID without another review. Existing-deck edits/append keep their ordinary narrow paths.',
         ]
       : []),
     ...(kind === 'slides' && tools.some((tool) => tool.name === 'choose_visual_templates')
@@ -231,7 +231,8 @@ export function verifyEditorResponse(
       executed.some((call) => call.name === 'choose_visual_templates' && call.ok) &&
       !executed.some(
         (call) =>
-          (call.name === 'prepare_deck_outline' && call.ok) ||
+          ((call.name === 'prepare_deck_outline' || call.name === 'edit_deck_outline') &&
+            call.ok) ||
           (call.name === 'generate_deck' && call.mutated),
       )
     )
@@ -243,9 +244,21 @@ export function verifyEditorResponse(
           ? '视觉模板选择已完成，但演示大纲尚未生成。'
           : 'Visual selection is complete, but the content outline is not yet prepared.',
       }
+    const lastDeck = [...executed].reverse().find((call) => call.name === 'generate_deck')
+    if (lastDeck && !lastDeck.ok && lastDeck.mutated && lastDeck.effect === 'applied') {
+      return {
+        required: true,
+        correction:
+          'Only some reviewed slides were written. Inspect the generation receipt and missing pages. Continue only with the same outline_id. Do not append a duplicate deck or report completion.',
+        fallback: zh
+          ? '已保留生成成功的页面。仍有页面未完成，可从当前大纲继续生成。'
+          : 'The completed slides were kept. Resume the current outline to fill the remaining pages.',
+      }
+    }
     let outline = -1
     executed.forEach((call, index) => {
-      if (call.name === 'prepare_deck_outline' && call.ok) outline = index
+      if ((call.name === 'prepare_deck_outline' || call.name === 'edit_deck_outline') && call.ok)
+        outline = index
     })
     if (
       outline >= 0 &&
@@ -260,7 +273,7 @@ export function verifyEditorResponse(
       return {
         required: true,
         correction:
-          'The user selected “Confirm and generate” in the content outline review. Creation is not finished. Use the confirmed outline_id returned by prepare_deck_outline with generate_deck, retaining its edited pages and the selected base template. Do not reopen the outline or ask for another confirmation. If a validation error prevented any write, fix it and retry that same approved plan.',
+          'The user selected “Confirm and generate” in the content outline review. Creation is not finished. Use the confirmed outline_id from the latest confirmed review with generate_deck, retaining its edited pages and the selected base template. Do not reopen the outline or ask for another confirmation. If a validation error prevented any write, fix it and retry that same approved plan.',
         fallback: zh
           ? '大纲已确认，但尚未取得幻灯片生成结果。'
           : 'The outline was confirmed, but slide generation is not yet verified.',

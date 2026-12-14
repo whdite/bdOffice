@@ -45,7 +45,6 @@ import {
 
 export interface TaskExecutorBinding {
   trackReceiptMetrics?: boolean
-  checkDeliverables?(receipts: ReturnType<AssistantTaskStore['saveTargets']>): Promise<string[]>
   /** Resolves targets through the original device/editor authority, never a renderer path override. */
   observe(call?: AgentToolCall): Promise<DocumentObservation[]>
   inspectTarget(target: TaskTargetVersion): Promise<DocumentObservation>
@@ -555,8 +554,6 @@ export class AssistantTaskService {
             ? '需要重新读取本轮文件以核对交付要求。'
             : 'Read the current deliverables again to verify the brief.',
         ])
-      if (binding.checkDeliverables)
-        deliveryIssues.push(...(await binding.checkDeliverables(this.store.saveTargets(id))))
       return deliveryIssues
     }
     const checkSaved = async (): Promise<boolean | undefined> => {

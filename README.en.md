@@ -1,95 +1,97 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme-hero-dark.webp">
-  <img alt="BigDogOffice — Warm, Local-First Open-Source AI Office Suite" src="assets/readme-hero-light.webp" width="100%">
-</picture>
+<p align="center">
+  <img src="assets/mascot.webp" width="106" alt="">
+</p>
+
+<h1 align="center">BigDogOffice · 大狗Office</h1>
 
 <p align="center">
-  <a href="https://github.com/whdite/bdOffice/releases/latest"><img src="https://img.shields.io/github/v/release/whdite/bdOffice?style=flat-square&label=Release&color=1C1916" alt="Latest Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-E8AF3F?style=flat-square&labelColor=1C1916" alt="Apache-2.0 License"></a>
-  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Engines-TypeScript_%2B_Rust_%2B_WASM-2E6E4E?style=flat-square&labelColor=1C1916" alt="Engines"></a>
-  <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local--First-B8562E?style=flat-square&labelColor=1C1916" alt="Local-First"></a>
-  <a href="SIGNING-KEYS.md"><img src="https://img.shields.io/badge/Signing-Minisign_Verified-2D5B88?style=flat-square&labelColor=1C1916" alt="Minisign"></a>
+  <strong>An open-source office suite with AI that edits your files</strong><br>
+  Read a PDF, check the numbers in Excel, and turn the results into editable PowerPoint slides.
 </p>
 
 <p align="center">
-  <b>Leave the heavy paperwork to BigDog. Keep your files and authority on your own machine.</b><br>
-  <sub>Native DOCX · XLSX · PPTX · PDF · Markdown · HTML ｜ Byte-Preserving Round Trips ｜ Evidence-Backed Local AI Agent</sub>
+  <a href="https://github.com/whdite/bdOffice/releases/latest"><img alt="Latest Windows release" src="https://img.shields.io/github/v/release/whdite/bdOffice?label=Windows%20x64&amp;color=225c49&amp;style=flat-square"></a>
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-d69b35?style=flat-square"></a>
+  <a href="README.md"><img alt="简体中文" src="https://img.shields.io/badge/README-%E4%B8%AD%E6%96%87-376698?style=flat-square"></a>
 </p>
 
 <p align="center">
+  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><strong>Download for Windows</strong></a> ·
   <a href="https://bdoffice.deepthink-x.com/">Website</a> ·
-  <a href="https://github.com/whdite/bdOffice/releases/latest">Releases</a> ·
-  <a href="https://bdoffice.deepthink-x.com/#watch">Workflow Films</a> ·
-  <a href="DOWNLOADS.md">Verification</a> ·
-  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
-  <a href="README.md"><b>简体中文</b></a>
+  <a href="https://bdoffice.deepthink-x.com/#watch">Demos</a> ·
+  <a href="https://bdoffice.deepthink-x.com/guide">Tutorial</a> ·
+  <a href="https://github.com/whdite/bdOffice/releases/latest">GitHub Releases</a>
 </p>
 
----
+[![BigDogOffice showing the AI conversation next to an editable slide comparing three venue quotes.](assets/showcase/slides.webp)](https://bdoffice.deepthink-x.com/guide#edit-slides)
 
-## Why BigDogOffice?
+<p align="center"><sub>Open day planning · Three source files, one budget workbook and two slides. <a href="https://bdoffice.deepthink-x.com/guide-media/open-day-inputs.zip">Download sample files (ZIP)</a></sub></p>
 
-**BigDogOffice (大狗Office)** is an open-source, local-first AI Office workspace. Instead of bolting a chat sidebar onto a destructive file converter, BigDogOffice hosts **six native document editors** alongside an **evidence-backed local Agent execution ledger** inside one cohesive desktop runtime.
+**Major release** · [Windows 1.3.0 and Android 0.2.0](https://github.com/whdite/bdOffice/releases/tag/v1.3.0) add editable outlines, resumable slide generation, per-model reasoning controls, embedded media, assistant setup and mobile attachments. [Release notes](CHANGELOG.md)
 
-| Pillar | Engineering & Product Guarantee |
-| :--- | :--- |
-| **01 · Native 6-in-1 & Byte-Preserving Craft** | Edit real **Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), PDF (`.pdf`), Markdown (`.md`), and HTML (`.html`)** in a single tabbed Electron shell. Original packages are archived by hash on open; edits compile into narrow patches while untouched styles, formulas, comments, and ZIP entries survive **byte-for-byte** for clean round trips with Microsoft Office. True PDF content-stream text reflow runs locally on **PDFium WASM** with on-device OCR conversion. |
-| **02 · Evidence-Backed Local Agent** | No mandatory workspace setup—drag files straight into **Home AI BigDog** for cross-file tasks, or ask inside any editor's document-scoped assistant with frozen context identity. Supported AI file mutations are recorded with structured `ChangeEvidence` (exact paragraph block, sheet range, or slide index) backed by a durable local SQLite task ledger (`tasks.sqlite`) supporting per-action approval, crash recovery, and undo. |
-| **03 · Always-On Bot & Encrypted Mobile Companion** | An optional two-tier desktop `BotHost` (consuming **zero model tokens while idle**) turns inbound task clues and reminders into local triage cards (*Do it myself / Collaborate / Delegate to Bot*). Pair the lightweight Android client over an adaptive **Noise IK end-to-end encrypted channel** (`LAN/P2P → TURN → Relay`) to review artifacts and approve decisions remotely while the desktop retains execution and file ownership. |
-| **04 · Model-Agnostic, CLI & Agent Skill** | Zero vendor lock-in: connect **OpenAI (including Responses), DeepSeek, Anthropic, Gemini**, or any local Ollama / vLLM / compatible gateway. Use the bundled headless `bigdogoffice` CLI and `skills/bigdogoffice` specification to drive document creation, inspection, and pixel-identical PDF exports from scripts or external coding agents. |
+## Try it with three files
 
----
+1. **Open the desktop app.** You can edit files without setting up a model. To use AI, connect a provider under **Settings → AI Models**. [Configuration guide](docs/CONFIGURATION.md)
+2. **Add the files.** Extract the sample ZIP and drop the Word brief, the Excel attendee list and the PDF venue quotes into the same conversation. The sample files are in Chinese and contain fictional data.
+3. **Give the assistant a task.** Try changing the budget or headcount after your first run.
 
-## Architecture at a Glance
+> We're expecting 36 people for our open day. The budget is CNY 7,500. Compare the capacity and cost of all three venues against the brief. Create an Excel workbook with formulas for the total and remaining budget. Create two PowerPoint slides, one recommending a venue and the other listing open questions. Save the results as `开放日测算.xlsx` and `开放日碰头会.pptx`. Keep the originals.
 
-```text
-open file ─► archive original package by hash (immutable source of truth)
-          ─► pure-TS engine parses top-level blocks anchored by index + raw XML slice
-          ─► live editor (manual + AI edits) tracks dirty blocks only
-save file ─► dirty blocks ─► narrow OOXML fragments referencing existing styles
-          ─► splice into original XML; repack ZIP copying untouched entries byte-for-byte
-```
+**Check the result.** For 澄明厅, the total should be `4,620 + 36 × 67 = 7,032`, leaving **CNY 468**. Change the headcount to check that the formulas recalculate. Then compare the slide recommendation with the workbook. [Follow the screenshots](https://bdoffice.deepthink-x.com/guide#add-files).
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full ownership model across `Session` (conversation & outcome memory), `Task` (durable goal, budget, checkpoints & receipts), `Live` vs. `Headless` document coordination, and remote fencing.
+<details>
+<summary><strong>See the workspace, PDF quote and workbook</strong></summary>
 
----
+| Add the brief and files | Check the source |
+| --- | --- |
+| ![Three files attached to the same conversation](assets/showcase/workspace.webp) | ![Checking the venue quote in the original PDF](assets/showcase/pdf.webp) |
 
-## Headless CLI & Automation
+![Budget workbook showing the recalculated total and remaining budget](assets/showcase/sheet.webp)
+
+</details>
+
+## What you can do
+
+| Files | Example task |
+| --- | --- |
+| **Word drafts and review notes** | Select a passage, ask for a revision in the sidebar and check the result in the document. |
+| **Excel workbooks and replies** | Reconcile figures across files, keep formulas editable and create charts. Import CSV and TSV data. |
+| **PowerPoint templates and outlines** | Import a PPTX or POTX template, use its slide size and branding, then refine individual slides. |
+| **PDF contracts and scans** | Find the page behind a claim, ask about a selected region or convert the file for editing. |
+| **Markdown and HTML** | Edit and preview source files, then export the finished content. |
+
+[Watch four recorded workflows](https://bdoffice.deepthink-x.com/#watch) · [Explore the editors](https://bdoffice.deepthink-x.com/features)
+
+## Downloads and data handling
+
+| Option | What you get |
+| --- | --- |
+| [Windows x64](https://github.com/whdite/bdOffice/releases/latest) | The desktop app. See the [changelog](CHANGELOG.md). |
+| [Android companion](https://bdoffice.deepthink-x.com/api/download/android) | Pair with the desktop to review conversations, tasks and files. The desktop calls your model provider and runs the file tools. [Pairing and self-hosting](docs/REMOTE.md) |
+| [Build from source](docs/BUILD.md) | Build the desktop suite yourself. See the [Android build instructions](docs/MOBILE.md) for mobile. |
+
+- **Files and models.** Files open and save locally. If you choose a hosted model, relevant task content goes to that provider and its charges may apply. Check your data-sharing requirements first. [Privacy](PRIVACY.md)
+- **Review and recovery.** Choose automatic execution or confirm individual actions. Review the task history and undo supported changes. For important files, check the layout and formulas on a copy first.
+- **Verify a download.** Official releases include SHA-256 checksums and Minisign signatures. [Verification steps](DOWNLOADS.md) · [Signing keys](SIGNING-KEYS.md)
+
+## Automation and development
+
+Choose **Skill + CLI**, **MCP** or **Both** under **Settings → Integrations** for Claude Code, Codex, Orca, OpenCode and WorkBuddy. Configure a single assistant or the detected group. Local stdio requires no network port. Review Orca's permission request when adding the plugin. Other assistants can import the [Office skill](skills/bigdogoffice/SKILL.md) or a ZIP. See [one-click setup and MCP](packages/cli/README.md#one-click-setup-and-mcp).
+
+To use commands directly, follow the CLI setup in Integrations and open a terminal in the folder containing your files.
 
 ```sh
-# Create a native Word document from Markdown and inspect structured blocks as JSON
-bigdogoffice create --type docx --from "notes.md" --out "notes.docx"
-bigdogoffice docs read "notes.docx" --full --json
-
-# Headless PDF export sharing the exact renderer export pipeline as the GUI
-bigdogoffice convert "quarterly-deck.pptx" --to pdf --out "quarterly-deck.pdf" --json
+bigdogoffice info "参会名单.xlsx" --json
+bigdogoffice sheet read "参会名单.xlsx" --range A1:D10 --json
+bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头会.pdf" --json
 ```
 
-Full CLI reference: [`packages/cli/README.md`](packages/cli/README.md) · Bundled Agent Skill: [`skills/bigdogoffice`](skills/bigdogoffice).
+[CLI reference](packages/cli/README.md) · [Agent skill](skills/bigdogoffice/SKILL.md) · [Architecture and data flow](docs/ARCHITECTURE.md)
 
----
+<details>
+<summary><strong>Build instructions and repository map</strong></summary>
 
-## Download & Cryptographic Verification
-
-Windows 1.2.5 supports importing PPTX and POTX templates and improves legacy file support, large spreadsheets and editing fidelity. Read the [1.2.5 release notes](https://github.com/whdite/bdOffice/releases/tag/v1.2.5). Source builds use the independently maintained public tree in this repository.
-
-Download signed installers from **[GitHub Releases](https://github.com/whdite/bdOffice/releases/latest)** or the **[Download Portal](https://bdoffice.deepthink-x.com/updates#downloads)**. Every official artifact ships with `SHA256SUMS.txt`, `release-manifest.json`, and `.minisig` detached signatures signed by the pinned Minisign public key:
-
-```text
-RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
-```
-
-```sh
-minisign -Vm <downloaded-installer-file> -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
-```
-
-See [`DOWNLOADS.md`](DOWNLOADS.md) and [`SIGNING-KEYS.md`](SIGNING-KEYS.md) for verification details, [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) for provider setup, and [`docs/MOBILE.md`](docs/MOBILE.md) / [`docs/REMOTE.md`](docs/REMOTE.md) for mobile pairing and self-hosted relay deployment.
-
----
-
-## Build from Source
-
-Prerequisites: **Node.js 24.14+**, **npm 10+**, **Rust stable** (2024 Edition) for the native `.xlsx` sidecar, and platform C++ build tools (see [`docs/BUILD.md`](docs/BUILD.md)).
+Install Node.js 24.14 or later in the 24.x line, npm 10+, stable Rust with edition 2024 support, and the [native dependencies for your platform](docs/BUILD.md).
 
 ```sh
 git clone https://github.com/whdite/bdOffice.git
@@ -100,12 +102,19 @@ npm run build:all
 npm exec -- electron apps/shell
 ```
 
-After the initial build, run `npm run dev` for hot-reloading development or `npm test` for engine and app unit tests.
+| Directory | Responsibility |
+| --- | --- |
+| [apps/shell](apps/shell) | Desktop shell, workspaces, task execution and file permissions |
+| [apps](apps) | Six editors, Android companion and remote service |
+| [packages/agent-core](packages/agent-core) · [packages/ai-provider](packages/ai-provider) | Agent loop, tool calls and model adapters |
+| [packages](packages) | File engines, conversion, rendering and the CLI |
 
----
+</details>
 
-## Governance, Privacy & License
+## Contributing
 
-- **Contributing & Security**: Issues and PRs are welcome—please read [`CONTRIBUTING.md`](CONTRIBUTING.md). Report vulnerabilities privately per [`SECURITY.md`](SECURITY.md).
-- **Privacy**: Document editing is local and offline-capable, without uploading files to BigDogOffice. When you use AI, selected task context and requests are sent to the configured model or tool provider. Packaged telemetry uses a strict schema allowlist with zero collection of document contents, filenames, paths, prompts, API keys, IPs, or hardware serials—see [`PRIVACY.md`](PRIVACY.md).
-- **License & Acknowledgements**: Licensed under the **[Apache License 2.0](LICENSE)**. Built with gratitude upon [GenOffice](https://github.com/genspark-ai/genoffice), Electron, Univer, PDFium, pdf.js, pdf-lib, Tiptap, Konva, HarfBuzz, calamine, and IronCalc (see [`NOTICE`](NOTICE) and [`ACKNOWLEDGEMENTS.md`](ACKNOWLEDGEMENTS.md)).
+[Open an issue](https://github.com/whdite/bdOffice/issues/new) or [submit a pull request](https://github.com/whdite/bdOffice/pulls). For layout or formula issues, include the app version, reproduction steps, expected result and a minimal redacted example. Follow the [security policy](SECURITY.md) for security reports.
+
+BigDogOffice builds on [GenOffice](https://github.com/genspark-ai/genoffice) and is licensed under [Apache 2.0](LICENSE). Thank you to the upstream projects and contributors.
+
+[Contributing guide](CONTRIBUTING.md) · [Notice](NOTICE) · [Acknowledgements](ACKNOWLEDGEMENTS.md)

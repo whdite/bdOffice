@@ -1119,6 +1119,78 @@
   background: var(--surface-subtle);
 }
 
+.set-intg-health {
+  display: grid;
+  gap: 10px;
+  margin-top: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 12px;
+}
+.set-intg-health-top,
+.set-intg-orca {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+.set-intg-health-top .set-intg-actions {
+  flex-wrap: wrap;
+}
+.set-intg-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+}
+.set-intg-connection::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--desk-warm);
+}
+.set-intg-connection[data-ready='true']::before { background: var(--success); }
+.set-intg-orca { font-size: 12px; line-height: 1.55; }
+.set-intg-orca > div { flex: 1 1 270px; }
+.set-intg-health .set-intg-confirm {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 9px;
+  margin: 0;
+  padding: 14px;
+  font-size: 13px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.set-intg-health .set-intg-confirm ul {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.set-intg-health .set-intg-confirm li {
+  display: grid;
+  gap: 3px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--border);
+}
+.set-intg-health .set-intg-confirm .set-field-desc {
+  word-break: normal;
+}
+.set-intg-health .set-intg-confirm .set-intg-actions {
+  justify-content: flex-end;
+}
+.set-intg-health .set-intg-confirm code {
+  display: block;
+  font-size: 12px;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  user-select: text;
+}
 .set-intg-hero-title {
   margin-bottom: 4px;
   font-size: 14px;
@@ -1858,4 +1930,21 @@
   .set-btn[aria-busy='true']::before {
     animation: none;
   }
+}
+
+.set-runtime-card:has(.set-account-model-budget) {
+  flex-wrap: wrap;
+}
+.set-account-model-budget {
+  min-width: 0;
+  flex: 1 1 100%;
+  grid-column: 1 / -1;
+}
+.set-account-model-budget .set-field {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.set-account-model-budget select {
+  max-width: 100%;
+  min-width: 0;
 }

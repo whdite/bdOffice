@@ -1,3 +1,5 @@
+import { accountEfforts, isReasoningLevel } from '@genoffice/ai-provider/browser'
+import { desktopPresentation, rememberRelease, saveDesktopPalette } from './desktop-presentation'
 import { sessionStoreFor } from '@genoffice/project-store'
 import {
   WorkspaceLocationCatalog,
@@ -191,7 +193,6 @@ import { WindowsWechatDesktop } from './experimental-bot/wechat-desktop'
 import { registerBotIpc } from './experimental-bot/ipc'
 import { BOT_CHANNELS } from '../shared/bot-api'
 import botTrayIcon from '../../build/icon.png?asset'
-import { registerOfficeCoordinator } from './office-coordinator'
 import { registerUserSkillsIpc } from './user-cli'
 import {
   DesktopTelemetry,
@@ -4132,6 +4133,13 @@ function getRuntimeProviderManager(): RuntimeProviderManager {
     appVersion: app.getVersion(),
     openExternal: (url) => shell.openExternal(url),
     readSelection: () => readAppSettings(APP_SETTINGS_PATH()).agentRuntimeProvider,
+    readPreference: () => readAppSettings(APP_SETTINGS_PATH()).accountModelPreferences,
+    persistPreference: (value) => {
+      writeAppSetting(APP_SETTINGS_PATH(), 'accountModelPreferences', value)
+      for (const contents of webContents.getAllWebContents()) {
+        if (!contents.isDestroyed()) contents.send('ai:connection-changed')
+      }
+    },
     writeSelection: (selection: AgentRuntimeSelection) => {
       writeAppSetting(APP_SETTINGS_PATH(), 'agentRuntimeProvider', selection)
       for (const contents of webContents.getAllWebContents()) {
@@ -6179,6 +6187,56 @@ function registerHomeIpc(): void {
   // the home IPC exposes only local files and application settings.
   ipcMain.handle(HOME_CHANNELS.getAppVersion, (): string => app.getVersion())
 
+  const validModel = (key: unknown): key is string =>
+    typeof key === 'string' &&
+    key.length <= 256 &&
+    key === key.trim() &&
+    !Array.from(key).some((character) => character.charCodeAt(0) < 32)
+  ipcMain.handle(
+    RUNTIME_PROVIDER_CHANNELS.selectEffort,
+    (event, id: unknown, model: unknown, effort: unknown) => {
+      assertWorkspaceAgentSender(event.sender)
+      if (
+        id !== 'codex' ||
+        !validModel(model) ||
+        !model ||
+        (effort !== 'auto' && !isReasoningLevel(effort))
+      )
+        throw new Error('Invalid account effort.')
+      return getRuntimeProviderManager().selectEffort(id, model, effort)
+    },
+  )
+  ipcMain.handle(RUNTIME_PROVIDER_CHANNELS.selectModel, (event, id: unknown, model: unknown) => {
+    assertWorkspaceAgentSender(event.sender)
+    if (id !== 'codex' || !validModel(model)) throw new Error('Invalid account model.')
+    return getRuntimeProviderManager().selectModel(id, model)
+  })
+  ipcMain.handle('ai:account-effort', async (event, update?: unknown) => {
+    if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid frame.')
+    if (taskEditor(event.sender)?.kind !== 'slides') assertWorkspaceAgentSender(event.sender)
+    const manager = getRuntimeProviderManager()
+    if (manager.selection() !== 'codex') return null
+    let snapshot = await manager.snapshot()
+    const account = () => snapshot.providers.find((p) => p.id === 'codex')
+    if (!account()?.models?.length && account()?.authenticated)
+      snapshot = await manager.snapshot(true)
+    if (update !== undefined) {
+      const { model, effort } = (update ?? {}) as Record<string, unknown>
+      if (!validModel(model) || !model || (effort !== 'auto' && !isReasoningLevel(effort)))
+        throw new Error('Invalid account effort.')
+      if (manager.selection() !== 'codex') throw new Error('Account changed.')
+      snapshot = await manager.selectEffort('codex', model, effort)
+    }
+    const current = account()
+    const model = current?.selectedModel || current?.defaultModel
+    if (!current?.authenticated || !model || snapshot.selection !== 'codex') return null
+    return {
+      model,
+      value: current.selectedEffort ?? 'auto',
+      levels: accountEfforts(model, current.reasoningCatalog),
+      defaultEffort: current.reasoningCatalog?.[model]?.defaultEffort,
+    }
+  })
   ipcMain.handle(RUNTIME_PROVIDER_CHANNELS.snapshot, (event, includeLimits: unknown) => {
     assertWorkspaceAgentSender(event.sender)
     return getRuntimeProviderManager().snapshot(includeLimits === true)
@@ -6668,6 +6726,18 @@ function registerHomeIpc(): void {
     cachedSilentInstallUpdate = on
   })
 
+  ipcMain.handle(HOME_CHANNELS.desktopPresentation, () =>
+    desktopPresentation(APP_SETTINGS_PATH(), app.getVersion()),
+  )
+  ipcMain.handle(HOME_CHANNELS.setDesktopPalette, (event, value: unknown) => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    saveDesktopPalette(APP_SETTINGS_PATH(), value)
+  })
+  ipcMain.handle(HOME_CHANNELS.rememberRelease, (event) => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    rememberRelease(APP_SETTINGS_PATH(), app.getVersion())
+  })
+
   ipcMain.handle(
     HOME_CHANNELS.onboardingSeen,
     (): boolean => readAppSettings(APP_SETTINGS_PATH()).onboardingSeen === true,
@@ -6679,7 +6749,11 @@ function registerHomeIpc(): void {
     try {
       writeAppSettings(APP_SETTINGS_PATH(), {
         onboardingSeen: true,
-        onboardingVersion: 2,
+        onboardingVersion: 3,
+        // Fresh installations get the changelog summary in the tour.
+        ...(readAppSettings(APP_SETTINGS_PATH()).onboardingSeen === true
+          ? {}
+          : { lastSeenRelease: app.getVersion() }),
         onboardingChoice: choice,
       })
       return true
@@ -7435,7 +7509,6 @@ function registerWorkspaceAgentIpc(): void {
     botOpenPending = null
     return details==='destination'?pending:!!pending
   }, (event, id) => ensureWorkspaceSubscription(event.sender, id))
-  registerOfficeCoordinator({ tasks: getAssistantTaskService, runtime }, guard)
   const submit = (sessionId: string, input: AgentInput) =>
     submitAssistantMessage(getAssistantTaskService(), runtime(), sessionId, input)
   ipcMain.handle(

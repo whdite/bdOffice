@@ -14,6 +14,7 @@ const readers = new Set([
   'read_knowledge_file',
   'get_deck_context',
   'read_slide',
+  'read_deck_outline',
   'list_style_templates',
   'search_slide_templates',
   'get_slide_template',
@@ -189,6 +190,7 @@ export function declaredEditorToolCapability(
   if (
     call.name === 'plan_deck' ||
     call.name === 'prepare_deck_outline' ||
+    call.name === 'edit_deck_outline' ||
     call.name === 'choose_visual_templates' ||
     (editor === 'docs' && call.name === 'apply_ops' && call.input.dryRun === true)
   )

@@ -25,7 +25,8 @@ export function extractJsonObject(text: string): string {
 
 /** Remove trailing commas in objects/arrays: {"a":1,} / [1,] */
 function stripTrailingCommas(s: string): string {
-  return s.replace(/,\s*([}\]])/g, '$1')
+  // A comma before ']' inside a quoted formula or example is content.
+  return s.replace(/"(?:[^"\\]|\\.)*"|,\s*(?=[}\]])/g, (part) => (part.startsWith('"') ? part : ''))
 }
 
 /** Curly quotes (CJK and Western) → straight quotes, so parse doesn't blow up. */
@@ -139,8 +140,16 @@ function tryParse(s: string): OutlineJson | null {
  * Returns the object on success; null on failure (caller composes the error message).
  */
 export function parseOutlineJson(text: string): OutlineJson | null {
-  const raw = extractJsonObject(text)
+  if (typeof text !== 'string' || text.length > 1_500_000) return null
+  const bare = text
+    .trim()
+    .replace(/^\x60\x60\x60(?:json)?\s*|\s*\x60\x60\x60$/gi, '')
+    .trim()
+  const raw =
+    bare.startsWith('[') && bare.endsWith(']') ? `{"pages":${bare}}` : extractJsonObject(text)
   if (!raw) return null
+  const direct = tryParse(raw)
+  if (direct) return direct
 
   const candidates = [
     raw,

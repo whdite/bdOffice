@@ -1,60 +1,57 @@
-# Settings, language, theme and MCP integrations
+# Settings, appearance and integrations
 
-## Opening settings
+## Get started
 
-The account row at the bottom left of Home opens the settings panel (it reads Sign in when you are logged out). It has six sections: Account, AI Model, AI Media & Search, General, Integrations and About.
+Choose any of the five steps at first launch or select **Skip tour**. Reopen the tour using the compass on Home or under **Settings → General**.
 
-AI model configuration has its own article; **AI Media & Search** is where you turn image generation, image analysis, video analysis, web search and local file search on per provider.
+1. **Set up an API** by choosing a provider and entering your key. Expand model and address settings if needed. Testing sends a small request that may use quota. Save after a successful test.
+2. **Connect an account** by following the supported sign-in flow. One API or account connection is enough.
+3. **Try the Agent** with an editable example. You can add files before sending. Append or dismiss the example if a draft already exists.
+4. **BigDog Bot** can manage tasks, notifications and automations. Enable it when needed. Message intake is an independent opt-in.
+5. **Use a Skill** by installing or importing it in the library, then selecting it from the + menu in the Agent composer.
 
-## Language
+## Appearance and language
 
-- The settings offer **22 UI languages**: English, Simplified Chinese, Japanese, Korean, French, German, Spanish, Thai, Indonesian, Russian, Arabic, Portuguese, Italian, Polish, Czech, Dutch, Malay, Hebrew, Hindi, Traditional Chinese, Vietnamese, Turkish.
-- Switching applies immediately and persists; the native menu bar rebuilds with the language.
+Open Settings at the bottom of the sidebar. Choose your language and a light, dark or system mode in General. Six independent color palettes apply to Home, workspaces and settings. A desktop palette change leaves document content and editor colors intact.
 
-## Theme
+## Models, images and search
 
-Light / Dark / System. System follows the OS appearance, and the editors re-skin in sync without flashing.
+Use the AI Model tabs for API setup, account connections, image generation and web search. Choose a model from the list or enter a model ID directly.
 
-## General
+- **Web search** provides automatic routing and configurable services. Image search has separate settings.
+- **Local file search** is also accessible beside the Home search field. By default the index stays local. If you enable ranking and save, the selected service receives the query, file and folder names and up to 1,200 characters for each of the first 20 matches. With a cloud provider this information leaves your computer. Connection tests use a built-in example.
 
-- **Desktop statistics and experience plan** — Basic statistics are disclosed and reported once per version. The optional experience plan starts off and may be enabled or disabled in Settings. It reports coarse device/region buckets and bounded error-category counts to the BigDog Office website, never document content, filenames, hardware serials or raw error logs.
-- **AI sidebar position** (left or right), **AI panel text size**, and **Spell check in AI chat**.
-- **Open the AI panel in new documents** — off, a new document starts with the panel collapsed and one click away.
-- **Auto-save all documents** turns AutoSave on by default in every editor; you can still switch it off for one window.
-- **Save Location** with a **Change** button, and **Default app for Office documents** to claim .docx / .xlsx / .pptx for BigDogOffice.
+## Files and privacy
 
-## AI Media & Search
+General includes the save directory, session restore, excluded folders, auto-save and tab sleep. Files in excluded folders stay out of recent files, search and session restore. Appearance and Skill changes leave your reporting choices unchanged. See the privacy notice for details about the improvement program.
 
-Not switches — each capability picks the vendor that serves it, and a vendor's key and base URL are entered once and shared:
+## Default apps and notices
 
-- **Web search**, **Image generation**, **Image analysis** and **Video analysis**, each with a provider, a model, a key and a base URL.
-- **Local file search** runs on this machine. Under it, **Jev search reranking** is **off by default**. Switch it on and the excerpts of the top 20 local hits — up to 1,200 characters of each document, plus the file and folder names — go to the decision endpoint you pick (Jev via OpenRouter or TypeSafe, Perplexity, Liquid AI d1, Cloudflare, a local engine, or a custom URL) to be reordered by relevance. With it off, nothing leaves the device.
+Use General to configure file associations where supported and follow the system prompts. The Help menu offers third-party licenses and a manual update check. Changing channels does not downgrade an installed beta.
 
-## About
+## Mobile and runtime
 
-- **Version**, the project's GitHub link and a **Star on GitHub** button.
-- **Update Channel**: Stable or Beta. Changing it takes effect at once and checks for an update; it will not downgrade a Beta install back to Stable.
+Phone collaboration supports pairing and connection settings. Share the pairing code only with your own device. The runtime page checks local capabilities and lists available repairs.
 
-## Default app bindings
+## About and updates
 
-Settings can register BigDogOffice as the handler for .docx / .xlsx / .pptx / .pdf and friends (platform-level default-app registration; confirm when prompted).
+After an upgrade the current changelog appears once on Home. A new installation includes the release summary in the tour. Use **Settings → About** to review the changelog, choose an update channel or check for a newer version. Available updates and the local changelog are independent.
 
-## Third-party notices and updates
+## Connect your assistants
 
-- Help ▸ Third-party notices: the full OSS license inventory shipped with the app.
-- Help ▸ Check for updates: triggers a manual check; a newer version prompts to install.
+Choose the components in **Settings → Integrations**, then select Claude Code, Codex, Orca, OpenCode or WorkBuddy. **Set up detected** configures the detected assistants in this list.
 
-## Genspark sign-in
+| Mode | What changes |
+| --- | --- |
+| Skill + CLI | Install the skill and configure the local CLI and user PATH as needed. Reopen the terminal. |
+| MCP | Register local document tools over stdio. Skill files and PATH stay unchanged. |
+| Both | Configure and check both routes. |
 
-- The sign-in entry (settings or the cloud project list) uses a **device-code** flow: BigDogOffice shows a code and opens the browser login; it continues automatically once done.
-- Sign-in is used only for: the cloud project list and Genspark's hosted models. Without it, every local feature and custom models keep working.
-- Sign out is one click in settings.
+Codex, Orca and OpenCode share the same Skill. MCP is registered per assistant. **Registered** means the configuration was read back. Restart the assistant or open a new chat, then try “Use BigDogOffice to turn my outline into a Word report and check the layout.”
 
-## MCP integration (for advanced users / AI clients)
+Expand a row to copy its MCP configuration or remove a matching entry. Custom settings are preserved. Orca requires approval of its local declarative plugin. Manage or remove it in Orca. You can also paste the generated JSON under MCP servers in Orca Settings.
 
-**Integrations** is the pane that connects BigDogOffice to a coding agent, and it has its own article: Connecting a coding agent. The short version — pick a route (the command line, or MCP), follow that section, then start a new chat and ask.
-
-Under **Local HTTP server** the app can run the server itself — an enable switch, a port — and **Advanced** adds the health-check URL and the log file. It listens on localhost only.
+Choose **Other assistants and skill management** for a custom folder or export the Skill ZIP for compatible clients. Configure remote execution hosts separately. Local stdio works with the HTTP service switched off.
 
 ## Command-line cheat sheet
 

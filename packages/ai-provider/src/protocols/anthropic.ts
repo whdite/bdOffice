@@ -1,3 +1,4 @@
+import { protocolReasoning } from '../reasoning'
 import { chatResponseWithUsage, createUsageReporter } from './usage'
 import type { AgentMessage, AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
 import { aiFetch } from '../fetch'
@@ -207,6 +208,7 @@ async function anthropicTurn(
       },
       body: JSON.stringify({
         model: config.model,
+        ...protocolReasoning('anthropic', config),
         max_tokens: maxTokens,
         system: cache
           ? [{ type: 'text', text: composeSystemPrompt(system), cache_control: EPHEMERAL_CACHE }]
@@ -346,6 +348,7 @@ export async function chatAnthropic(
     },
     body: JSON.stringify({
       model: config.model,
+      ...protocolReasoning('anthropic', config),
       max_tokens: maxTokens,
       system: composeSystemPrompt(system),
       messages: [{ role: 'user', content: user }],

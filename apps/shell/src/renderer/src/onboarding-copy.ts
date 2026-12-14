@@ -1,19 +1,6 @@
 import type { ConnectionSetupError } from '../../shared/connection-setup-api'
 
 const EN = {
-  title: 'Meet AI BigDog',
-  subtitle: 'Tell BigDog what you want to get done.',
-  examples: [
-    ['Edit a document', '“Change the payment term in this contract to 15 days.”'],
-    ['Ask about your files', '“Summarize this report and list the decisions I need to make.”'],
-    ['Create a deliverable', '“Create a project budget spreadsheet from these notes.”'],
-  ],
-  workflowTitle: 'Follow the work and check the result',
-  workflow: [
-    'Open a file or start a conversation, then describe your goal.',
-    'Watch progress. If BigDog needs a decision, answer in the conversation.',
-    'Review the changed files and save status. You can stop a running task.',
-  ],
   connectTitle: 'Connect AI BigDog',
   connectSubtitle: 'Use an existing connection or add an API key. You can also do this later.',
   provider: 'Provider',
@@ -43,7 +30,7 @@ const EN = {
   inspectFailed: 'Could not read the connection. Retry or open model settings.',
   finishFailed: 'Could not save onboarding progress. Please try again.',
   reopen: 'How to use AI BigDog',
-  reopenHint: 'Review the introduction or connect an API.',
+  reopenHint: 'Review API and account setup, Agent, Bot and skills.',
   errors: {
     invalid_input: 'Check the API key, model and address.',
     settings_changed: 'Connection settings changed elsewhere. Reload and test again before saving.',
@@ -56,28 +43,9 @@ const EN = {
   } satisfies Record<ConnectionSetupError, string>,
 }
 type Copy = {
-  [K in keyof typeof EN]: K extends 'examples'
-    ? string[][]
-    : K extends 'workflow'
-      ? string[]
-      : K extends 'errors'
-        ? Record<ConnectionSetupError, string>
-        : string
+  [K in keyof typeof EN]: K extends 'errors' ? Record<ConnectionSetupError, string> : string
 }
 const ZH: Copy = {
-  title: '认识 AI 大狗',
-  subtitle: '直接告诉大狗，你想完成什么。',
-  examples: [
-    ['修改文档', '“把这份合同的付款期限改成 15 天。”'],
-    ['根据资料问答', '“总结这份报告，列出需要我决定的事项。”'],
-    ['生成成果文件', '“根据这些笔记，创建一份项目预算表。”'],
-  ],
-  workflowTitle: '看清进度，检查成果',
-  workflow: [
-    '打开文件或开始新对话，描述你要完成的目标。',
-    '查看大狗的处理进度；需要你决定时，直接在对话中答复。',
-    '检查修改过的文件和保存状态；执行中也可以停止任务。',
-  ],
   connectTitle: '接通 AI 大狗',
   connectSubtitle: '沿用已有连接，或录入 API Key。也可以稍后再设置。',
   provider: '服务商',
@@ -106,7 +74,7 @@ const ZH: Copy = {
   inspectFailed: '暂时无法读取连接，请重试或打开模型设置。',
   finishFailed: '引导进度保存失败，请重试。',
   reopen: '大狗使用引导',
-  reopenHint: '重新了解使用方式，或接入 API。',
+  reopenHint: '连接 API 或账号，了解 Agent、Bot 和技能。',
   errors: {
     invalid_input: '请检查 API Key、模型和地址是否填写完整。',
     settings_changed: '连接设置已在其他位置变更，请重新加载并测试后再保存。',

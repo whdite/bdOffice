@@ -25,23 +25,33 @@ export function packagedResourcesDir(): string | null {
 let cachedRepo: string | null | undefined
 export function repoRoot(): string | null {
   if (cachedRepo !== undefined) return cachedRepo
-  let dir = scriptDir()
+  cachedRepo = findCliWorkspace(scriptDir())
+  return cachedRepo
+}
+
+/** Both source distributions provide app and package workspaces. A packaged
+ * application or a parent folder with the same name is not a checkout. */
+export function findCliWorkspace(start: string): string | null {
+  let dir = start
   for (let i = 0; i < 6; i++) {
     const pkg = join(dir, 'package.json')
     if (existsSync(pkg)) {
       try {
-        // The monorepo/package identity stays upstream-compatible; it is not the CLI brand.
-        if (JSON.parse(readFileSync(pkg, 'utf-8')).name === 'genoffice') {
-          cachedRepo = dir
+        const { name, workspaces } = JSON.parse(readFileSync(pkg, 'utf-8'))
+        if (
+          (name === 'bigdogoffice' || name === 'genoffice') &&
+          Array.isArray(workspaces) &&
+          workspaces.includes('packages/*') &&
+          workspaces.includes('apps/*') &&
+          existsSync(join(dir, 'packages', 'cli', 'package.json'))
+        )
           return dir
-        }
       } catch {}
     }
     const parent = dirname(dir)
     if (parent === dir) break
     dir = parent
   }
-  cachedRepo = null
   return null
 }
 

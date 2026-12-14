@@ -6,6 +6,10 @@ declare global {
     }
   }
 }
+import {DocumentGlyph,WelcomeArt} from './DesktopIllustrations'
+import {Clock20Regular as RecentNavIcon, Star20Regular as StarNavIcon, Sparkle20Regular as AgentNavIcon, Bot20Regular as BotNavIcon, Settings20Regular as GearNavIcon, ChevronRight16Regular as NextNavIcon, FolderOpen20Regular as OpenFileIcon, CompassNorthwest20Regular as LearnNavIcon} from '@fluentui/react-icons'
+import {OFFER_DESKTOP_ACTION,type GuideAction} from './desktop-guide'
+import {openOnboarding as startDesktopGuide} from './onboarding-copy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type {
   DragEvent as ReactDragEvent,
@@ -791,19 +795,20 @@ function AccountEntry({
           aria-label={t('settings')}
         >
           <span className="account-avatar" aria-hidden="true">
-            &#9881;
+            <GearNavIcon/>
           </span>
           <span className="account-text">
             <span className="account-name">{t('settings')}</span>
           </span>
           <span className="account-chevron" aria-hidden="true">
-            &gt;
+            <NextNavIcon/>
           </span>
         </button>
       </div>
       {settingsOpen && (
         <SettingsModal
           initialSection={openRequest?.section}
+          initialBlock={openRequest?.block}
           onClose={() => {
             setSettingsOpen(false)
             onFileSearchSettingsChange?.()
@@ -996,6 +1001,23 @@ export function Home() {
   // bumped when the Jev settings change so the current results are judged again (or the order dropped)
   const [rerankSettingsTick, setRerankSettingsTick] = useState(0)
   const [settingsRequest, setSettingsRequest] = useState<SettingsTarget | null>(null)
+  const [guideDraft, setGuideDraft] = useState<{text:string}|undefined>()
+  useEffect(()=>{
+    const visit=(event:Event)=>{
+      const {target,prompt}=(event as CustomEvent<GuideAction>).detail??{}
+      if(target==='agent'){
+        if(typeof prompt==='string'&&prompt.trim())setGuideDraft({text:prompt})
+        launchAssistant()
+      }else if(target==='bot'){
+        window.dispatchEvent(new Event('bigdog-bot-open'))
+      }else if(target==='skills'||target==='integrations'||target==='experiments'||target==='aiModel'){
+        setSettingsRequest({section:target})
+      }
+    }
+    window.addEventListener(OFFER_DESKTOP_ACTION,visit)
+    return ()=>window.removeEventListener(OFFER_DESKTOP_ACTION,visit)
+  },[])
+
   useEffect(
     () =>
       window.aiOffice.onOpenSettings?.((target) =>
@@ -1764,36 +1786,25 @@ export function Home() {
     },
   ]
 
+  const formatNames:Record<string,string>={docx:'文档',xlsx:'表格',pptx:'演示文稿',md:'Markdown',html:'HTML',pdf:'PDF'}
+  function openFileButton(){
+    return <button type="button" className="desk-action home-open" data-tip={OPEN_LOCAL_EXTENSIONS} onClick={()=>void window.aiOffice.browse()}><OpenFileIcon aria-hidden="true"/>{t('openLocal')}</button>
+  }
+
   function renderQuickCards() {
     return (
       <div className="quick-cards">
         {NEW_ITEMS.map((item) => (
-          <button key={item.ext} className="quick-card" onClick={() => void item.action()}>
-            <FileBadge ext={item.ext} size={30} />
+          <button type="button" key={item.ext} className="quick-card" data-format={item.ext} title={item.title} onClick={() => void item.action()}>
+            <DocumentGlyph ext={item.ext}/>
             <span className="quick-text">
               <span className="quick-title-row">
-                <span className="quick-title">{item.title}</span>
-                <span className="ai-chip">AI</span>
+                <span className="quick-title">{lang==='zh'?formatNames[item.ext]:item.title}</span>
               </span>
               <span className="quick-sub">{item.sub}</span>
             </span>
           </button>
         ))}
-        <button
-          className="quick-card"
-          onClick={() => void window.aiOffice.browse()}
-          data-tip={OPEN_LOCAL_EXTENSIONS}
-        >
-          <span className="quick-folder">
-            <FolderIcon size={18} />
-          </span>
-          <span className="quick-text">
-            <span className="quick-title-row">
-              <span className="quick-title">{t('openLocal')}</span>
-            </span>
-            <span className="quick-sub">{OPEN_LOCAL_EXTENSIONS}</span>
-          </span>
-        </button>
       </div>
     )
   }
@@ -2593,7 +2604,7 @@ export function Home() {
       className="file-search-settings"
       title={t('searchJevSettings')}
       aria-label={t('searchJevSettings')}
-      onClick={() => setSettingsRequest({ section: 'aiMedia', block: 'rerank' })}
+      onClick={() => setSettingsRequest({ section: 'aiModel', block: 'rerank' })}
     >
       <svg
         width="16"
@@ -2748,6 +2759,7 @@ export function Home() {
         <section className="quick-start" aria-label={t('secQuickStart')}>
           <div className="section-head">
             <span className="section-label">{t('secQuickStart')}</span>
+            {openFileButton()}
           </div>
           {renderQuickCards()}
         </section>
@@ -2896,11 +2908,12 @@ export function Home() {
                   {greeting}
                   <span className="hero-ask">{t(greetAskKey)}</span>
                 </h1>
+                <div className="hero-actions">
+                  {openFileButton()}
+                  <button type="button" className="desk-secondary hero-assistant" onClick={launchAssistant}><AgentNavIcon aria-hidden="true"/>{lang.startsWith('zh')?'用 AI 创作':'Create with AI'}</button>
+                </div>
               </div>
-              <DogIllustration
-                scene="welcome"
-                className={`home-hero-dog${searchActive ? ' home-hero-dog-hidden' : ''}`}
-              />
+              <WelcomeArt hidden={searchActive}/>
             </div>
           </div>
           {renderQuickCards()}
@@ -3056,6 +3069,16 @@ export function Home() {
     })
 
   const activeNav = !selectedFolder && !cloudMode ? (botMode ? 'bot' : askMode ? 'ask' : view) : null
+  function launchAssistant() {
+    setBotMode(false)
+    setAiVisited(true)
+    setAskMode(true)
+    setSelectedFolder(null)
+    setCloudMode(false)
+    setSelected(new Set())
+    setRowMenu(null)
+  }
+
 
   const onSidebarResizeStart = (e: ReactPointerEvent<HTMLDivElement>) => {
     const startX = e.clientX
@@ -3094,6 +3117,7 @@ export function Home() {
         <div className="sidebar-logo">
           <img className="brand-app-icon" src={appIcon} alt="" aria-hidden="true" />
           <span className="brand-wordmark">大狗Office</span>
+          <button type="button" className="home-guide-link" aria-label={lang.startsWith('zh')?'快速上手':'Get started'} data-tip={lang.startsWith('zh')?'快速上手':'Get started'} onClick={()=>startDesktopGuide()}><LearnNavIcon aria-hidden="true"/></button>
         </div>
         <nav className="sidebar-nav">
           <button
@@ -3101,15 +3125,7 @@ export function Home() {
             aria-current={activeNav === 'recent' ? 'page' : undefined}
             onClick={() => changeView('recent')}
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <circle cx="8" cy="8" r="6.2" stroke="currentColor" strokeWidth="1.3" />
-              <path
-                d="M8 4.8V8l2.2 1.6"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-              />
-            </svg>
+            <RecentNavIcon aria-hidden="true"/>
             <span className="nav-label">{t('navRecent')}</span>
             <span className="nav-count">{navCounts.recent}</span>
           </button>
@@ -3118,50 +3134,22 @@ export function Home() {
             aria-current={activeNav === 'starred' ? 'page' : undefined}
             onClick={() => changeView('starred')}
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M8 1.9l1.9 3.85 4.25.62-3.07 3 .72 4.23L8 11.6l-3.8 2 .72-4.23-3.07-3 4.25-.62z"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinejoin="round"
-              />
-            </svg>
+            <StarNavIcon aria-hidden="true"/>
             <span className="nav-label">{t('navStarred')}</span>
             <span className="nav-count">{navCounts.starred}</span>
           </button>
           <button
             className={`nav-item${activeNav === 'ask' ? ' active' : ''}`}
             aria-current={activeNav === 'ask' ? 'page' : undefined}
-            onClick={() => {
-              setBotMode(false)
-              setAiVisited(true)
-              setAskMode(true)
-              setSelectedFolder(null)
-              setCloudMode(false)
-              setSelected(new Set())
-              setRowMenu(null)
-            }}
+            onClick={launchAssistant}
           >
-            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path
-                d="M14 10.5c0 .9-.7 1.6-1.6 1.6H5.4L2 14.5V3.6C2 2.7 2.7 2 3.6 2h8.8c.9 0 1.6.7 1.6 1.6z"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinejoin="round"
-              />
-              <path
-                d="M5 6.2h6M5 8.6h4"
-                stroke="currentColor"
-                strokeWidth="1.3"
-                strokeLinecap="round"
-              />
-            </svg>
+            <AgentNavIcon aria-hidden="true"/>
             <span className="nav-label">{t('navAsk')}</span>
           </button>
           {botEnabled && <button type="button" className={`nav-item${activeNav === 'bot' ? ' active' : ''}`}
             aria-current={activeNav === 'bot' ? 'page' : undefined}
             onClick={() => window.dispatchEvent(new Event('bigdog-bot-open'))}>
-            <span aria-hidden="true">✦</span><span className="nav-label">{lang.startsWith('zh') ? '大狗 Bot' : 'BigDog Bot'}</span>
+            <BotNavIcon aria-hidden="true"/><span className="nav-label">{lang.startsWith('zh') ? '大狗 Bot' : 'BigDog Bot'}</span>
             {botAttention > 0 && <span className="bot-nav-count" aria-label={lang.startsWith('zh')?'需要你':'Needs you'}>{botAttention}</span>}
           </button>}
           {loggedIn && (
@@ -3218,6 +3206,8 @@ export function Home() {
           <WorkspaceChat
             presentation="home"
             requestedSession={requestedSession}
+            guideDraft={guideDraft}
+            consumeGuideDraft={()=>setGuideDraft(undefined)}
             onClose={() => changeView('recent')}
             onOpenModelSettings={() => setSettingsRequest({ section: 'aiModel' })}
           />

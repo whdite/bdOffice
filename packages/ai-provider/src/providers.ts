@@ -1,3 +1,4 @@
+import { normalizeEfforts } from './reasoning'
 import { defaultAiMediaSettings, resolveAiMediaSettings } from './media'
 import { defaultAiSearchSettings, resolveAiSearchSettings } from './search-settings'
 import type {
@@ -394,6 +395,8 @@ function normalizeConfig(
   }
   const modelCatalog = normalizeModelCatalog(raw.modelCatalog)
   if (modelCatalog) config.modelCatalog = modelCatalog
+  const efforts = normalizeEfforts(raw.reasoningEfforts)
+  if (efforts) config.reasoningEfforts = efforts
   const customModels = normalizeModelIds(raw.customModels, 100)
   if (customModels.length) config.customModels = customModels
   return config

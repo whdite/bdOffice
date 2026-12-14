@@ -1,4 +1,10 @@
 import { dirname, join } from 'node:path'
+import {
+  cliLauncherName,
+  isEphemeralInstall,
+  launcherFilePath,
+  writeLauncherFile,
+} from '../launcher-discovery'
 import { installCliLink } from '../install'
 import type { CommandDef } from '../registry'
 import { packagedResourcesDir, repoRoot } from '../resources'
@@ -7,21 +13,27 @@ import { CliError, EXIT } from '../result'
 /** The launcher the terminal should run: the one shipped beside this bundle, or the checkout's. */
 export function launcherPath(): string | null {
   const packaged = packagedResourcesDir()
-  if (packaged)
-    return join(packaged, 'cli', process.platform === 'win32' ? 'bigdogoffice.cmd' : 'bigdogoffice')
+  if (packaged) return join(packaged, 'cli', cliLauncherName)
   const root = repoRoot()
-  return root ? join(root, 'packages', 'cli', 'bin', 'bigdogoffice') : null
+  return root ? join(root, 'packages', 'cli', 'bin', cliLauncherName) : null
 }
 
 export const installCommand: CommandDef = {
   name: 'install-cli',
   summary:
-    'Put genoffice on the PATH (symlink into /usr/local/bin or ~/.local/bin, or the user PATH on Windows).',
+    'Put bigdogoffice on the PATH (symlink into /usr/local/bin or ~/.local/bin, or the user PATH on Windows).',
   usage: 'install-cli',
-  async run() {
+  async run(_args, ctx) {
     const launcher = launcherPath()
     if (!launcher) throw new CliError(EXIT.app, 'cannot locate the bigdogoffice launcher')
+    if (isEphemeralInstall(launcher, ctx.env))
+      throw new CliError(
+        EXIT.app,
+        'Move BigDogOffice to a permanent location before setting up the CLI.',
+      )
     const r = installCliLink({ launcher })
+    if (r.status === 'linked' || r.status === 'present')
+      writeLauncherFile(launcherFilePath(ctx.env), dirname(launcher))
     const detail = {
       status: r.status,
       launcher,
@@ -30,8 +42,8 @@ export const installCommand: CommandDef = {
     }
     const onPath = (verb: string) =>
       r.pathHint
-        ? `genoffice is ${verb} linked at ${r.location}, but ${dirname(r.location ?? '')} is not on your PATH; add it with: ${r.pathHint}`
-        : `genoffice is ${verb} on the PATH (${r.location})`
+        ? `bigdogoffice is ${verb} linked at ${r.location}, but ${dirname(r.location ?? '')} is not on your PATH; add it with: ${r.pathHint}`
+        : `bigdogoffice is ${verb} on the PATH (${r.location})`
     switch (r.status) {
       case 'linked':
         return { summary: onPath('now'), detail }

@@ -92,7 +92,19 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
     stdout: (t) => process.stdout.write(t + '\n'),
     stderr: (t) => process.stderr.write(t + '\n'),
   }
-  const args = parseArgs(argv, booleanFlags(registry))
+  let args: ReturnType<typeof parseArgs>
+  try {
+    args = parseArgs(argv, booleanFlags(registry))
+  } catch (e) {
+    if (!(e instanceof CliError)) throw e
+    const end = argv.indexOf('--')
+    const raw = end < 0 ? argv : argv.slice(0, end)
+    if (raw.includes('--json')) {
+      const command = raw.find((arg) => registry.get(arg)) ?? null
+      io.stdout(JSON.stringify(toJsonError(command, e)))
+    } else io.stderr(formatHumanError(e))
+    return e.code
+  }
   const json = flagBool(args, 'json')
   const name = args.positionals.shift() ?? null
 
@@ -107,8 +119,28 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
     return EXIT.ok
   }
   if (name === null || (name === 'help' && args.positionals.length === 0)) {
-    io.stdout(globalHelp(registry))
-    return name === null && !flagBool(args, 'help') ? EXIT.usage : EXIT.ok
+    const missing = name === null && !flagBool(args, 'help')
+    const commands = registry.list().map(({ name, usage, summary }) => ({ name, usage, summary }))
+    if (json && missing)
+      return fail(
+        new CliError(
+          EXIT.usage,
+          'A command is required.',
+          { commands },
+          { reason: 'missing_argument', suggestion: 'run bigdogoffice help --json' },
+        ),
+      )
+    io.stdout(
+      json
+        ? JSON.stringify(
+            toJsonOk('help', {
+              summary: 'BigDogOffice command discovery',
+              detail: { version: VERSION, commands },
+            }),
+          )
+        : globalHelp(registry),
+    )
+    return missing ? EXIT.usage : EXIT.ok
   }
   const def = registry.get(name === 'help' ? args.positionals[0] : name)
   if (!def)
@@ -130,7 +162,21 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
       ),
     )
   if (name === 'help' || flagBool(args, 'help')) {
-    io.stdout(commandHelp(def))
+    io.stdout(
+      json
+        ? JSON.stringify(
+            toJsonOk('help', {
+              summary: def.summary,
+              detail: {
+                version: VERSION,
+                name: def.name,
+                usage: def.usage,
+                options: def.options ?? [],
+              },
+            }),
+          )
+        : commandHelp(def),
+    )
     return EXIT.ok
   }
   const known = new Set(['json', 'help', 'version', ...(def.options ?? []).map((o) => o.name)])
@@ -157,7 +203,11 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
   const ctx: CommandContext = {
     cwd: opts.cwd ?? process.cwd(),
     env: opts.env ?? process.env,
-    log: (m) => io.stderr(m),
+    // Windows PowerShell may promote progress on stderr to a terminating
+    // error even when the document was just saved. Keep machine mode quiet.
+    log: (m) => {
+      if (!json) io.stderr(m)
+    },
     warn: (w) => warnings.push(w),
   }
   const started = Date.now()

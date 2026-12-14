@@ -1,3 +1,4 @@
+import { Navigation20Regular, TabDesktopMultiple20Regular, Add20Regular as NewTabGlyph } from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactElement } from 'react'
 import type { TabsApi, TabSummary } from '../../shared/tabs-api'
@@ -472,6 +473,7 @@ export function TabBar({
       {!IS_MAC && (
         <button
           className="tab-app-menu-btn"
+          aria-haspopup="menu"
           title={t('appMenu')}
           aria-label={t('appMenu')}
           onClick={(event) => {
@@ -479,14 +481,7 @@ export function TabBar({
             void window.aiOfficeTabs.showAppMenu(Math.round(rect.left), Math.round(rect.bottom))
           }}
         >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-            <path
-              d="M4 7h16M4 12h16M4 17h16"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-            />
-          </svg>
+          <Navigation20Regular aria-hidden="true" />
         </button>
       )}
       <div
@@ -636,6 +631,7 @@ export function TabBar({
         })}
         <button
           className="tab-new-btn"
+          aria-haspopup="menu"
           title={t('newTab')}
           aria-label={t('newTab')}
           onClick={(event) => {
@@ -643,21 +639,13 @@ export function TabBar({
             void window.aiOfficeTabs.showNewMenu(Math.round(rect.left), Math.round(rect.bottom))
           }}
         >
-          <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M12 4.286v15.429M4.286 12h15.429"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          <NewTabGlyph aria-hidden="true" />
         </button>
       </div>
       <div className="tab-bar-drag-gutter" />
       <button
         className="tab-overflow-btn"
+          aria-haspopup="menu"
         title={t('tabList')}
         aria-label={t('tabList')}
         onClick={(event) => {
@@ -667,21 +655,7 @@ export function TabBar({
       >
         {/* window-with-tab-bar glyph: slanted tab cells above a full-width
             header divider (from design asset tab.svg) */}
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path
-            d="M21 4H3C2.44772 4 2 4.44772 2 5V19C2 19.5523 2.44772 20 3 20H21C21.5523 20 22 19.5523 22 19V5C22 4.44772 21.5523 4 21 4Z"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinejoin="round"
-          />
-          <path
-            d="M11.5 9.5H22M11.5 9.5L9.5 4M17.5 9.5L15.5 4M2 19V8.5M22 19V8.5M4.5 20H19.5"
-            stroke="currentColor"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
+        <TabDesktopMultiple20Regular aria-hidden="true" />
       </button>
       {onToggleChat && (
         <button

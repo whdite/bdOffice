@@ -5,12 +5,23 @@ import type {
   SkillInstallState,
   SkillInstallStatus,
 } from '@genoffice/cli/agent-skills'
+import type {
+  SetupProfile,
+  SetupReport,
+  FeaturedAgentId,
+  SetupMode,
+  McpTarget,
+} from '@genoffice/cli/agent-setup'
+export type { SetupProfile, SetupReport, FeaturedAgentId, SetupMode, McpTarget }
+import type { OrcaSkillCheck } from '@genoffice/cli/orca-discovery'
+import type { LauncherDiscovery } from '@genoffice/cli/launcher-discovery'
 import type { InstallOutcome } from '@genoffice/cli/install'
 import type { FoundSkill, RecommendedSkill } from './found-skill'
 
 export type { AgentId, AgentTarget, LegacySkillCopy, SkillInstallState, SkillInstallStatus }
 
 export interface CliStatus extends InstallOutcome {
+  discovery?: LauncherDiscovery
   /** directory holding the bigdogoffice launcher (what `~/.bigdogoffice/launcher` points at) */
   launcherDir: string
   /** app runs from a dmg / AppImage mount: the launcher path will not survive a restart */
@@ -20,6 +31,8 @@ export interface CliStatus extends InstallOutcome {
 }
 
 export interface IntegrationsStatus {
+  profiles?: SetupProfile[]
+  mcpLaunch?: import('@genoffice/cli/mcp-launch').McpLaunch
   cli: CliStatus
   /** version of the bundled skill (skills/bigdogoffice/SKILL.md front matter) */
   skillVersion: string
@@ -45,6 +58,13 @@ export interface IntegrationsApi {
   status(): Promise<IntegrationsStatus>
   /** Explicit user action; never called on application startup. */
   installCli(): Promise<InstallOutcome>
+  setupAgent(id: FeaturedAgentId | 'all', mode?: SetupMode): Promise<SetupReport>
+  checkMcp(): Promise<import('@genoffice/cli/agent-setup').McpProbe>
+  checkOrcaMcp(): Promise<McpTarget>
+  removeAgentMcp(id: Exclude<FeaturedAgentId, 'orca'>): Promise<McpTarget>
+  repairLauncher(): Promise<LauncherDiscovery>
+  checkOrca(): Promise<OrcaSkillCheck>
+  installDetected(ids: AgentId[]): Promise<SkillInstallState[]>
   /** write the bundled skill into one agent's skills directory (or a picked folder) */
   installSkill(
     target: ({ agentId: AgentId } | { dir: string }) & { replace?: boolean },
@@ -83,6 +103,13 @@ declare global {
 
 export const INTEGRATIONS_CHANNELS = {
   installCli: 'integrations:install-cli',
+  setupAgent: 'integrations:setup-agent',
+  checkMcp: 'integrations:check-mcp',
+  checkOrcaMcp: 'integrations:check-orca-mcp',
+  removeAgentMcp: 'integrations:remove-agent-mcp',
+  repairLauncher: 'integrations:repair-launcher',
+  checkOrca: 'integrations:check-orca',
+  installDetected: 'integrations:install-detected',
   status: 'integrations:status',
   listSkills: 'integrations:list-skills',
   skillBody: 'integrations:skill-body',

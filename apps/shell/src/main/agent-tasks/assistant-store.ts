@@ -1904,26 +1904,6 @@ export class AssistantTaskStore {
       ? 'approval_expired'
       : 'operation_not_completed'
   }
-  /** Scoped event replay for a delegated worker. Reading never acknowledges a desktop notice. */
-  taskUpdates(id: string, afterCursor = 0) {
-    const tail = Number(
-      this.db.prepare('SELECT max(feed_cursor) AS n FROM task_events WHERE task_id=?').get(id)?.n ??
-        0,
-    )
-    const invalid = !Number.isSafeInteger(afterCursor) || afterCursor < 0 || afterCursor > tail
-    if (invalid) return { cursor: tail, resyncRequired: true, events: [] }
-    const events = this.db
-      .prepare(
-        'SELECT feed_cursor,type,summary FROM task_events WHERE task_id=? AND feed_cursor>? ORDER BY feed_cursor LIMIT 200',
-      )
-      .all(id, afterCursor)
-      .map((row) => ({
-        cursor: Number(row.feed_cursor),
-        type: String(row.type),
-        summary: String(row.summary),
-      }))
-    return { cursor: events.at(-1)?.cursor ?? tail, events }
-  }
   /** Count distinct applied steps. Polling the same step or reusing an earlier receipt adds no write. */
   effectCounts(id: string) {
     const rows = this.db

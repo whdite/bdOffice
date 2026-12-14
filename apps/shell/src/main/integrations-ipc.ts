@@ -1,6 +1,17 @@
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, clipboard, dialog, ipcMain, type BrowserWindow } from 'electron'
+import {
+  bundledMcpLaunch,
+  featuredProfiles,
+  isFeatured,
+  orcaMcpStatus,
+  probeMcp,
+  type McpProbe,
+  removeRegisteredMcp,
+  setupAgents,
+  type OrcaGrant,
+} from '@genoffice/cli/agent-setup'
 import { inspectCliLink, installCliLink } from '@genoffice/cli/install'
 import {
   agentTarget,
@@ -9,17 +20,19 @@ import {
   currentSkillInstalled,
   detectAgents,
   findLegacySkillCopies,
-  installSkill,
+  installSkillBatch,
   LEDGER_KEY,
   ledgerFromSettings,
   readInstallState,
   sweepLegacySkillCopies,
-  uninstallSkill,
+  uninstallSkillBatch,
   type BundledSkill,
   type SkillLedger,
 } from '@genoffice/cli/agent-skills'
 import { readAppSettings, writeAppSetting } from './app-settings'
 import { isEphemeralInstall, launcherFilePath, writeLauncherFile } from './cli-link'
+import { checkOrcaSkill } from '@genoffice/cli/orca-discovery'
+import { inspectLauncherDiscovery } from '@genoffice/cli/launcher-discovery'
 import {
   importSkillDir,
   importSkillMd,
@@ -59,6 +72,17 @@ export interface IntegrationsDeps {
 /** Settings → Integrations: probe, install, uninstall, zip. No write happens without a click in that pane. */
 export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
   const pickedDirectories = new Set<string>()
+  let settingUp = false
+  const mutations = new Set<string>([
+    INTEGRATIONS_CHANNELS.setupAgent,
+    INTEGRATIONS_CHANNELS.removeAgentMcp,
+    INTEGRATIONS_CHANNELS.installCli,
+    INTEGRATIONS_CHANNELS.installSkill,
+    INTEGRATIONS_CHANNELS.installDetected,
+    INTEGRATIONS_CHANNELS.repairLauncher,
+    INTEGRATIONS_CHANNELS.sweepLegacySkillCopies,
+    INTEGRATIONS_CHANNELS.uninstallSkill,
+  ])
   const handle: typeof ipcMain.handle = (channel, listener) =>
     ipcMain.handle(channel, (event, ...args) => {
       const contents = deps.window()?.webContents
@@ -69,13 +93,28 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
         event.senderFrame !== contents.mainFrame
       )
         throw new Error('Integrations require the trusted settings window.')
+      if (settingUp && mutations.has(channel))
+        throw new Error('Assistant setup is already in progress.')
       return listener(event, ...args)
     })
-  const rememberLauncher = () => {
-    if (!isEphemeralInstall(process.resourcesPath, process.env))
-      writeLauncherFile(launcherFilePath(process.env), deps.cliDir)
+  const discovery = () => inspectLauncherDiscovery(deps.cliDir, process.env)
+  const rememberLauncher = (explicit = false) => {
+    const current = discovery()
+    if (
+      !current.available ||
+      current.ephemeral ||
+      isEphemeralInstall(process.resourcesPath, process.env)
+    ) {
+      if (explicit) throw new Error('The local BigDogOffice launcher is missing or temporary.')
+      return false
+    }
+    if (current.state === 'unsafe' || current.state === 'other') {
+      if (explicit) throw new Error('An existing custom launcher is being preserved.')
+      return false
+    }
+    return writeLauncherFile(launcherFilePath(process.env), deps.cliDir)
   }
-  const bundled = (): BundledSkill => bundledSkillFrom(readFileSync(deps.skillPath))
+  const bundled = (): BundledSkill => bundledSkillFrom(readFileSync(deps.skillPath), deps.skillPath)
   const ledger = (): SkillLedger => ledgerFromSettings(readAppSettings(deps.settingsPath()))
   const saveLedger = (l: SkillLedger) => writeAppSetting(deps.settingsPath(), LEDGER_KEY, l)
   // the only non-agent directory installSkill may write to is the one the user just picked
@@ -98,9 +137,12 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
       cli: {
         ...inspectCliLink({ launcher }),
         launcherDir: deps.cliDir,
+        discovery: discovery(),
         ephemeral: app.isPackaged && isEphemeralInstall(process.resourcesPath, process.env),
         version: cliVersion(deps.cliPackageJson),
       },
+      profiles: featuredProfiles(skill, l, process.env, deps.cliDir),
+      mcpLaunch: bundledMcpLaunch(deps.cliDir),
       skillVersion: skill.version,
       skillNeedsCli: /^\s+cli:\s*['"]?>=\s*(\d+\.\d+\.\d+)/m.exec(skill.text)?.[1] ?? '',
       agents: detectAgents().map((a) => ({ ...a, state: readInstallState(a.skillsDir, skill, l) })),
@@ -108,6 +150,109 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
     }
   })
 
+  // Only the host can authorize the exact grant from the local Orca CLI.
+  // Renderer callers can neither pass a fingerprint nor choose a command.
+  const confirmOrca = async (grant: OrcaGrant) => {
+    const owner = deps.window()
+    if (!owner || owner.isDestroyed()) return false
+    const zh = (process.env.GENOFFICE_LANG || app.getLocale()).startsWith('zh')
+    const { response } = await dialog.showMessageBox(owner, {
+      type: 'question',
+      title: zh ? '连接 Orca' : 'Connect Orca',
+      message: zh
+        ? '允许 Orca 启动大狗 Office 的本地 MCP 服务？'
+        : 'Allow Orca to launch the BigDogOffice MCP server?',
+      detail: [
+        zh
+          ? '仅添加本机 stdio 服务。Orca 中启用此服务的助手可调用本地文档读写工具。插件不包含其他代码或权限。'
+          : 'Add one local stdio server. Assistants with this service enabled in Orca can read and edit local documents. The plugin has no worker or additional capabilities.',
+        grant.plugin + ' ' + grant.version,
+        JSON.stringify(grant.launch, null, 2),
+        grant.fingerprint,
+      ].join('\n'),
+      buttons: zh ? ['允许并注册', '暂不注册'] : ['Allow and register', 'Not now'],
+      cancelId: 1,
+      defaultId: 1,
+      noLink: true,
+    })
+    return response === 0
+  }
+  let checkingMcp: Promise<McpProbe> | undefined
+  handle(INTEGRATIONS_CHANNELS.checkMcp, () => {
+    if (!discovery().available) return { state: 'start_failed', tools: 0 }
+    checkingMcp ??= probeMcp(bundledMcpLaunch(deps.cliDir), process.env).finally(() => {
+      checkingMcp = undefined
+    })
+    return checkingMcp
+  })
+  handle(INTEGRATIONS_CHANNELS.checkOrcaMcp, () => orcaMcpStatus(deps.cliDir))
+  handle(INTEGRATIONS_CHANNELS.removeAgentMcp, (_event, id: unknown) => {
+    if (!isFeatured(id) || id === 'orca') throw new Error('Invalid MCP target.')
+    return removeRegisteredMcp(id, deps.cliDir)
+  })
+  handle(INTEGRATIONS_CHANNELS.setupAgent, async (_event, id: unknown, mode: unknown = 'skill') => {
+    if (id !== 'all' && !isFeatured(id)) throw new Error('Invalid assistant target.')
+    if (mode !== 'skill' && mode !== 'mcp' && mode !== 'both')
+      throw new Error('Invalid setup mode.')
+    if (app.isPackaged && isEphemeralInstall(process.resourcesPath, process.env))
+      throw new Error('Temporary installation.')
+    settingUp = true
+    try {
+      const skill = bundled()
+      const current = ledger()
+      const selected =
+        id === 'all'
+          ? featuredProfiles(skill, current)
+              .filter((p) => p.detected)
+              .map((p) => p.id)
+          : [id as string]
+      return await setupAgents(selected, {
+        cliDir: deps.cliDir,
+        env: process.env,
+        skill,
+        ledger: current,
+        saveLedger,
+        channel: 'app',
+        mode,
+        confirmOrca,
+      })
+    } finally {
+      settingUp = false
+    }
+  })
+  handle(INTEGRATIONS_CHANNELS.checkOrca, () => checkOrcaSkill())
+  handle(INTEGRATIONS_CHANNELS.repairLauncher, () => {
+    rememberLauncher(true)
+    const current = discovery()
+    if (current.state !== 'current') throw new Error('Could not verify the CLI discovery file.')
+    return current
+  })
+
+  const install = (dirs: string[], replace = false) => {
+    const skill = bundled()
+    const l = ledger()
+    installSkillBatch(dirs, skill, l, 'app', saveLedger, replace)
+    const shared = agentTarget('agents')
+    if (shared && dirs.includes(shared.skillsDir) && currentSkillInstalled(l)) {
+      const sweep = sweepLegacySkillCopies(l)
+      if (sweep.removed.length) saveLedger(l)
+    }
+    rememberLauncher()
+    return dirs.map(stateOf)
+  }
+  // The renderer can request only the ids shown by detection. Re-resolve
+  // directories and recheck conflicts on the host at the time of the click.
+  handle(INTEGRATIONS_CHANNELS.installDetected, (_event, ids: unknown) => {
+    if (!Array.isArray(ids) || !ids.length || ids.length > 30 || new Set(ids).size !== ids.length)
+      throw new Error('Invalid agent selection.')
+    const rows = detectAgents()
+    const dirs = ids.map((id) => {
+      const target = rows.find((row) => row.id === id)
+      if (!target) throw new Error('Agent list changed. Refresh before installing.')
+      return target.skillsDir
+    })
+    return install(dirs)
+  })
   handle(
     INTEGRATIONS_CHANNELS.installSkill,
     (_e, target: { agentId?: AgentId; dir?: string; replace?: boolean }): SkillInstallState => {
@@ -120,23 +265,11 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
       if (target.dir && !isInstallableSkillDir(skillsDir, vouchedSkillDirs())) {
         throw new Error('unknown skill target')
       }
-      const l = ledger()
-      const state = readInstallState(skillsDir, bundled(), l)
-      if (!['missing', 'installed', 'outdated'].includes(state.status) && target.replace !== true)
-        throw new Error(
-          'The existing skill differs. Confirm replacement or choose an empty folder.',
-        )
-      installSkill(skillsDir, bundled(), l)
-      // the shared `.agents` row replaced the per-tool copies; once it holds our
-      // skill the old ones are stale duplicates, so they go with it
-      if (currentSkillInstalled(l)) sweepLegacySkillCopies(l)
-      saveLedger(l)
-      rememberLauncher()
-      return stateOf(skillsDir)
+      return install([skillsDir], target.replace === true)[0]!
     },
   )
 
-  ipcMain.handle(INTEGRATIONS_CHANNELS.sweepLegacySkillCopies, (): LegacySweepResult => {
+  handle(INTEGRATIONS_CHANNELS.sweepLegacySkillCopies, (): LegacySweepResult => {
     const l = ledger()
     // without the current copy the legacy ones are all the user has
     if (!currentSkillInstalled(l)) {
@@ -147,16 +280,13 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
     return sweep
   })
 
-  ipcMain.handle(
-    INTEGRATIONS_CHANNELS.uninstallSkill,
-    (_e, agentId: AgentId): SkillInstallState => {
-      const target = agentTarget(agentId)
-      if (!target) throw new Error('unknown skill target')
-      const l = ledger()
-      if (uninstallSkill(target.skillsDir, l)) saveLedger(l)
-      return stateOf(target.skillsDir)
-    },
-  )
+  handle(INTEGRATIONS_CHANNELS.uninstallSkill, (_e, agentId: AgentId): SkillInstallState => {
+    const target = agentTarget(agentId)
+    if (!target) throw new Error('unknown skill target')
+    const l = ledger()
+    uninstallSkillBatch([target.skillsDir], l, saveLedger)
+    return stateOf(target.skillsDir)
+  })
 
   // dialog titles come from the renderer, which owns the UI language
   handle(INTEGRATIONS_CHANNELS.pickSkillDir, async (_e, title: string): Promise<string | null> => {

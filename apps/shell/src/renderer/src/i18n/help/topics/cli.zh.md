@@ -9,9 +9,20 @@ bigdogoffice guide slides    # the op reference, for writing your own
 
 整个界面就在这一屏里——每个命令后面都有一行说明它是做什么的，然后是全局选项和退出码：
 
-## 取得命令
+## 连接常用助手
 
-macOS 和 Windows 上它位于应用包内。想直接按名字调用，先运行一次 `bigdogoffice install-cli`：它把包内的二进制链接到你 PATH 上的某个目录——macOS 上优先 `/usr/local/bin`（但绝不会写进 Homebrew 自己的目录），否则用你的用户 bin——Windows 上则链接到你的用户 `PATH`。
+在「设置 → 集成」选择 Skill + CLI、MCP 或全部，再点击对应助手。也可一键安装已检测到的助手。只有 Skill + CLI 和全部会配置用户 PATH，重新打开终端后生效。选择 MCP 时，助手通过本机 stdio 启动服务。
+
+```sh
+bigdogoffice skill setup codex --mode both --dry-run --json
+bigdogoffice skill setup claude-code codex orca opencode workbuddy --mode both --json
+bigdogoffice skill setup all --mode mcp --json
+bigdogoffice mcp list --json
+bigdogoffice skill doctor orca --verify --json
+bigdogoffice skill pack --out bigdogoffice-skill.zip --json
+```
+
+`--dry-run` 只预览。选择 `--mode mcp` 或 `both` 时，`all` 仅包含已检测到的五类常用助手。指定名称可提前配置。Orca 首次注册需要确认本机插件权限。其他兼容助手可导入 ZIP 或指定技能目录。远程环境需要在执行主机上单独配置。完成后请新开对话，试试「用大狗 Office 将这份提纲整理成 Word 报告并核对排版」。
 
 ## 值得记住的命令
 
@@ -31,7 +42,7 @@ macOS 和 Windows 上它位于应用包内。想直接按名字调用，先运�
 | `guide`           | 操作参考与设计指南，由执行器校验所依据的同一份定义生成，因此不会与 `apply` 接受的内容产生偏差。`--json` 会带上每个操作的 schema 返回。 |
 | `install-cli`     | 把 `bigdogoffice` 放进 `PATH`。                                                                                                        |
 | `skill`           | 列出本机找到的编程代理，并在其中安装或更新 大狗Office 技能。                                                                           |
-| `mcp`             | 把每条命令作为 Model Context Protocol 工具提供。见**连接编程代理**。                                                                   |
+| `mcp`             | 提供本地 Model Context Protocol 文档工具。                                                                   |
 
 ## 编辑：docs、sheets、slides
 
@@ -47,7 +58,7 @@ bigdogoffice docs apply brief.docx --ops ops.json
 
 ## Model Context Protocol
 
-`bigdogoffice mcp` 把每条命令作为 MCP 工具提供；`bigdogoffice mcp install <agent|all>` 则把它注册到编程代理自己的配置里。这一侧见**连接编程代理**。
+`bigdogoffice mcp` 提供本机 MCP 工具。`bigdogoffice mcp list --json` 可检查注册情况。
 
 ## 命令不会做的事
 

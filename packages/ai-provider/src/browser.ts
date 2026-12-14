@@ -40,3 +40,6 @@ export {
 
 export { normalizeCustomProfile } from './custom-profile'
 export { endpointSupportsVision } from './registry'
+
+export * from './reasoning'
+export { readCodexModelCatalog } from './codex-model-catalog'

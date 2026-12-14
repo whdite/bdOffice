@@ -147,3 +147,5 @@ export {
 export type { AiTimeoutKind, StreamWatchdog } from './watchdog'
 
 export { isAiRegionBlockedError } from './region-error'
+
+export * from './reasoning'

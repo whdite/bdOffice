@@ -1,3 +1,4 @@
+import { protocolReasoning } from '../reasoning'
 import { chatResponseWithUsage, createUsageReporter } from './usage'
 import type { AgentMessage, AgentToolDef } from '@genoffice/agent-core'
 import { aiFetch } from '../fetch'
@@ -192,6 +193,7 @@ async function geminiTurn(
       // family — lower values may cause looping or degraded reasoning —
       // so omit our hard-coded 0.3 for those models via omitTemperature.
       generationConfig: {
+        ...protocolReasoning('gemini', config),
         ...(options.omitTemperature ? {} : { temperature: 0.3 }),
         ...(maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       },
@@ -287,6 +289,7 @@ export async function chatGemini(
       systemInstruction: { parts: [{ text: composeSystemPrompt(system) }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
       generationConfig: {
+        ...protocolReasoning('gemini', config),
         ...(options.omitTemperature ? {} : { temperature: 0.3 }),
         ...(maxTokens > 0 ? { maxOutputTokens: maxTokens } : {}),
       },

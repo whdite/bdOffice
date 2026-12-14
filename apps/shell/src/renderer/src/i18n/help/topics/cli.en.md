@@ -9,9 +9,20 @@ bigdogoffice guide slides    # the op reference, for writing your own
 
 That is the whole surface in one screen — every command with a line saying what it does, then the global options and the exit codes:
 
-## Getting the command
+## Connect your assistants
 
-macOS and Windows ship it inside the app bundle. To use it by name, run `bigdogoffice install-cli` once: it links the bundled binary into a directory on your PATH — on macOS `/usr/local/bin` where that is not a Homebrew prefix (Homebrew's own directories are never touched), otherwise your user bin — or into your user `PATH` on Windows.
+In **Settings → Integrations**, choose Skill + CLI, MCP or Both, then select one assistant or the detected group. Skill + CLI and Both configure the user PATH for new terminals. MCP starts a local stdio service through the assistant.
+
+```sh
+bigdogoffice skill setup codex --mode both --dry-run --json
+bigdogoffice skill setup claude-code codex orca opencode workbuddy --mode both --json
+bigdogoffice skill setup all --mode mcp --json
+bigdogoffice mcp list --json
+bigdogoffice skill doctor orca --verify --json
+bigdogoffice skill pack --out bigdogoffice-skill.zip --json
+```
+
+Use `--dry-run` for a preview. With `--mode mcp` or `both`, `all` selects detected featured assistants only. Name a client to prepare its settings in advance. Orca requires approval of the local plugin on first registration. Other compatible assistants can import a ZIP or use a custom skill folder. Configure remote execution hosts separately. Open a new chat and try “Use BigDogOffice to turn my brief into a Word report and check the layout.”
 
 ## The commands worth knowing
 
@@ -47,7 +58,7 @@ bigdogoffice docs apply brief.docx --ops ops.json
 
 ## Model Context Protocol
 
-`bigdogoffice mcp` serves every command as an MCP tool, and `bigdogoffice mcp install <agent|all>` registers it in a coding agent's own config. See **Connecting a coding agent** for that side.
+`bigdogoffice mcp` serves local tools. Use `bigdogoffice mcp list --json` to review registrations.
 
 ## What the command does not do
 

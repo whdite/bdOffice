@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
 import { activityTime } from './ActivityPanel'
-import { CoordinatorTasks } from './OfficeCoordinator'
 import { officeTaskCopy, PortableOfficeResults, TaskQuestionReply } from '@genoffice/ui'
 import type { PortableResultRecord } from '@genoffice/project-store'
 import type {
@@ -377,7 +376,6 @@ export function AssistantTaskShelf({
           {zh ? '显示更多任务' : 'Show more tasks'}
         </button>
       )}
-      <CoordinatorTasks lang={lang} historyOnly />
       {error && <p role="alert">{error}</p>}
     </div>
   ) : null

@@ -22,6 +22,8 @@ export interface DeckOutlineDraft {
   templateReferences?: VisualTemplateReference[]
   pages: ContentOutlinePage[]
   replacesExisting?: boolean
+  /** A pending generation can preserve these already-rendered pages. */
+  retainedPages?: number
 }
 
 export type DeckOutlineReview =

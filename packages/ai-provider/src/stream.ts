@@ -1,3 +1,4 @@
+import { compatibleReasoning } from './reasoning'
 import type { AgentMessage, AgentTokenUsage, AgentToolDef } from '@genoffice/agent-core'
 import { modelUsageRecordingEnabled, recordModelUsage } from './model-usage'
 import { resolveOutputCap, withOutputCapFallback } from './output-cap'
@@ -27,6 +28,9 @@ export async function streamForProvider(
 ): Promise<void> {
   const endpoint = getProviderAdapter(provider).resolveEndpoint(config)
   const { baseUrl } = endpoint
+  // Preferences are keyed by the UI model, before endpoint aliasing.
+  const override = compatibleReasoning(provider, config)
+  const bodyExtras = override ? { ...endpoint.bodyExtras, ...override } : endpoint.bodyExtras
   if (endpoint.model) config = { ...config, model: endpoint.model }
   let usage: AgentTokenUsage | undefined
   const metered: StreamCallbacks = {
@@ -61,7 +65,7 @@ export async function streamForProvider(
               instructionRole: endpoint.instructionRole,
               useMaxCompletionTokens: endpoint.useMaxCompletionTokens,
               requestUsage: modelUsageRecordingEnabled(),
-              bodyExtras: endpoint.bodyExtras,
+              bodyExtras,
             })
           case 'openai-responses':
             return streamOpenAiResponses(baseUrl, config, system, messages, tools, cap, metered)

@@ -1,167 +1,97 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme-hero-dark.webp">
-  <img alt="大狗Office · BigDogOffice — 有温度的本地 AI 办公工作台，生而开源" src="assets/readme-hero-light.webp" width="100%">
-</picture>
+<p align="center">
+  <img src="assets/mascot.webp" width="106" alt="">
+</p>
+
+<h1 align="center">大狗Office · BigDogOffice</h1>
 
 <p align="center">
-  <a href="https://github.com/whdite/bdOffice/releases/latest"><img src="https://img.shields.io/github/v/release/whdite/bdOffice?style=flat-square&label=Release&color=1C1916" alt="Latest Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-E8AF3F?style=flat-square&labelColor=1C1916" alt="Apache-2.0 License"></a>
-  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Engines-TypeScript_%2B_Rust_%2B_WASM-2E6E4E?style=flat-square&labelColor=1C1916" alt="Engines"></a>
-  <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local--First-B8562E?style=flat-square&labelColor=1C1916" alt="Local-First"></a>
-  <a href="SIGNING-KEYS.md"><img src="https://img.shields.io/badge/Signing-Minisign_Verified-2D5B88?style=flat-square&labelColor=1C1916" alt="Minisign"></a>
+  <strong>一款能直接编辑文件的开源 AI 办公套件</strong><br>
+  在一个窗口读 PDF、写文档、核对表格，再把结果做成可编辑的 PPT。
 </p>
 
 <p align="center">
-  <b>把繁杂案头交给大狗，把文件与掌控留在本地。</b><br>
-  <sub>原生读写 DOCX · XLSX · PPTX · PDF · Markdown · HTML ｜ 字节级无损往返保存 ｜ 证据驱动的本地 AI Agent</sub>
+  <a href="https://github.com/whdite/bdOffice/releases/latest"><img alt="Windows 最新版本" src="https://img.shields.io/github/v/release/whdite/bdOffice?label=Windows%20x64&amp;color=225c49&amp;style=flat-square"></a>
+  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-d69b35?style=flat-square"></a>
+  <a href="README.en.md"><img alt="Read in English" src="https://img.shields.io/badge/README-English-376698?style=flat-square"></a>
 </p>
 
 <p align="center">
-  <a href="https://bdoffice.deepthink-x.com/">官方网站</a> ·
-  <a href="https://bdoffice.deepthink-x.com/updates#downloads">下载安装包</a> ·
-  <a href="https://bdoffice.deepthink-x.com/#watch">实录演示</a> ·
-  <a href="DOWNLOADS.md">签名校验</a> ·
-  <a href="docs/ARCHITECTURE.md">架构设计</a> ·
-  <a href="README.en.md"><b>English</b></a>
+  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><strong>下载 Windows 版</strong></a> ·
+  <a href="https://bdoffice.deepthink-x.com/">官网</a> ·
+  <a href="https://bdoffice.deepthink-x.com/#watch">实机演示</a> ·
+  <a href="https://bdoffice.deepthink-x.com/guide">上手指南</a> ·
+  <a href="https://github.com/whdite/bdOffice/releases/latest">GitHub Releases</a>
 </p>
 
----
+[![大狗Office 实机界面。左栏是修改要求，右侧是根据预算表生成的场地比选简报，三个方案的报价和座位数可以直接编辑。](assets/showcase/slides.webp)](https://bdoffice.deepthink-x.com/guide#edit-slides)
 
-## 为什么选择大狗Office？
+<p align="center"><sub>开放日场地比选 · 从三份资料到一张预算表和两页简报　<a href="https://bdoffice.deepthink-x.com/guide-media/open-day-inputs.zip">下载同款练习资料（ZIP）</a></sub></p>
 
-**大狗Office（BigDogOffice）** 是一款开源、本地优先（Local-First）的 AI 原生办公套件。我们不把 AI 做成附着在旧软件角落里的聊天弹窗，也不通过“抽干文档格式再重新生成”的粗暴方式破坏你的原文件——而是将**六类原生格式引擎**与**讲证据、懂分寸的本地 Agent 执行栈**融合在同一桌面进程中。
+**1.3.0 重要更新** · [Windows 1.3.0 与 Android 0.2.0](https://github.com/whdite/bdOffice/releases/tag/v1.3.0) 新增 PPT 大纲改稿与断点续写、模型思考强度设置、动效与指定媒体、助手一键集成和手机附件传输。[完整更新日志](CHANGELOG.md)
 
-| 核心维度 | 工程设计与体验边界 |
-| :--- | :--- |
-| **01 · 原生六合一与字节级保真** | 单一多标签窗口原生承载 **Word (`.docx`)、Excel (`.xlsx`)、PowerPoint (`.pptx`)、PDF (`.pdf`)、Markdown (`.md`) 与 HTML (`.html`)**。采用**原包哈希归档 + 脏块窄补丁（Narrow Patch）**机制：未触碰的段落、样式、批注与公式逐字节原样保留，与 Microsoft Office 无缝往返；PDF 基于 **PDFium WASM** 直接重写内容流并保留原字体，支持本地离线（含系统 OCR）转换为可编辑三件套。 |
-| **02 · 讲证据的本地 AI 大狗** | 无需预先创建项目或配置工作目录，拖入文件即可开始。首页「AI 大狗」负责多文件检索、比对与交付，编辑器侧栏自动冻结当前文档身份与选区。支持的 Agent 文件修改生成结构化成果证据（`ChangeEvidence`），精确记录段落块、单元格区间或幻灯片页码，依托本机 `tasks.sqlite` 持久任务账本支持**逐次审批、断点续跑与一键回滚**。 |
-| **03 · 常驻大狗 Bot 与手机随行** | 实验大狗 Bot 采用双层调度循环（空闲期 **0 模型调用**），可将本机微信只读入站消息或定时提醒整理为本地待办卡，按「我来做 / 一起做 / 交给 Bot / 稍后提醒」从容分工。配对 Android 轻客户端后，经 **Noise IK 端到端加密通道**（`LAN/P2P → TURN → Relay`）在外查看进度、拍板确认与预览文件，执行权威与原文件始终留在你的电脑上。 |
-| **04 · 模型自由与 CLI / Skill 编程** | 零订阅捆绑。直连 **DeepSeek、OpenAI（含 Responses 协议）、Anthropic、Gemini**，或接入本地 Ollama / vLLM 及任意兼容网关。随附 `bigdogoffice` 无界面命令行与 `skills/bigdogoffice` 自动化规范，外部 Coding Agent 与脚本可直接调用同一套无损引擎读写或导出像素级一致的 PDF。 |
+## 用三份文件试一次
 
----
+1. **打开桌面版。** 普通编辑可以直接使用。要让 AI 处理文件，在「设置 → AI 模型」里连接模型服务。[查看配置方法](docs/CONFIGURATION.md)
+2. **拖入资料。** 解压上面的练习包，将 `活动需求.docx`、`参会名单.xlsx` 和 `场地报价.pdf` 一起拖进「AI 大狗」。
+3. **试试这条指令。** 练习材料使用虚构数据，你可以更改人数和预算，比较推荐结果。
 
-## 工作台实景一览
+> 开放日改成 36 人，预算上限 7,500 元。请对照需求和报价，比较三个场地的座位和费用。在 Excel 里用公式计算总价和预算余量，再做两页 PPT。第一页给出推荐理由，第二页列出还要确认的事。分别另存为《开放日测算.xlsx》和《开放日碰头会.pptx》，保留原件。
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/showcase/workspace.webp" alt="首页 AI 大狗跨文件任务工作台"><br>
-      <b>首页 AI 大狗 · 跨文件编排</b><br>
-      <sub>直接拖入多份 DOCX、XLSX 与 PDF 作为任务上下文，随时在输入栏旁切换「每次审批」与「自动执行」。</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/showcase/sheet.webp" alt="大狗Office Sheets 表格动态公式测算"><br>
-      <b>大狗Office Sheets · Rust 侧车与公式核验</b><br>
-      <sub>内置 Rust（calamine + IronCalc）引擎高速读写工作簿，修改参数后保留原公式链路并在侧栏提供回滚入口。</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <img src="assets/showcase/slides.webp" alt="大狗Office Slides 幻灯片大纲与单页精修"><br>
-      <b>大狗Office Slides · 视觉模板与单页精修</b><br>
-      <sub>基于已保存数据表生成原生演示稿，结合分层视觉模板库与侧栏子对话精准修订指定页标题与版式。</sub>
-    </td>
-    <td width="50%" valign="top">
-      <img src="assets/showcase/pdf.webp" alt="大狗Office PDF 原页引用问答与内容流编辑"><br>
-      <b>大狗Office PDF · 原页重排与页码溯源</b><br>
-      <sub>同屏对照原表追问条款细节并附带精确页码引用（如 p.1），支持内容流级真文本编辑与本地离线格式转换。</sub>
-    </td>
-  </tr>
-</table>
+**怎样验收？** 打开预算表，澄明厅的总价应为 `4,620 + 36 × 67 = 7,032 元`，余量为 **468 元**。改动人数，检查总价和余量是否随公式重算。再打开 PPT，核对推荐理由和预算表是否一致。[逐步对照实机截图](https://bdoffice.deepthink-x.com/guide#add-files)
 
-> 在线观看 4 支完整实机工作流视频（32 份资料跨文件撰稿、论文模板精排、季度多表汇总汇报、本机微信收件填表）：**[bdoffice.deepthink-x.com/#watch](https://bdoffice.deepthink-x.com/#watch)**
+<details>
+<summary><strong>查看工作台、原始报价和预算公式</strong></summary>
 
----
+| 交代任务 | 对照报价 |
+| --- | --- |
+| ![将三份资料添加到同一会话](assets/showcase/workspace.webp) | ![在 PDF 原页核对场地报价](assets/showcase/pdf.webp) |
 
-## 核心工程架构
+![修改人数和预算后，Excel 中的总价和余量重新计算](assets/showcase/sheet.webp)
 
-### 1. 字节级无损往返管线（Byte-Preserving Round Trip）
+</details>
 
-```text
-打开文档 ─► 按内容哈希只读归档原始包（Source of Truth，绝不直接覆写）
-         ─► 纯 TS 引擎解析顶层结构（如 word/document.xml 的 w:p / w:tbl）
-         ─► 构建带位置锚点（docxIndex + 原始 XML 字节切片）的块树
-         ─► 实时编辑器手动/AI 协同编辑，细粒度追踪脏块（Dirty Tracking）
-保存写回 ─► 仅将脏块编译为引用既有样式的最小 OOXML 片段（Narrow Patch）
-         ─► 精确拼接回原 XML（未触碰块保留 100% 原始字节）
-         ─► 重新打包 ZIP，所有其他包内资源逐字节原样复制
-```
+## 可以交给大狗的工作
 
-### 2. Local-First Agent、持久任务账本与跨端协同边界
+| 你手上的资料 | 可以怎样处理 |
+| --- | --- |
+| **Word 稿件和审阅意见** | 选中要改的段落，在侧栏说明要求。调整标题、段落和表格后，回到原文核对。 |
+| **Excel 台账和多份回函** | 按指定口径汇总数据，保留计算公式，生成图表。也能导入 CSV 和 TSV。 |
+| **公司模板和汇报提纲** | 导入 PPTX 或 POTX 模板，沿用模板比例和品牌元素，再逐页修改文字、图表和版式。 |
+| **PDF 合同或扫描件** | 对照页码查找条款，框选文字或图片提问，按需转换为可编辑文档。 |
+| **Markdown 和 HTML** | 编辑源码、预览内容，把整理好的材料导出为文档或 PDF。 |
 
-```mermaid
-flowchart LR
-  Home["首页 AI 大狗 / 六类文件子对话"] --> Task["AssistantTaskService<br/>(tasks.sqlite 持久账本)"]
-  Bot["本机 BotHost / 微信只读入站<br/>(bot.sqlite 双层循环)"] --> Task
-  Phone["Android 轻客户端"] --> Remote["Noise IK 加密自适应通道<br/>(LAN/P2P → TURN → Relay)"]
-  Remote --> Task
-  Task --> Loop["共享 AgentLoop & 工具审批门禁"]
-  Loop --> Live["已打开文档：Live 编辑器适配器"]
-  Loop --> Headless["未打开文档：Headless 会话"]
-  Live --> Engines["纯 TS 文档引擎 + Rust 表格侧车 + PDFium WASM"]
-  Headless --> Engines
-  Engines --> Evidence["保存回执 / 位置差异 ChangeEvidence / 撤销栈"]
-  Evidence --> Memory["Session 摘要 MD + 结构化成果记忆"]
-```
+[看跨文件写作、论文排版、季度汇报和微信收件实录](https://bdoffice.deepthink-x.com/#watch) · [浏览全部功能](https://bdoffice.deepthink-x.com/features)
 
-- **清晰的状态所有权**：`Session` 拥有对话与记忆；`Task` 拥有目标、预算与步骤回执；`Attempt` 代表当前主机的单次租约执行。已打开文档由编辑器实时内存模型独占，未保存的 Headless 修改必须先通过标准保存校验再移交编辑器。详见 [架构说明](docs/ARCHITECTURE.md)。
+## 下载与使用边界
 
----
+| 入口 | 用途 |
+| --- | --- |
+| [Windows x64](https://github.com/whdite/bdOffice/releases/latest) | 完整桌面应用。版本变化见 [更新日志](CHANGELOG.md)。 |
+| [Android 协同端](https://bdoffice.deepthink-x.com/api/download/android) | 与电脑配对后查看会话、任务和文件。由桌面端调用模型并处理文件。[配对说明](docs/REMOTE.md) |
+| [源码构建](docs/BUILD.md) | 自行构建桌面应用。[Android 构建说明](docs/MOBILE.md) |
 
-## 命令行（CLI）与外部 Agent 自动化
+- **文件与模型**　文件默认在本机打开和保存。使用在线模型时，任务所需的内容会发给所选服务商，按其规则计费。请先确认资料可以发送。[隐私说明](PRIVACY.md)
+- **改动与恢复**　可选择逐项确认或自动执行。在工作记录里查看结果，对支持撤销的修改执行回退。处理复杂模板或重要文件时，建议先用副本核对排版和公式。
+- **下载校验**　正式版本提供 SHA-256 清单和 Minisign 签名。[校验步骤](DOWNLOADS.md) · [签名公钥](SIGNING-KEYS.md)
 
-所有核心文件读写与「导出为 PDF」管线均可在无可见窗口模式下运行（与 GUI 复用同一渲染导出函数，且不抢占桌面单实例锁）：
+## 开发与自动化
+
+在「设置 → 集成」中选择 **Skill + CLI、MCP 或全部**，即可为 Claude Code、Codex、Orca、OpenCode 和 WorkBuddy 配置大狗 Office。也可以批量配置已检测的助手。MCP 默认使用本机 stdio，无需开放端口。Orca 首次接入需确认插件权限。其他助手可导入[办公 Skill](skills/bigdogoffice/SKILL.md) 或 ZIP。详见[接入说明](packages/cli/README.md#one-click-setup-and-mcp)。
+
+在终端直接使用命令时，先按集成页提示配置命令行入口，再进入文件所在目录。
 
 ```sh
-# 1. 由 Markdown 文稿直接生成原生 Word 文档并读取段落结构 JSON
-bigdogoffice create --type docx --from "会议纪要.md" --out "会议纪要.docx"
-bigdogoffice docs read "会议纪要.docx" --full --json
-
-# 2. 无界面将 DOCX / XLSX / PPTX / MD / HTML 导出为版面一致的 PDF（输出单行 JSON 回执）
-bigdogoffice convert "季度汇报.pptx" --to pdf --out "季度汇报.pdf" --json
+bigdogoffice info "参会名单.xlsx" --json
+bigdogoffice sheet read "参会名单.xlsx" --range A1:D10 --json
+bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头会.pdf" --json
 ```
 
-- 完整命令语法与退出码契约见 [CLI 文档](packages/cli/README.md)。
-- 仓库内置 [`skills/bigdogoffice`](skills/bigdogoffice) 办公自动化技能规范，可直接挂载至支持本地工具调用的外部开发 Agent。
+[CLI 参考](packages/cli/README.md) · [办公 Agent Skill](skills/bigdogoffice/SKILL.md) · [架构与数据流](docs/ARCHITECTURE.md)
 
----
+<details>
+<summary><strong>从源码运行与代码目录</strong></summary>
 
-## 安装下载与签名校验
-
-1. **获取安装包**：前往 **[GitHub Releases 最新版本](https://github.com/whdite/bdOffice/releases/latest)** 或国内镜像 **[官方网站下载中心](https://bdoffice.deepthink-x.com/updates#downloads)** 下载对应系统架构的安装包与配套 Android APK。
-2. **连接模型（可选）**：纯本地文档编辑开箱即用、完全离线；启用 AI 时在「设置 → AI 模型」填入你自有的服务商密钥或本地网关地址（详见 [模型与本地数据配置](docs/CONFIGURATION.md)）。
-3. **Minisign 数字签名校验**：每个官方发行包均附带 `SHA256SUMS.txt`、`release-manifest.json` 及 `.minisig` 签名文件。固定发布公钥：
-
-```text
-RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
-```
-
-```sh
-minisign -Vm <下载的安装包文件名> -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
-```
-
-详细校验规程与历史公钥轮换记录见 [下载与完整性校验](DOWNLOADS.md) 及 [SIGNING-KEYS.md](SIGNING-KEYS.md)。Android 配对与中继服务自部署见 [Android 指南](docs/MOBILE.md) 与 [Remote 自部署](docs/REMOTE.md)。
-
----
-
-## Monorepo 工程结构与源码构建
-
-### 源码目录地图
-
-| 路径 | 模块职责 |
-| :--- | :--- |
-| [`apps/shell`](apps/shell) | Electron 桌面外壳、`WebContentsView` 多标签管理、全局 AI 大狗、实验 Bot、持久任务调度与设置 |
-| [`apps/docs`](apps/docs) · [`sheets`](apps/sheets) · [`slides`](apps/slides) · [`pdf`](apps/pdf) · [`markdown`](apps/markdown) · [`html`](apps/html) | 六类专业文档编辑器应用（其中 `apps/sheets/native/xlsx-engine` 为 Rust `.xlsx` 原生侧车） |
-| [`apps/mobile`](apps/mobile) · [`apps/remote-server`](apps/remote-server) | Android 轻客户端（uni-app + 原生容器）与单账号自部署认证/信令/加密离线收发箱服务 |
-| [`packages/*-engine`](packages) · [`pdf2docx`](packages/pdf2docx) · [`odf2ooxml`](packages/odf2ooxml) · [`doc2docx`](packages/doc2docx) | 纯 TypeScript 文档解析、版面几何重建、格式转换与窄补丁写回引擎（无 Electron 依赖） |
-| [`packages/agent-core`](packages/agent-core) · [`ai-provider`](packages/ai-provider) · [`project-store`](packages/project-store) | 共享 Agent 循环、多协议流式模型适配、Session 成果记忆与回收站生命周期管理 |
-| [`packages/remote-*`](packages/remote-core) · [`computer-use`](packages/computer-use) · [`cli`](packages/cli) | 自适应加密远程传输协议、独立辅助进程电脑操作工具与无界面命令行工具 |
-
-### 从源码运行
-
-Windows 1.2.5 支持导入 PPTX 和 POTX 模板，改善旧格式导入、大型表格加载与文档编辑。详见 [1.2.5 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.2.5)。本仓库独立维护公开源码，源码构建以当前仓库为准。
-
-环境要求：**Node.js 24.14+**、**npm 10+**、支持 2024 Edition 的 **Rust stable** 工具链及对应系统原生 C++ 构建工具（详见 [各平台构建说明](docs/BUILD.md)）。
+准备 Node.js 24.14+（24.x）、npm 10+、支持 2024 Edition 的 Rust 稳定版和系统编译工具。请先按 [构建指南](docs/BUILD.md) 安装对应平台的依赖。
 
 ```sh
 git clone https://github.com/whdite/bdOffice.git
@@ -172,12 +102,19 @@ npm run build:all
 npm exec -- electron apps/shell
 ```
 
-首次全量构建（含 Rust 表格侧车与编辑器 Preload）完成后，日常开发可执行 `npm run dev` 启动热重载工作区，或运行 `npm test` 执行引擎与应用单测套件。
+| 目录 | 职责 |
+| --- | --- |
+| [apps/shell](apps/shell) | 桌面窗口、工作区、任务执行和文件权限 |
+| [apps](apps) | 六个编辑器、Android 协同端与远程服务 |
+| [packages/agent-core](packages/agent-core) · [packages/ai-provider](packages/ai-provider) | AI 对话循环、工具调用和模型适配 |
+| [packages](packages) | 文档引擎、格式转换、渲染与 CLI |
 
----
+</details>
 
-## 参与贡献、隐私与许可证
+## 参与项目
 
-- **参与贡献**：欢迎通过 [GitHub Issues](https://github.com/whdite/bdOffice/issues) 反馈缺陷或提交 Pull Request，提交前请阅读 [贡献指南](CONTRIBUTING.md)。安全漏洞请遵循 [安全报告说明](SECURITY.md) 私密披露。
-- **隐私透明**：本地编辑可离线完成，不需要上传文件到大狗Office；启用 AI 时，所选任务资料和请求按配置发送至对应模型或工具服务商。官方发行版的基础版本统计采用严格字段白名单，绝不收集任何文档内容、文件名、路径、提示词、密钥或硬件序列号，详见 [隐私说明](PRIVACY.md)。
-- **开源许可与致谢**：本项目源码基于 **[Apache License 2.0](LICENSE)** 开源分发。衷心感谢 [GenOffice](https://github.com/genspark-ai/genoffice)、Electron、Univer、PDFium、pdf.js、pdf-lib、Tiptap/ProseMirror、Konva、HarfBuzz、calamine 与 IronCalc 等优秀开源项目奠定的坚实基石（详见 [NOTICE](NOTICE) 与 [ACKNOWLEDGEMENTS.md](ACKNOWLEDGEMENTS.md)）。
+欢迎提交 [Issue](https://github.com/whdite/bdOffice/issues/new) 或 [Pull Request](https://github.com/whdite/bdOffice/pulls)。报告排版或公式问题时，请附应用版本、复现步骤、预期结果和最小脱敏样例。安全问题按 [安全策略](SECURITY.md) 反馈。
+
+项目基于 [GenOffice](https://github.com/genspark-ai/genoffice) 开发，采用 [Apache License 2.0](LICENSE)。感谢上游项目和所有贡献者。
+
+[贡献指南](CONTRIBUTING.md) · [版权声明](NOTICE) · [第三方致谢](ACKNOWLEDGEMENTS.md)

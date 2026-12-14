@@ -1,4 +1,16 @@
 import {
+  alignVisualHints,
+  canvasDigest,
+  compactContext,
+  compactSlideResult,
+  continueRequest,
+  editPages,
+  looseOutline,
+  previousReview,
+  type OutlineBadge,
+} from './deck-session'
+import type { AgentMessage as DeckHistoryMessage } from '@genoffice/agent-core'
+import {
   IMAGE_VARIATION,
   finishImageTool,
   hasExplicitOfficeFormatting,
@@ -161,6 +173,13 @@ export interface DeckAccess {
     signal?: AbortSignal,
   ): Promise<VisualTemplatePick>
   creationRunId?(): string | number
+  /** Stable only for this mounted document + chat. Run IDs still cancel old callbacks. */
+  creationScope?(): string
+  creationHistory?(): readonly DeckHistoryMessage[]
+  restoredReview?(): ReturnType<typeof previousReview>
+  onPlanChange?(plan: OutlineBadge): void
+  continueApproved?(): boolean
+  compactGeneration?: boolean
   isBlankDeck?(): boolean
   /** Content-only review; resolves only after the user edits/confirms or cancels. */
   reviewDeckOutline?(draft: DeckOutlineDraft, signal?: AbortSignal): Promise<DeckOutlineReview>
@@ -188,13 +207,17 @@ export interface DeckAccess {
    *  mode="insert_at" inserts a single page at position insertAt (later pages shift) — used to re-insert failed pages at their original position.
    *  On pipeline failure it automatically falls back to element-level mode; fallbackReason explains why (ok is still true).
    *  deckName = presentation name derived from user input, used as the file name when the new draft is saved (instead of "Untitled-timestamp"). */
+  generationRevision?(): Promise<string>
   landGeneratedPages?(
     pageMarkers: string[],
     mode?: 'replace' | 'append' | 'insert_at',
     deckName?: string,
     insertAt?: number,
+    expectedRevision?: string,
   ): Promise<{
     ok: boolean
+    generationRevision?: string | undefined
+    stale?: boolean
     pages?: number
     appendedFrom?: number
     insertedIndex?: number
@@ -435,6 +458,7 @@ const TOOLS: AgentToolDef[] = [
       type: 'object',
       properties: {
         query: { type: 'string', description: 'Search keywords' },
+        full: { type: 'boolean', description: 'Return full search excerpts when needed.' },
         maxResults: { type: 'integer', description: 'Max results, default 6' },
       },
       required: ['query'],
@@ -596,6 +620,53 @@ const TOOLS: AgentToolDef[] = [
     },
   },
   {
+    name: 'read_deck_outline',
+    description:
+      'Read a reviewed outline in this presentation conversation. Omit outline_id for latest. Returns templates, revision, progress and pages. Use start (one-based) and count to read a range.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        outline_id: { type: 'string' },
+        start: { type: 'integer', minimum: 1 },
+        count: { type: 'integer', minimum: 1, maximum: 200 },
+      },
+    },
+  },
+  {
+    name: 'edit_deck_outline',
+    description:
+      'Reopen the editable outline. Omit changes to let the user edit directly, supply one-based page changes for targeted edits, or supply a full reordered pages list. edit_templates=true opens the existing template picker first. The prior plan remains on cancel. Use the new ID after confirmation.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        outline_id: { type: 'string' },
+        edit_templates: { type: 'boolean' },
+        changes: {
+          type: 'array',
+          maxItems: 200,
+          items: {
+            type: 'object',
+            properties: {
+              page: { type: 'integer', minimum: 1 },
+              title: { type: 'string' },
+              brief: { type: 'string' },
+            },
+            required: ['page'],
+          },
+        },
+        pages: {
+          type: 'array',
+          maxItems: 200,
+          items: {
+            type: 'object',
+            properties: { title: { type: 'string' }, brief: { type: 'string' } },
+            required: ['title', 'brief'],
+          },
+        },
+      },
+    },
+  },
+  {
     name: 'prepare_deck_outline',
     description:
       'Draft a pure-text outline and open the editable outline review. For a new presentation, first use the user’s attached template references or choose_visual_templates if available and visual selection has not been addressed. The user can multi-select references or skip to automatic design. Supply topic and approx_pages (preferred for long decks), context with real evidence, or already planned title/brief pages. This does not edit, render or create slides. The result contains the confirmed outline ID, exact user-selected references and edited text; after confirmation, use supplementary resources as needed and call generate_deck with that outline_id.',
@@ -603,6 +674,10 @@ const TOOLS: AgentToolDef[] = [
       type: 'object',
       properties: {
         topic: { type: 'string', description: 'Presentation topic and user requirements.' },
+        edit: {
+          type: 'boolean',
+          description: 'Reopen the previous review only on an explicit edit request.',
+        },
         user_template_id: {
           type: 'string',
           description:
@@ -622,18 +697,18 @@ const TOOLS: AgentToolDef[] = [
             properties: {
               title: { type: 'string', maxLength: OUTLINE_TITLE_LIMIT },
               brief: {
-                type: 'string',
+                type: ['string', 'array'],
+                items: { type: 'string' },
                 maxLength: OUTLINE_BRIEF_LIMIT,
                 description:
                   'Plain text content plan for this page, without layout, geometry or image requests.',
               },
             },
-            required: ['title', 'brief'],
           },
         },
         dataSource: { type: 'string', enum: ['user', 'document', 'search', 'sample'] },
       },
-      required: ['topic'],
+      required: [],
     },
   },
   {
@@ -748,7 +823,7 @@ const TOOLS: AgentToolDef[] = [
         outline_id: {
           type: 'string',
           description:
-            'Exact confirmed outline ID returned by prepare_deck_outline in this run. Required for a new deck in the interactive editor.',
+            'Confirmed outline_id from this document and chat. Reuse the same ID to continue a paused generation. Already written pages are preserved.',
         },
         topic: {
           type: 'string',
@@ -779,10 +854,15 @@ const TOOLS: AgentToolDef[] = [
         pages: {
           type: 'array',
           description:
-            'Optional: pass directly when you already know each page (as many pages generated as planned). With many pages prefer topic and internal planning, to avoid over-long truncated arguments',
+            'After approval omit pages or supply only visual hints, e.g. [{page: 3, layout: "compare"}]. No need to repeat the approved text.',
           items: {
             type: 'object',
             properties: {
+              page: {
+                type: 'integer',
+                minimum: 1,
+                description: 'One-based approved page for a sparse visual hint.',
+              },
               title: { type: 'string', description: 'Page title' },
               type: { type: 'string', description: 'cover|content|data|closing' },
               brief: {
@@ -816,7 +896,7 @@ const TOOLS: AgentToolDef[] = [
                   'Optional resolved PageSpec from resolve_slide_resource. Use to combine native chart/table/icon components without another design call.',
               },
             },
-            required: ['title', 'brief', 'layout'],
+            // Reviewed pages are authoritative. Visual hints can omit their text.
           },
         },
         insert_mode: {
@@ -896,7 +976,17 @@ const TOOLS: AgentToolDef[] = [
     name: 'get_slide_resource',
     description:
       'Read an exact PPT Master resource ID: design guide, available concrete pages, original slot bounds and kinds, native chart/table capability or local icon URL. Raw SVG is optional reference data, not slide content.',
-    inputSchema: { type: 'object', properties: SLIDE_RESOURCE_GET_FIELDS, required: ['id'] },
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ...SLIDE_RESOURCE_GET_FIELDS,
+        full: {
+          type: 'boolean',
+          description: 'Read the full design guide if its excerpt was insufficient.',
+        },
+      },
+      required: ['id'],
+    },
   },
   {
     name: 'resolve_slide_resource',
@@ -1395,7 +1485,17 @@ export function createSlidesSkill(access: DeckAccess): AgentSkill {
   }
 
   // Safety net for when the AI ignores the "pass all pages at once" constraint: separate calls no longer overwrite each other (P0-1).
-  const state: SkillState = { htmlGenerated: false }
+  let state: SkillState = { htmlGenerated: false, scope: access.creationScope?.() }
+  const syncScope = () => {
+    const scope = access.creationScope?.()
+    if (state.scope !== scope) state = { htmlGenerated: false, scope }
+    if (state.imageFailureRun !== access.creationRunId?.()) {
+      state.imageFailureRun = access.creationRunId?.()
+      state.imageFailures = 0
+      state.imagesUnavailable = false
+    }
+    return state
+  }
   return {
     id: 'slides',
     // live like tools: the off-note overrides the prose that still mentions the hidden tools
@@ -1427,10 +1527,14 @@ export function createSlidesSkill(access: DeckAccess): AgentSkill {
     },
     // live view: the predicates are re-read before every model request
     get tools() {
+      syncScope()
       const hidden = hiddenMediaTools(access)
       return TOOLS.filter(
         (tool) =>
           !hidden.has(tool.name) &&
+          (tool.name !== 'image_search' || !state.imagesUnavailable) &&
+          (!['read_deck_outline', 'edit_deck_outline'].includes(tool.name) ||
+            !!access.reviewDeckOutline) &&
           (tool.name !== 'choose_visual_templates' || !!access.chooseVisualTemplates) &&
           (!['list_user_slide_templates', 'get_user_slide_template'].includes(tool.name) ||
             !!access.listUserTemplates) &&
@@ -1440,26 +1544,55 @@ export function createSlidesSkill(access: DeckAccess): AgentSkill {
       )
     },
     buildContext: () => {
+      syncScope()
       const outline = `<deck outline>\n${buildDeckOutline(access.getSlides(), access.getCurrent(), access.getSelectedIds())}\n</deck outline>`
-      const progress = buildProgressNote(state)
       const approved = state.approvedOutline
-      const picked =
-        state.templatePick?.runId === access.creationRunId?.() ? state.templatePick : undefined
+      const inScope =
+        approved && (approved.runId === access.creationRunId?.() || resuming(access, state))
+      const progress =
+        !approved || (inScope && !approved.needsReview && approved.status !== 'blocked')
+          ? buildProgressNote(state)
+          : ''
+      const picked = pickedTemplates(access, state)
       const references = picked?.references ?? access.templateReferences?.() ?? []
       const templateContext =
         references.length || picked || access.templateChoiceConfirmed?.()
           ? `<user-template-references addressed="true">${JSON.stringify(references.map(({ id, layer, name }) => ({ id, layer, name })))}\nFirst reference in each layer is primary. An empty confirmed list means automatic design; do not reopen the picker.</user-template-references>`
           : ''
       const creation =
-        approved?.status === 'ready' && approved.runId === access.creationRunId?.()
+        inScope &&
+        !approved.needsReview &&
+        (approved.status === 'ready' || approved.status === 'paused')
           ? `\n<approved-content-outline id="${approved.id}" pages="${approved.pages.length}">Use generate_deck with this outline_id. Preserve the confirmed order and content; layout: ${approved.layers.layoutResourceId ?? approved.layers.builtinTemplateId ?? 'automatic'}; style: ${approved.layers.style?.id ?? 'none'}; curated design: ${approved.layers.design?.id ?? 'none'}.</approved-content-outline>`
           : ''
-      return [outline, templateContext, progress, creation].filter(Boolean).join('\n')
+      const previous =
+        approved && access.creationScope && !creation
+          ? `<previous-outline id="${approved.id}" status="${approved.status}" pages="${approved.pages.length}">Use read_deck_outline or edit_deck_outline for the previous task. Never reuse it for a different topic.</previous-outline>`
+          : ''
+      return [
+        outline,
+        templateContext,
+        progress,
+        creation,
+        previous,
+        !approved && access.restoredReview?.()
+          ? 'A prior outline is available for read_deck_outline. Use edit_deck_outline for a fresh review before any replacement.'
+          : '',
+        approved?.needsReview || approved?.status === 'blocked'
+          ? 'Review the current canvas first. Do not replay an uncertain slide write.'
+          : '',
+        state.imagesUnavailable
+          ? 'Skip further image searches. Preserve required media. For optional imagery use existing assets, vector icons or native graphics.'
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
     },
     executeTool: async (call, signal) => {
-      const plan = state.approvedOutline
+      const owner = syncScope()
+      const plan = owner.approvedOutline
       try {
-        const execution: ToolExecution = await executeTool(access, call, state, signal)
+        const execution: ToolExecution = await executeTool(access, call, owner, signal)
         if (
           call.name === 'generate_deck' &&
           plan?.status === 'in-progress' &&
@@ -1472,21 +1605,31 @@ export function createSlidesSkill(access: DeckAccess): AgentSkill {
         return execution
       } finally {
         // Validation/design failures before any landing can be retried with
-        // the same approval in this run, without another user checkpoint.
+        // the same approval if the current conversation and canvas still match.
         if (
           call.name === 'generate_deck' &&
           plan?.status === 'in-progress' &&
           plan.claim === call.id
         ) {
-          plan.status = 'ready'
+          plan.status =
+            plan.done?.length && plan.done.every(Boolean)
+              ? 'consumed'
+              : plan.done?.some(Boolean)
+                ? 'paused'
+                : 'ready'
           delete plan.claim
         }
+        if (owner.scope === access.creationScope?.()) notifyPlan(access, owner)
       }
     },
   }
 }
 
 interface SkillState {
+  scope?: string
+  imageFailureRun?: string | number
+  imagesUnavailable?: boolean
+  imageFailures?: number
   htmlGenerated: boolean
   /** Retrieved source URLs and actual text excerpts for the figure gate. */
   webSources?: Map<string, string>
@@ -1502,6 +1645,7 @@ interface SkillState {
   /** Topic of the most recent generate_deck (used by save_style_template) */
   lastTopic?: string
   templatePick?: {
+    instruction?: string
     runId: string | number | undefined
     references: VisualTemplateReference[]
   }
@@ -1515,8 +1659,16 @@ interface SkillState {
     layers: ResolvedTemplateLayers
     pages: ContentOutlinePage[]
     dataSource?: unknown
-    status: 'ready' | 'in-progress' | 'consumed'
+    status: 'ready' | 'in-progress' | 'consumed' | 'paused' | 'blocked'
     claim?: string
+    instruction?: string
+    canvas?: string
+    needsReview?: boolean
+    done?: boolean[]
+    savedInput?: Record<string, unknown>
+    designs?: Record<string, unknown>[]
+    designStyle?: string
+    offset?: number
   }
 }
 
@@ -1559,6 +1711,59 @@ function blockScratchBuild(
  * so it "sees" which pages are still missing, a mechanical reminder to finish (rather than a
  * one-shot prompt constraint). Returns an empty string when there is no plan.
  */
+function currentDeckRevision(access: DeckAccess) {
+  return access.generationRevision ? access.generationRevision() : canvasDigest(access.getSlides())
+}
+
+function imageLookupFailure(state: SkillState | undefined, reason: string) {
+  if (!state) return
+  state.imageFailures = (state.imageFailures ?? 0) + 1
+  if (state.imageFailures >= 2 || /\b(?:401|403|429)\b|authentication|rate.limit/i.test(reason))
+    state.imagesUnavailable = true
+}
+function pickedTemplates(access: DeckAccess, state: SkillState) {
+  const pick = state.templatePick
+  if (!pick) return
+  if (pick.runId === access.creationRunId?.()) return pick
+  if (
+    access.creationScope &&
+    state.scope === access.creationScope() &&
+    !access.templateReferences?.().length &&
+    !access.templateChoiceConfirmed?.() &&
+    continueRequest(access.creationInstruction?.() ?? '', pick.instruction)
+  )
+    return pick
+  return undefined
+}
+function resuming(access: DeckAccess, state: SkillState) {
+  return (
+    !!access.creationScope &&
+    state.scope === access.creationScope() &&
+    (access.continueApproved?.() ||
+      continueRequest(access.creationInstruction?.() ?? '', state.approvedOutline?.instruction))
+  )
+}
+function notifyPlan(access: DeckAccess, state: SkillState) {
+  const plan = state.approvedOutline
+  if (!plan || !access.onPlanChange || access.creationScope?.() !== state.scope) return
+  const done = plan.done?.filter(Boolean).length ?? 0
+  access.onPlanChange({
+    id: plan.id,
+    count: plan.pages.length,
+    done,
+    status: plan.needsReview
+      ? 'review'
+      : plan.status === 'consumed'
+        ? 'complete'
+        : plan.status === 'blocked'
+          ? 'blocked'
+          : plan.status === 'in-progress'
+            ? 'running'
+            : done
+              ? 'partial'
+              : 'ready',
+  })
+}
 function buildProgressNote(state?: SkillState): string {
   if (!state || !state.plannedPages) return ''
   const planned = state.plannedPages
@@ -1582,7 +1787,9 @@ function buildProgressNote(state?: SkillState): string {
     `<generation-progress>\n` +
     `⚠️ Incomplete: ${planned} pages planned, ${done} generated, ${planned - done} still missing.\n` +
     `Unfinished: ${remaining.join(', ')}.\n` +
-    `Immediately fill in the unfinished pages above with generate_deck(pages: briefs for the missing pages, insert_mode:"append"); do not stop and do not substitute native tools.\n` +
+    (state.approvedOutline
+      ? `Continue only the missing pages by calling generate_deck with outline_id="${state.approvedOutline.id}". Do not append duplicates.\n`
+      : `Immediately fill in the unfinished pages above with generate_deck(pages: briefs for the missing pages, insert_mode:"append"); do not stop and do not substitute native tools.\n`) +
     `</generation-progress>`
   )
 }
@@ -1814,7 +2021,7 @@ async function executeTool(
   call: AgentToolCall,
   state?: SkillState,
   signal?: AbortSignal,
-) {
+): Promise<ToolExecution> {
   const slides = access.getSlides()
   switch (call.name) {
     case 'read_slide': {
@@ -1970,7 +2177,7 @@ async function executeTool(
         }
       }
       // output for the LLM: title+URL+summary (each summary truncated to 120 chars to stay lean)
-      const SNIPPET_MAX = 120
+      const SNIPPET_MAX = call.input.full === true ? 4000 : 240
       const lines: string[] = []
       if (r.answer) lines.push(`Direct answer: ${r.answer.slice(0, 300)}\n`)
       r.results.forEach((it, i) => {
@@ -1994,14 +2201,30 @@ async function executeTool(
     case 'image_search': {
       const query = String(call.input.query ?? '').trim()
       if (!query) return fail(t('aiFailImageSearch'), 'query must not be empty')
-      const r = await window.slidesApi.imageSearch(query, Number(call.input.maxResults) || 8)
-      // a backend failure must not read as an empty gallery — the model would fabricate image choices
-      if (r.method === 'error') {
+      if (state?.imagesUnavailable)
         return fail(
           t('aiFailImageSearch'),
-          `image search failed (service error, not an empty result — you may retry): ${r.error ?? 'unknown error'}`,
+          'Image source unavailable. No images returned. Continue the approved deck with existing assets, native shapes or local icons. Do not retry image_search in this request.',
         )
+      const r = await window.slidesApi
+        .imageSearch(query, Math.max(1, Math.min(8, Number(call.input.maxResults) || 4)))
+        .catch(() => ({
+          method: 'error' as const,
+          images: [],
+          error: 'Image service unavailable.',
+        }))
+      if (r.method === 'error' || !r.images?.length) {
+        const reason = r.error || 'No matching images'
+        if (!signal?.aborted) imageLookupFailure(state, reason)
+        return {
+          ...fail(
+            t('aiFailImageSearch'),
+            `Image search: ${reason}. No images returned. ${state?.imagesUnavailable ? 'Stop image_search. Continue with available assets or local graphics.' : 'Do not invent image URLs.'}`,
+          ),
+          effect: 'not_applied' as const,
+        }
       }
+      if (state) state.imageFailures = 0
       // output for the LLM: keep the existing format (the LLM needs to read URLs into image_queries; format unchanged)
       const lines = r.images.map(
         (im, i) =>
@@ -2216,6 +2439,225 @@ async function executeTool(
       }
     }
 
+    case 'read_deck_outline':
+    case 'edit_deck_outline': {
+      if (!access.reviewDeckOutline || !state)
+        return fail(t('aiFailPlan'), 'Review is not available here.')
+      const id = typeof call.input.outline_id === 'string' ? call.input.outline_id.trim() : ''
+      const live = state.approvedOutline
+      const restored = access.restoredReview?.()
+      const saved =
+        !live || (id && live.id !== id)
+          ? (previousReview(access.creationHistory?.() ?? [], id || undefined) ??
+            (restored && (!id || id === restored.id) ? restored : undefined))
+          : undefined
+      if ((!live || (id && live.id !== id)) && !saved)
+        return {
+          ...fail(
+            t('aiFailPlan'),
+            'No matching reviewed outline in this conversation. Use prepare_deck_outline.',
+          ),
+          effect: 'not_applied' as const,
+        }
+      const plan = saved ?? live!
+      const ids = saved?.templateIds ?? live!.layers.references.map((r) => r.id)
+      if (call.name === 'read_deck_outline') {
+        const start = Math.max(1, Math.trunc(Number(call.input.start) || 1))
+        const count = Math.min(200, Math.max(1, Math.trunc(Number(call.input.count) || 12)))
+        const done = saved ? [] : (live!.done?.flatMap((ok, i) => (ok ? [i + 1] : [])) ?? [])
+        return {
+          mutated: false,
+          effect: 'not_applied' as const,
+          summary: `${creationCopy(getLang()).accepted} · ${plan.pages.length}`,
+          output: JSON.stringify({
+            outline_id: plan.id,
+            topic: plan.topic,
+            template_ids: ids,
+            status: saved || live?.needsReview ? 'review_required' : live!.status,
+            total: plan.pages.length,
+            completed: done,
+            start,
+            pages: plan.pages.slice(start - 1, start - 1 + count),
+            next:
+              saved || live?.needsReview
+                ? 'Use edit_deck_outline to review the saved text before generating.'
+                : live?.status === 'blocked'
+                  ? 'A write could not be verified. Inspect the affected slides without repeating the write.'
+                  : live?.status === 'consumed'
+                    ? 'Already generated. Use slide edit tools or explicitly review a replacement.'
+                    : 'Use edit_deck_outline for changes, or generate_deck with this ID to continue missing pages.',
+          }),
+        }
+      }
+      if (live?.status === 'in-progress' || live?.status === 'blocked')
+        return {
+          ...fail(
+            t('aiFailPlan'),
+            'Check the outstanding write in the presentation before changing the plan.',
+          ),
+          effect: 'not_applied' as const,
+        }
+      const updated = editPages(plan.pages, call.input)
+      if (!updated)
+        return {
+          ...fail(
+            t('aiFailPlan'),
+            'Provide complete title/brief pages or one-based page changes. The previous outline is intact.',
+          ),
+          effect: 'not_applied' as const,
+        }
+      const runId = access.creationRunId?.()
+      const local = ids.some(isUserSlideTemplateId) ? await access.listUserTemplates?.() : undefined
+      let resolved = await resolveVisualTemplateReferences(ids, local)
+      if (!resolved && call.input.edit_templates !== true)
+        return {
+          ...fail(
+            t('aiFailPlan'),
+            'A template is missing. Use edit_templates=true to choose replacement references.',
+          ),
+          effect: 'not_applied' as const,
+        }
+      if (call.input.edit_templates === true) {
+        if (!access.chooseVisualTemplates)
+          return fail(t('aiFailPlan'), 'Template selection is not available.')
+        const picked = await access.chooseVisualTemplates(
+          structuredClone(resolved?.references ?? []),
+          signal,
+        )
+        if (!picked.confirmed || signal?.aborted || runId !== access.creationRunId?.())
+          return {
+            ...fail(t('aiFailPlan'), 'Template edit cancelled. Previous plan retained.'),
+            denied: true,
+            effect: 'not_applied' as const,
+          }
+        const chosen = picked.references.map((ref) => ref.id)
+        resolved = await resolveVisualTemplateReferences(
+          chosen,
+          chosen.some(isUserSlideTemplateId) ? await access.listUserTemplates?.() : undefined,
+        )
+      }
+      if (!resolved || signal?.aborted || runId !== access.creationRunId?.())
+        return {
+          ...fail(t('aiFailPlan'), 'Template review unavailable. Original outline retained.'),
+          effect: 'not_applied' as const,
+        }
+      // Keep the original until the user approves the replacement. The UI
+      // receives the actual edited pages, not model-created template objects.
+      const partial =
+        !saved &&
+        live?.status === 'paused' &&
+        !live.needsReview &&
+        live.done?.some(Boolean) &&
+        ids.length === resolved.references.length &&
+        ids.every((id, index) => id === resolved!.references[index]?.id) &&
+        live.canvas === (await currentDeckRevision(access))
+          ? live
+          : undefined
+      const review = await access.reviewDeckOutline(
+        {
+          topic: plan.topic,
+          baseTemplate: resolved.base,
+          visualStyle: resolved.style,
+          designTemplate: resolved.design,
+          templateReferences: resolved.references,
+          pages: structuredClone(updated),
+          replacesExisting: access.isBlankDeck?.() === false,
+          ...(partial ? { retainedPages: partial.done!.filter(Boolean).length } : {}),
+        },
+        signal,
+      )
+      if (
+        !review.approved ||
+        runId !== access.creationRunId?.() ||
+        signal?.aborted ||
+        access.creationScope?.() !== state.scope
+      )
+        return {
+          ...fail(t('aiFailPlan'), 'Outline edit cancelled. Previous plan retained.'),
+          denied: true,
+          effect: 'not_applied' as const,
+        }
+      const pages = validateContentOutline(review.pages)
+      if (!pages)
+        return fail(t('aiFailPlan'), 'Invalid edited outline. The previous plan is intact.')
+      const canvas = access.creationScope ? await currentDeckRevision(access) : undefined
+      if (
+        signal?.aborted ||
+        runId !== access.creationRunId?.() ||
+        access.creationScope?.() !== state.scope
+      )
+        return {
+          ...fail(t('aiFailPlan'), 'The active session changed.'),
+          effect: 'not_applied' as const,
+        }
+      if (partial && partial.canvas !== canvas)
+        return {
+          ...fail(
+            t('aiFailPlan'),
+            'The presentation changed during review. Reopen the outline to review the current document.',
+          ),
+          effect: 'not_applied' as const,
+        }
+      const unchanged = (i: number) =>
+        pages[i]?.title === partial?.pages[i]?.title && pages[i]?.brief === partial?.pages[i]?.brief
+      const keep =
+        partial &&
+        pages.length === partial.pages.length &&
+        partial.done!.every((done, i) => !done || unchanged(i))
+          ? partial
+          : undefined
+      const revised = crypto.randomUUID()
+      state.templatePick = {
+        runId,
+        instruction: access.creationInstruction?.(),
+        references: resolved.references,
+      }
+      state.approvedOutline = {
+        id: revised,
+        runId,
+        topic: plan.topic,
+        coreHook: pages[0]!.title,
+        instruction: access.creationInstruction?.(),
+        canvas,
+        context: saved ? undefined : live?.context,
+        status: keep ? 'paused' : 'ready',
+        baseTemplate: resolved.base,
+        layers: resolved,
+        pages,
+        dataSource: plan.dataSource,
+        ...(keep
+          ? {
+              done: keep.done,
+              offset: keep.offset,
+              designStyle: keep.designStyle,
+              savedInput: keep.savedInput,
+              designs: pages.map((page, i) =>
+                unchanged(i)
+                  ? keep.designs![i]!
+                  : designApprovedPage(page, i, pages.length, keep.designs?.[i]),
+              ),
+            }
+          : {}),
+      }
+      state.plannedPages = keep ? pages.length : undefined
+      state.plannedTitles = keep ? pages.map((p) => p.title) : undefined
+      state.pageDone = keep?.done
+      return {
+        output: JSON.stringify({
+          status: 'approved',
+          outline_id: revised,
+          replaces: plan.id,
+          topic: plan.topic,
+          pages,
+          ...(keep ? { completed: keep.done!.flatMap((ok, i) => (ok ? [i + 1] : [])) } : {}),
+          template_references: resolved.references,
+          next: 'Use generate_deck only with the revised outline_id. Do not repeat selection or review.',
+        }),
+        summary: `${creationCopy(getLang()).accepted} · ${pages.length}`,
+        mutated: false,
+        effect: 'not_applied' as const,
+      }
+    }
     case 'choose_visual_templates': {
       const copy = templateAttachmentCopy(getLang())
       if (!access.chooseVisualTemplates || !state)
@@ -2234,7 +2676,36 @@ async function executeTool(
         denied: true,
       })
       if (cancelled()) return cancellation()
-      if (state.approvedOutline && state.approvedOutline.runId === runId)
+      if (access.creationScope && state.approvedOutline && call.input.edit === true) {
+        return executeTool(
+          access,
+          {
+            ...call,
+            name: 'edit_deck_outline',
+            input: { outline_id: state.approvedOutline.id, edit_templates: true },
+          },
+          state,
+          signal,
+        )
+      }
+      if (
+        state.approvedOutline &&
+        (state.approvedOutline.runId === runId || resuming(access, state))
+      ) {
+        if (access.creationScope && ['ready', 'paused'].includes(state.approvedOutline.status)) {
+          const current = state.approvedOutline
+          return {
+            output: JSON.stringify({
+              confirmed: true,
+              skipped: current.layers.references.length === 0,
+              references: current.layers.references,
+              outline_id: current.id,
+              next: 'Existing template choice and outline available. Continue with generate_deck or edit_deck_outline.',
+            }),
+            mutated: false,
+            summary: copy.selected,
+          }
+        }
         return {
           ...fail(
             t('aiFailPlan'),
@@ -2242,7 +2713,8 @@ async function executeTool(
           ),
           effect: 'not_applied' as const,
         }
-      const previous = state.templatePick?.runId === runId ? state.templatePick : undefined
+      }
+      const previous = pickedTemplates(access, state)
       const existing = previous?.references ?? access.templateReferences?.() ?? []
       let references = existing
       // A confirmed selection (including a deliberate skip) or attached references
@@ -2271,7 +2743,11 @@ async function executeTool(
           ...fail(t('aiFailPlan'), 'A selected template is unavailable in the local catalogue.'),
           effect: 'not_applied' as const,
         }
-      state.templatePick = { runId, references: layers.references }
+      state.templatePick = {
+        runId,
+        instruction: access.creationInstruction?.(),
+        references: layers.references,
+      }
       return {
         output: JSON.stringify({
           confirmed: true,
@@ -2295,8 +2771,10 @@ async function executeTool(
           effect: 'not_applied' as const,
         }
       const previous = state.approvedOutline
-      if (previous && previous.runId === access.creationRunId?.()) {
-        if (previous.status === 'ready')
+      if (previous && call.input.edit === true)
+        return executeTool(access, { ...call, name: 'edit_deck_outline' }, state, signal)
+      if (previous && (previous.runId === access.creationRunId?.() || resuming(access, state))) {
+        if (previous.status === 'ready' || previous.status === 'paused')
           return {
             output: JSON.stringify({
               status: 'approved',
@@ -2307,7 +2785,7 @@ async function executeTool(
               design_template: previous.layers.design,
               template_references: previous.layers.references,
               pages: previous.pages,
-              next: 'Use this already-confirmed outline_id with generate_deck; do not request another review.',
+              next: 'Use this confirmed outline_id with generate_deck. Only edit_deck_outline should initiate a requested revision.',
             }),
             mutated: false,
             summary: `${copy.accepted} · ${previous.pages.length} ${copy.pages}`,
@@ -2320,10 +2798,6 @@ async function executeTool(
           effect: 'not_applied' as const,
         }
       }
-      delete state.approvedOutline
-      delete state.plannedPages
-      delete state.plannedTitles
-      delete state.pageDone
       const unread = access.unreadTextAttachments?.() ?? []
       if (unread.length)
         return {
@@ -2333,7 +2807,8 @@ async function executeTool(
           ),
           effect: 'not_applied' as const,
         }
-      const topic = String(call.input.topic ?? '').trim()
+      const topic =
+        String(call.input.topic ?? '').trim() || looseOutline(call.input.pages)?.[0]?.title || ''
       const context = String(call.input.context ?? '').trim() || undefined
       if (!topic)
         return {
@@ -2341,7 +2816,7 @@ async function executeTool(
           effect: 'not_applied' as const,
         }
       const runId = access.creationRunId?.()
-      const picked = state.templatePick?.runId === runId ? state.templatePick : undefined
+      const picked = pickedTemplates(access, state)
       let references = picked?.references ?? access.templateReferences?.()
       const selection = access.templateLayers?.() ?? {
         ...EMPTY_TEMPLATE_LAYERS,
@@ -2426,8 +2901,8 @@ async function executeTool(
           effect: 'not_applied' as const,
         }
       if (call.input.pages !== undefined) {
-        const supplied = validateContentOutline(call.input.pages)
-        if (!supplied || (requested !== undefined && supplied.length !== requested))
+        const supplied = looseOutline(call.input.pages)
+        if (!supplied)
           return {
             ...fail(
               t('aiFailPlan'),
@@ -2448,7 +2923,7 @@ async function executeTool(
           const size = Math.min(12, count - pages.length)
           let batch: ContentOutlinePage[] | null = null
           let problem = 'The text planner did not return the requested number of valid pages.'
-          for (let attempt = 0; attempt < 2 && !batch; attempt++) {
+          for (let attempt = 0; attempt < (access.compactGeneration ? 1 : 2) && !batch; attempt++) {
             const result = await access.planDeckOutline({
               topic,
               count: size,
@@ -2467,7 +2942,7 @@ async function executeTool(
               signal,
             })
             if (cancelled()) return cancellation()
-            const candidate = result.ok ? validateContentOutline(result.outline?.pages) : null
+            const candidate = result.ok ? looseOutline(result.outline?.pages) : null
             if (candidate?.length === size) {
               batch = candidate
               if (!coreHook) coreHook = String(result.outline?.core_hook ?? '').trim()
@@ -2503,7 +2978,14 @@ async function executeTool(
           effect: 'not_applied' as const,
         }
       const id = crypto.randomUUID()
+      const canvas = access.creationScope ? await currentDeckRevision(access) : undefined
+      if (cancelled() || access.creationScope?.() !== state.scope) return cancellation()
+      state.plannedPages = undefined
+      state.plannedTitles = undefined
+      state.pageDone = undefined
       state.approvedOutline = {
+        canvas,
+        instruction: access.creationInstruction?.(),
         id,
         runId,
         topic,
@@ -2528,7 +3010,7 @@ async function executeTool(
           ...(imported ? { user_template_id: imported.id } : {}),
           next: imported
             ? 'Call generate_deck with outline_id to fill the imported template. Use get_user_slide_template only when you need to assign specific layouts or structured slot values.'
-            : 'The user has confirmed this exact text and page order. Use supplementary resources if needed and call generate_deck with outline_id. Do not call outline review again for this creation.',
+            : 'The user has confirmed this exact text and page order. Use supplementary resources if needed and call generate_deck with outline_id. Reopen with edit_deck_outline only for requested revisions.',
         }),
         mutated: false,
         summary: `${copy.accepted} · ${edited.length} ${copy.pages}`,
@@ -2676,36 +3158,83 @@ async function executeTool(
 
       const canvasW = 1280
       const canvasH = 720
+      const candidate = state?.approvedOutline
+      const suppliedId =
+        typeof call.input.outline_id === 'string' ? call.input.outline_id.trim() : ''
+      const scoped = !!access.creationScope && state?.scope === access.creationScope()
+      const current = candidate?.runId === access.creationRunId?.()
+      const requested =
+        !!candidate &&
+        (suppliedId === candidate.id ||
+          (!suppliedId && scoped && (current || resuming(access, state!))))
+      const pending = !!candidate && (candidate.status === 'ready' || candidate.status === 'paused')
+      // Never turn an explicit resume into an append of the entire plan.
       const insertMode: 'replace' | 'append' =
-        call.input.insert_mode === 'append' && !(access.reviewDeckOutline && access.isBlankDeck?.())
+        call.input.insert_mode === 'append' &&
+        !(
+          access.reviewDeckOutline &&
+          (access.isBlankDeck?.() || suppliedId || (candidate?.status === 'paused' && requested))
+        )
           ? 'append'
           : 'replace'
       const needsOutline = !!access.reviewDeckOutline && insertMode === 'replace'
-      const candidateOutline = state?.approvedOutline
       const approved =
-        needsOutline &&
-        candidateOutline?.id === call.input.outline_id &&
-        candidateOutline?.runId === access.creationRunId?.() &&
-        candidateOutline?.status === 'ready'
-          ? candidateOutline
-          : undefined
+        needsOutline && requested && pending && (current || scoped) ? candidate : undefined
       if (needsOutline && !approved) {
-        const ready =
-          candidateOutline?.status === 'ready' &&
-          candidateOutline.runId === access.creationRunId?.()
-        return {
-          ...fail(
-            t('aiFailGenDeck'),
-            ready
-              ? `Use the confirmed outline_id "${candidateOutline.id}". No slides were changed.`
-              : 'First call prepare_deck_outline and wait for the user to confirm the editable text outline. The new deck was not generated.',
-          ),
-          effect: 'not_applied' as const,
-        }
+        const recovered =
+          access.creationHistory &&
+          previousReview(access.creationHistory(), suppliedId || undefined)
+        const help =
+          candidate?.status === 'blocked'
+            ? 'A slide write has an unknown result. Inspect the current presentation before any further write.'
+            : candidate?.status === 'consumed'
+              ? 'This outline was already generated. Edit existing slides or explicitly reopen edit_deck_outline to replace the deck.'
+              : candidate?.status === 'in-progress'
+                ? 'Generation is still running. Do not submit another copy.'
+                : candidate && pending && (current || scoped)
+                  ? `Use the confirmed outline_id "${candidate.id}". No slides were changed.`
+                  : recovered
+                    ? `The saved outline ${recovered.id} is available. Use edit_deck_outline to review the saved plan in this document.`
+                    : 'First call prepare_deck_outline and wait for the user to confirm the editable text outline. The new deck was not generated.'
+        return { ...fail(t('aiFailGenDeck'), help), effect: 'not_applied' as const }
       }
       if (approved) {
+        if (approved.canvas && approved.canvas !== (await currentDeckRevision(access))) {
+          approved.needsReview = true
+          return {
+            ...fail(
+              t('aiFailGenDeck'),
+              'This presentation changed after the outline was approved. Inspect the current slides or use edit_deck_outline to confirm a new replacement. No slides changed.',
+            ),
+            effect: 'not_applied' as const,
+          }
+        }
+        if (
+          signal?.aborted ||
+          state?.scope !== access.creationScope?.() ||
+          state?.approvedOutline !== approved ||
+          !['ready', 'paused'].includes(approved.status)
+        )
+          return {
+            ...fail(
+              t('aiFailGenDeck'),
+              'The review or current document changed. No write was attempted.',
+            ),
+            effect: 'not_applied' as const,
+          }
+        if (approved.savedInput && approved.done?.some(Boolean)) {
+          call = { ...call, input: { ...approved.savedInput, outline_id: approved.id } }
+        } else if (approved.savedInput && !current) {
+          call = {
+            ...call,
+            input: { ...approved.savedInput, ...call.input, outline_id: approved.id },
+          }
+        }
+        delete approved.needsReview
+        approved.runId = access.creationRunId?.()
         approved.status = 'in-progress'
         approved.claim = call.id
+        notifyPlan(access, state!)
       }
       const PLAN_BATCH = 12 // Per-batch planning cap (kept slightly conservative against truncation)
       const GEN_BATCH = 2 // Per-page generation concurrency (opus large output + proxy concurrent streams time out easily; lowered to 2, stability first)
@@ -2713,12 +3242,27 @@ async function executeTool(
 
       let coreHook = approved?.coreHook || String(call.input.core_hook ?? '').trim()
       const style = String(call.input.style ?? '').trim()
-      const hints = Array.isArray(call.input.pages) ? call.input.pages : []
-      if (approved && hints.length && hints.length !== approved.pages.length)
+      const rawHints = Array.isArray(call.input.pages) ? call.input.pages : []
+      const normalized = !approved && rawHints.length ? looseOutline(rawHints) : undefined
+      if (normalized === null) {
         return {
           ...fail(
             t('aiFailGenDeck'),
-            'The visual hints must match the confirmed page count. Omit pages to let the pipeline design the approved outline.',
+            'Every new page needs a title and a brief. With a confirmed outline, pass its ID alone.',
+          ),
+          effect: 'not_applied' as const,
+        }
+      }
+      // Visual suggestions may be incomplete; reviewed content is authoritative.
+      // Never guess a mapping for explicit media, data slots or template pages.
+      const hints = approved
+        ? alignVisualHints(approved.pages, rawHints)
+        : rawHints.map((raw, i) => ({ ...raw, ...normalized?.[i] }))
+      if (!hints)
+        return {
+          ...fail(
+            t('aiFailGenDeck'),
+            'Give each visual hint a unique one-based page number, or align all hints with the approved page order. No pages were written.',
           ),
           effect: 'not_applied' as const,
         }
@@ -2803,7 +3347,8 @@ async function executeTool(
           signal,
         )
         if (!result.ok) {
-          if (result.effect === 'unknown' && approved) approved.status = 'consumed'
+          if (result.effect === 'unknown' && approved)
+            approved.status = access.creationScope ? 'blocked' : 'consumed'
           access.onProgress?.({
             stage: 'done',
             total: 0,
@@ -2845,21 +3390,24 @@ async function executeTool(
           ...fail(t('aiFailGenDeck'), 'The page generation pipeline is unavailable.'),
           effect: 'not_applied' as const,
         }
-      const pages: Array<Record<string, unknown>> = approved
-        ? hints.length
-          ? approved.pages.map((page, index) =>
-              designApprovedPage(page, index, approved.pages.length, hints[index], true),
-            )
-          : []
-        : (hints as Array<Record<string, unknown>>)
+      const pages: Array<Record<string, unknown>> = approved?.designs
+        ? structuredClone(approved.designs)
+        : approved
+          ? hints.length || access.compactGeneration
+            ? approved.pages.map((page, index) =>
+                designApprovedPage(page, index, approved.pages.length, hints[index], true),
+              )
+            : []
+          : (hints as Array<Record<string, unknown>>)
       const topic = approved?.topic ?? String(call.input.topic ?? '').trim()
       const context =
-        [approved?.context, String(call.input.context ?? '').trim()].filter(Boolean).join('\n\n') ||
-        undefined
+        compactContext(
+          [approved?.context, String(call.input.context ?? '')],
+          access.compactGeneration ? 12000 : 1000000,
+        ) || undefined
       // Every per-page request re-sends the context; cap it so N pages don't multiply a huge attachment
-      const PAGE_CONTEXT_MAX = 8000
-      const pageContext =
-        context && context.length > PAGE_CONTEXT_MAX ? context.slice(0, PAGE_CONTEXT_MAX) : context
+      const PAGE_CONTEXT_MAX = access.compactGeneration ? 3000 : 8000
+      const pageContext = context ? compactContext([context], PAGE_CONTEXT_MAX) : undefined
       const styleTemplateName = String(call.input.style_template ?? '').trim() || undefined
       const baseTemplateId = approved?.layers.layoutResourceId
       const builtinTemplateId = approved?.layers.builtinTemplateId
@@ -3029,7 +3577,11 @@ async function executeTool(
       }
       // User clicked stop → checked inside each stage loop, abort as soon as possible (pages already landed are kept)
       let attemptedLanding = false
-      const cancelled = () => signal?.aborted === true
+      const generationId = access.creationRunId?.()
+      const cancelled = () =>
+        signal?.aborted === true ||
+        generationId !== access.creationRunId?.() ||
+        state?.scope !== access.creationScope?.()
       const cancelResult = (landed: number, totalPages: number) => ({
         output: `The user stopped generation. ${landed} page(s) already landed${totalPages ? ` (${totalPages} planned)` : ''} and remain on the canvas.`,
         mutated: landed > 0,
@@ -3043,6 +3595,8 @@ async function executeTool(
       })
       if (cancelled()) return cancelResult(0, 0)
 
+      if (approved?.designStyle) styleSkill = approved.designStyle
+      if (!styleSkill && style && pages.length && access.compactGeneration) styleSkill = style
       const needStyleGen =
         !styleSkill && access.generateStyleSkill && (topic || pages.length === 0 || !style)
       if (needStyleGen) {
@@ -3057,7 +3611,7 @@ async function executeTool(
         const sr = await access.generateStyleSkill!({
           topic: styleTopic,
           ...(style ? { styleHint: style } : {}),
-          ...(context ? { questionnaire: context } : {}),
+          ...(pageContext ? { questionnaire: pageContext } : {}),
           ...(signal ? { signal } : {}),
         })
         if (sr.ok && sr.styleSkill) styleSkill = sr.styleSkill
@@ -3211,7 +3765,7 @@ async function executeTool(
       // walk every page's image_queries and replace "English keywords (non-URL)" with real image URLs.
       // Entries that are already http(s) URLs are respected upstream, not re-searched; pages whose search failed keep an empty array (fail-open).
       // The same keyword is searched once per deck (fetching several candidates at once); allocation skips already-used URLs to avoid duplicate images across pages.
-      if (access.searchImages) {
+      if (access.searchImages && !state?.imagesUnavailable && !approved?.designs) {
         const isUrl = (s: string) => /^https?:\/\//i.test(s) || isPptMasterAssetUrl(s)
         const normKw = (s: string) => s.toLowerCase().replace(/\s+/g, ' ')
         // Collect deduplicated search keywords across the deck
@@ -3242,15 +3796,19 @@ async function executeTool(
             summary: t('aiStageImagesRunning', { done: 0, total: totalSearches }),
           })
           let imagesDone = 0
-          await Promise.all(
-            uniqueKeywords.map(async (kw) => {
-              if (cancelled()) return
+          let cursor = 0
+          // Two workers at most. Never start the rest of a deck's lookups
+          // after the source has refused the request or the user hit Stop.
+          const worker = async () => {
+            while (!cancelled() && !state?.imagesUnavailable && cursor < uniqueKeywords.length) {
+              const kw = uniqueKeywords[cursor++]!
               try {
                 const urls = await access.searchImages!(kw, 5, signal)
                 candidatesByKw.set(normKw(kw), urls)
-              } catch {
-                /* fail-open */
+              } catch (error) {
+                if (!cancelled()) imageLookupFailure(state, String(error))
               }
+              if (cancelled()) return
               imagesDone++
               access.onProgress?.({
                 stage: 'images',
@@ -3260,8 +3818,10 @@ async function executeTool(
                 status: 'running',
                 summary: t('aiStageImagesRunning', { done: imagesDone, total: totalSearches }),
               })
-            }),
-          )
+            }
+          }
+          await Promise.all([worker(), worker()])
+          if (cancelled()) return cancelResult(0, pages.length)
         }
         // Allocate page by page in order: explicit URLs are kept as-is (and counted as used); keywords pick from candidates, preferring images the deck hasn't used yet
         const usedUrls = new Set<string>()
@@ -3296,10 +3856,10 @@ async function executeTool(
           access.onProgress?.({
             stage: 'images',
             label: t('aiStageImages'),
-            done: totalSearches,
+            done: candidatesByKw.size,
             total: totalSearches,
             status: 'done',
-            summary: t('aiStageImagesDone', { n: totalSearches }),
+            summary: t('aiStageImagesDone', { n: candidatesByKw.size }),
           })
         }
       }
@@ -3316,7 +3876,14 @@ async function executeTool(
       if (state) {
         state.plannedPages = total
         state.plannedTitles = pages.map((p) => String(p.title ?? '').trim() || 'Untitled')
-        state.pageDone = new Array(total).fill(false)
+        state.pageDone =
+          approved?.done?.length === total ? [...approved.done] : new Array(total).fill(false)
+        if (approved && access.creationScope) {
+          approved.savedInput = structuredClone(call.input)
+          approved.designs = structuredClone(pages)
+          approved.designStyle = styleSkill
+          approved.done = state.pageDone
+        }
         state.lastStyleSkill = styleSkill
         if (draftTheme) state.lastTemplateId = draftTheme
         else delete state.lastTemplateId
@@ -3340,25 +3907,27 @@ async function executeTool(
       const deckImageFails: { page: number; url: string }[] = [] // Image download/conversion failures (page numbers are deck-global 1-based)
       const pageErrors: (string | undefined)[] = new Array(total).fill(undefined) // Last failure reason per page
       const pageResourceUsed = new Map<number, string>()
-      let landedPages = 0
-      let firstDone = false
-      let baseOffset = 0 // Number of existing pages before generated page 0 in the deck (>0 in append mode); used to re-insert retries at their original position
+      const existingDone = [...doneFlags]
+      const existingCount = existingDone.filter(Boolean).length
+      let landedPages = existingCount
+      let firstDone = existingCount > 0
+      let baseOffset = approved?.offset ?? 0 // Number of existing pages before generated page 0 in the deck (>0 in append mode); used to re-insert retries at their original position
       let nextToLand = 0 // Index of the next page to land (0-based)
 
       // Initialize per-page progress state (all pages pending)
-      const pageProgressItems: PageProgressItem[] = pages.map((p) => ({
-        title: String(p.title ?? '').trim() || t('aiPageN', { n: pages.indexOf(p) + 1 }),
-        status: 'pending',
+      const pageProgressItems: PageProgressItem[] = pages.map((p, i) => ({
+        title: String(p.title ?? '').trim() || t('aiPageN', { n: i + 1 }),
+        status: existingDone[i] ? 'done' : 'pending',
       }))
 
       // Send initial pages progress
       access.onProgress?.({
         stage: 'pages',
         label: t('aiStagePages'),
-        done: 0,
+        done: existingCount,
         total,
         status: 'running',
-        summary: t('aiStagePageRunning', { n: 1, total }),
+        summary: t('aiStagePageRunning', { n: existingCount + 1, total }),
         pages: [...pageProgressItems],
       })
 
@@ -3369,7 +3938,7 @@ async function executeTool(
         pageIndex: number,
       ): Promise<{ marker: string | null; err: string }> => {
         let lastErr = ''
-        for (let attempt = 0; attempt < 2; attempt++) {
+        for (let attempt = 0; attempt < (access.compactGeneration ? 1 : 2); attempt++) {
           if (cancelled()) return { marker: null, err: lastErr }
           if (attempt > 0 && BACKOFF_MS > 0) await new Promise((r) => setTimeout(r, BACKOFF_MS))
           const res = await access.generatePageLocal!(pageArgs)
@@ -3454,7 +4023,7 @@ async function executeTool(
           pageIndex,
           totalPages: total,
           coreHook,
-          style: styleSkill,
+          style: access.compactGeneration ? compactContext([styleSkill], 2600) : styleSkill,
           title: String(p.title ?? ''),
           brief: String(p.brief ?? ''),
           layout: String(p.layout ?? ''),
@@ -3488,17 +4057,62 @@ async function executeTool(
       }
 
       // Land in page order: starting from nextToLand, land as many as possible (stop at a gap and wait for it to generate).
+      // The comparison in the main process also covers the IPC/assembly
+      // window after the renderer-side check. A conflict is a proven no-op.
+      const commitPage = async (
+        marker: string,
+        mode: 'replace' | 'append' | 'insert_at',
+        at?: number,
+      ) => {
+        const r = await access.landGeneratedPages!(
+          [marker],
+          mode,
+          deckName,
+          at,
+          access.generationRevision ? approved?.canvas : undefined,
+        )
+        if (!r.ok && r.stale && approved) {
+          approved.status = 'in-progress'
+          approved.needsReview = true
+        }
+        return r
+      }
+      const writeUncertain = () => approved?.status === 'blocked'
+      // The user can edit while the page designer is running. Verify the
+      // actual canvas again at each commit, including the first and retries.
+      const readyToWrite = async () => {
+        if (approved?.canvas && approved.canvas !== (await currentDeckRevision(access))) {
+          approved.needsReview = true
+          return false
+        }
+        return !cancelled() && !writeUncertain() && !approved?.needsReview
+      }
       const flushLanded = async () => {
-        while (nextToLand < total && markerByIndex[nextToLand] !== null) {
-          if (cancelled()) return
+        while (
+          nextToLand < total &&
+          (existingDone[nextToLand] || markerByIndex[nextToLand] !== null)
+        ) {
+          if (cancelled() || writeUncertain()) return
+          if (existingDone[nextToLand]) {
+            nextToLand++
+            continue
+          }
           const marker = markerByIndex[nextToLand] as string
           if (marker.length > 0) {
             const m: 'replace' | 'append' = firstDone ? 'append' : insertMode
             // After attempting the first write, never replay this reviewed
             // replace operation; a partial landing must be repaired in place.
-            if (approved) approved.status = 'consumed'
+            if (!(await readyToWrite())) return
+            if (approved) approved.status = access.creationScope ? 'blocked' : 'consumed'
             attemptedLanding = true
-            const r = await access.landGeneratedPages!([marker], m, deckName)
+            const r =
+              existingCount > 0
+                ? await commitPage(
+                    marker,
+                    'insert_at',
+                    baseOffset + doneFlags.slice(0, nextToLand).filter(Boolean).length,
+                  )
+                : await commitPage(marker, m)
             if (r.ok) {
               if (r.fallbackReason) {
                 degraded.push(nextToLand)
@@ -3509,6 +4123,12 @@ async function executeTool(
               landedPages += 1
               firstDone = true
               doneFlags[nextToLand] = true
+              if (approved && access.creationScope) {
+                approved.offset = baseOffset
+                approved.canvas = r.generationRevision ?? (await currentDeckRevision(access))
+                approved.status = 'in-progress'
+                notifyPlan(access, state!)
+              }
               pageProgressItems[nextToLand] = { ...pageProgressItems[nextToLand]!, status: 'done' }
               access.onProgress?.({
                 stage: 'pages',
@@ -3536,19 +4156,27 @@ async function executeTool(
         }
       }
 
+      // The second page can render concurrently. Do not wait for it before
+      // a ready earlier page is committed. Each receipt updates the resume cursor.
       for (let start = 0; start < total; start += GEN_BATCH) {
-        if (cancelled()) break
-        const batchIdxs = []
-        for (let k = start; k < Math.min(start + GEN_BATCH, total); k++) batchIdxs.push(k)
-        const results = await Promise.all(
-          batchIdxs.map(async (idx) => ({ idx, marker: await genOne(pages[idx], idx + 1) })),
-        )
-        if (cancelled()) break
-        for (const { idx, marker } of results) {
-          if (marker && marker.length > 0) {
-            markerByIndex[idx] = marker
-          } else {
-            markerByIndex[idx] = '' // Empty-string placeholder; doesn't block subsequent landings
+        if (cancelled() || writeUncertain() || approved?.needsReview) break
+        const batch = []
+        for (let idx = start; idx < Math.min(start + GEN_BATCH, total); idx++) {
+          if (existingDone[idx]) continue
+          batch.push(
+            genOne(pages[idx]!, idx + 1)
+              .then((marker) => ({ idx, marker }))
+              .catch((error) => {
+                pageErrors[idx] = String(error).slice(0, 400)
+                return { idx, marker: null }
+              }),
+          )
+        }
+        for (const work of batch) {
+          const { idx, marker } = await work
+          if (cancelled() || writeUncertain() || approved?.needsReview) break
+          markerByIndex[idx] = marker || ''
+          if (!marker) {
             genFailed.push(idx)
             pageProgressItems[idx] = {
               ...pageProgressItems[idx]!,
@@ -3556,9 +4184,8 @@ async function executeTool(
               error: pageErrors[idx],
             }
           }
+          await flushLanded()
         }
-        // Batch generated → immediately land everything that can land (frontend shows pages one by one)
-        await flushLanded()
       }
       if (!cancelled()) await flushLanded() // Finalize
 
@@ -3566,12 +4193,12 @@ async function executeTool(
       //   insert_at (target position = existing-page offset + pages completed before this one).
       //   Landing-failed pages re-land (cheap: the one-slide pptx already exists). Pages whose
       //   generation failed get one more attempt here (a JSON spec retry is cheap).
-      if (!cancelled()) {
+      if (!cancelled() && !writeUncertain() && !approved?.needsReview) {
         const retryIdxs = [...new Set([...genFailed, ...landFailed])].sort((a, b) => a - b)
         for (const idx of retryIdxs) {
           if (cancelled()) break
           let marker = markerByIndex[idx]
-          if (!marker) marker = await genOne(pages[idx]!, idx + 1)
+          if (!marker && !access.compactGeneration) marker = await genOne(pages[idx]!, idx + 1)
           if (!marker) {
             pageProgressItems[idx] = {
               ...pageProgressItems[idx]!,
@@ -3581,14 +4208,15 @@ async function executeTool(
             continue
           }
           const isFirstLand = !firstDone
-          if (approved) approved.status = 'consumed'
+          if (writeUncertain()) break
+          if (!(await readyToWrite())) break
+          if (approved) approved.status = access.creationScope ? 'blocked' : 'consumed'
           attemptedLanding = true
           const r = isFirstLand
-            ? await access.landGeneratedPages!([marker], insertMode, deckName)
-            : await access.landGeneratedPages!(
-                [marker],
+            ? await commitPage(marker, insertMode)
+            : await commitPage(
+                marker,
                 'insert_at',
-                deckName,
                 baseOffset + doneFlags.slice(0, idx).filter(Boolean).length,
               )
           if (r.ok) {
@@ -3598,6 +4226,12 @@ async function executeTool(
             }
             landedPages += 1
             doneFlags[idx] = true
+            if (approved && access.creationScope) {
+              approved.offset = baseOffset
+              approved.canvas = r.generationRevision ?? (await currentDeckRevision(access))
+              approved.status = 'in-progress'
+              notifyPlan(access, state!)
+            }
             pageErrors[idx] = r.fallbackReason
             if (r.fallbackReason) degraded.push(idx)
             if (r.imageFailures) deckImageFails.push(...r.imageFailures)
@@ -3626,6 +4260,24 @@ async function executeTool(
         }
       }
 
+      if (approved?.needsReview)
+        return {
+          output:
+            'The presentation changed during generation. No further pages were written. Inspect the current slides and reopen the outline if a replacement is wanted.',
+          summary: t('aiFailGenDeck'),
+          mutated: landedPages > existingCount,
+          isError: true,
+          effect: landedPages > existingCount ? ('applied' as const) : ('not_applied' as const),
+        }
+      if (writeUncertain())
+        return {
+          output:
+            'The editor did not confirm a slide write. Inspect the presentation before resuming. No automatic replay.',
+          summary: t('aiFailGenDeck'),
+          mutated: landedPages > existingCount,
+          isError: true,
+          effect: 'unknown' as const,
+        }
       // User stopped midway: keep landed pages and finish honestly (no more retries / no failed-page reporting)
       if (cancelled()) {
         if (state) state.htmlGenerated = landedPages > 0 || state.htmlGenerated
@@ -3635,13 +4287,17 @@ async function executeTool(
           summary: t('aiSumStoppedKept', { n: landedPages }),
           outcome: 'cancelled',
         })
-        return cancelResult(landedPages, total)
+        return {
+          ...cancelResult(landedPages, total),
+          mutated: landedPages > existingCount,
+          effect: landedPages > existingCount ? ('applied' as const) : ('not_applied' as const),
+        }
       }
 
-      if (state) state.htmlGenerated = true
+      if (state && landedPages > 0) state.htmlGenerated = true
 
       // ── Sidecar persistence (fail-open): write styleSkill to .styleskill.json next to the draft
-      if (landedPages > 0 && access.saveSidecar && styleSkill) {
+      if (landedPages > existingCount && access.saveSidecar && styleSkill) {
         try {
           await access.saveSidecar({
             topic: topic || coreHook || '',
@@ -3653,27 +4309,29 @@ async function executeTool(
         }
       }
 
-      if (landedPages === 0) {
+      if (landedPages === existingCount) {
         access.onProgress?.({
           stage: 'done',
-          total: 0,
-          summary: t('aiStageAllFailed', { n: total }),
+          total: existingCount,
+          summary: t('aiStageAllFailed', { n: total - existingCount }),
           outcome: 'failed',
         })
         return {
           ...fail(
             t('aiFailGenDeck'),
-            `All ${total} pages failed to generate; retry or check the AI model configuration.`,
+            existingCount
+              ? `No new pages were generated. ${existingCount}/${total} retained. ${buildProgressNote(state)}`
+              : `All ${total} pages failed to generate; retry or check the AI model configuration.`,
           ),
           effect: attemptedLanding ? ('unknown' as const) : ('not_applied' as const),
         }
       }
 
-      // Send completion progress event
       access.onProgress?.({
         stage: 'done',
         total: landedPages,
-        summary: t('aiStageDoneSummary', { n: landedPages }),
+        summary: t('aiSumDeckGenerated', { done: landedPages, total }),
+        ...(landedPages < total ? { outcome: 'failed' as const } : {}),
       })
 
       const note = buildProgressNote(state)
@@ -3683,12 +4341,12 @@ async function executeTool(
       for (let i = 0; i < total; i++) if (!doneFlags[i]) stillFailed.push(i + 1)
       const usedResources = [...pageResourceUsed].filter(([index]) => doneFlags[index])
       const briefErr = (s?: string) => (s ? (s.length > 80 ? `${s.slice(0, 80)}…` : s) : '')
-      const okMsg = `Self-driven generation produced ${landedPages}/${total} pages (pages generated one by one and displayed as they land; failed pages were auto-retried).${usedResources.length ? ` ${usedResources.length} landed page(s) reused local PPT Master resources: ${[...new Set(usedResources.map(([, id]) => id))].join(', ')}.` : ''}`
+      const okMsg = `Self-driven generation produced ${landedPages}/${total} pages (${landedPages - existingCount} newly written, ${existingCount} retained).${usedResources.length ? ` ${usedResources.length} landed page(s) reused local PPT Master resources: ${[...new Set(usedResources.map(([, id]) => id))].join(', ')}.` : ''}`
       const failDetail = stillFailed
         .map((n) => `page ${n}${pageErrors[n - 1] ? ` (${briefErr(pageErrors[n - 1])})` : ''}`)
         .join(', ')
       const failMsg = stillFailed.length
-        ? ` ⚠️ ${failDetail} still failed after retry (these pages are missing from the deck; later pages shifted forward). To fill them in, call generate_deck again with briefs for just those pages and insert_mode:"append", and tell the user the page is at the end.`
+        ? ` ⚠️ ${failDetail} ${access.compactGeneration ? 'could not be generated' : 'still failed after retry'} (these pages are missing from the deck; later pages shifted forward). ${approved ? 'Continue the confirmed outline with generate_deck and its original outline_id. Do not append duplicate pages.' : 'Repair only the missing pages. Do not repeat successful edits.'}`
         : ' Fine-tune with the set_element_* / add_* tools.'
       // Pages that went through the plain-text fallback: the page exists in the deck but all design is lost; the model must be told explicitly to redo it in place, not silently treat it as success
       const degradedMsg = degraded.length
@@ -3741,10 +4399,14 @@ async function executeTool(
           (draftTheme ? ' Selected template: ' + draftTheme + '.' : '') +
           failMsg +
           degradedMsg +
+          (state?.imagesUnavailable
+            ? ' Optional image search was unavailable. No new image evidence was inferred.'
+            : '') +
           imageFailNote(deckImageFails) +
           deckAuditBlock +
           progressTail,
         mutated: true,
+        ...(stillFailed.length && approved && access.creationScope ? { isError: true } : {}),
         effect: 'applied' as const,
         summary: t('aiSumDeckGenerated', { done: landedPages, total }),
       }
@@ -3948,7 +4610,11 @@ async function executeTool(
           effect: 'not_applied' as const,
         }
       return {
-        output: JSON.stringify(detail),
+        output: compactSlideResult(
+          'get_slide_resource',
+          JSON.stringify(detail),
+          call.input.full === true || call.input.includeSource === true,
+        ),
         mutated: false,
         summary: `PPT Master · ${detail.name}`,
       }

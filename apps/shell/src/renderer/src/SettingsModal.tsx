@@ -1,3 +1,15 @@
+import { ReasoningControl } from '@genoffice/ui'
+import {
+  accountEfforts,
+  apiEfforts,
+  effortFor,
+  setModelEffort,
+} from '@genoffice/ai-provider/browser'
+import { LocalSearchOptions } from './LocalSearchOptions'
+import { Save20Regular as SaveSettingsIcon } from '@fluentui/react-icons'
+import {DesktopAppearance} from './DesktopAppearance'
+import {WhatsNew} from './WhatsNew'
+import {History20Regular as LogIcon, Key20Regular as ApiKeyIcon, Person20Regular as LogInIcon, Image20Regular as MediaIcon, Globe20Regular as SearchWebIcon, ArrowSync20Regular as ConnectIcon, CompassNorthwest20Regular as TourIcon} from '@fluentui/react-icons'
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import {
@@ -48,7 +60,7 @@ import { environmentCopy } from '../../shared/environment-copy'
 import type { BigDogReleaseStatus } from '../../shared/bigdog-release'
 import type { UpdateChannel, UpdateUiState } from '../../shared/update-api'
 import appIcon from './assets/app-icon.svg'
-import { Beaker20Regular } from '@fluentui/react-icons'
+import { Beaker20Regular, Phone20Regular, Desktop20Regular, Apps20Regular, Options20Regular, Sparkle20Regular, Info20Regular, PlugConnected20Regular } from '@fluentui/react-icons'
 import { IntegrationsPane, skillUpdateDue } from './IntegrationsPane'
 import { BotSettingsPane } from './BotHome'
 import { FoundSkills } from './FoundSkills'
@@ -99,12 +111,7 @@ const LANG_OPTIONS = [
   { value: 'zh-TW', label: '繁體中文' },
 ] as const
 
-// GenMail's option order: follow-system first, then the manual picks
-const THEME_OPTIONS = [
-  { value: 'system', labelKey: 'themeSystem' },
-  { value: 'light', labelKey: 'themeLight' },
-  { value: 'dark', labelKey: 'themeDark' },
-] as const satisfies readonly { value: UiTheme; labelKey: StringKey }[]
+
 
 const AI_FONT_SIZE_OPTIONS = [
   { value: 'default', labelKey: 'aiFontSizeDefault' },
@@ -189,75 +196,12 @@ const SECTIONS: readonly { id: SectionId; labelKey: StringKey | 'environment' | 
   { id: 'about', labelKey: 'setSecAbout' },
 ]
 
-function SectionIcon({ id }: { id: SectionId }) {
-  if (id === 'experiments') return <Beaker20Regular aria-hidden="true" style={{fontSize:16}}/>
-  if (id === 'remote')
-    return (
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <rect
-          x="4.5"
-          y="1.5"
-          width="7"
-          height="13"
-          rx="1.6"
-          stroke="currentColor"
-          strokeWidth="1.3"
-        />
-        <path d="M7 12h2" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      </svg>
-    )
-  if (id === 'aiModel') {
-    return (
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path
-          d="M8 1.8 9.5 6l4.2 1.5L9.5 9 8 13.2 6.5 9 2.3 7.5 6.5 6 8 1.8Z"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinejoin="round"
-        />
-        <path
-          d="M12.8 11.2v3M11.3 12.7h3"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinecap="round"
-        />
-      </svg>
-    )
-  }
-  if (id === 'integrations') {
-    return (
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path
-          d="M5.5 2v3M10.5 2v3M4 5h8v2.5a4 4 0 0 1-8 0V5ZM8 11.5V14"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-      </svg>
-    )
-  }
-  if (id === 'general') {
-    return (
-      <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-        <path
-          d="M2 5h8M13 5h1M2 11h1M6 11h8"
-          stroke="currentColor"
-          strokeWidth="1.3"
-          strokeLinecap="round"
-        />
-        <circle cx="11.5" cy="5" r="1.7" stroke="currentColor" strokeWidth="1.3" />
-        <circle cx="4.5" cy="11" r="1.7" stroke="currentColor" strokeWidth="1.3" />
-      </svg>
-    )
-  }
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-      <circle cx="8" cy="8" r="6.3" stroke="currentColor" strokeWidth="1.3" />
-      <path d="M8 7.4v3.4" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-      <circle cx="8" cy="5.1" r="0.8" fill="currentColor" />
-    </svg>
-  )
+const sectionIcons={aiModel:Sparkle20Regular,general:Options20Regular,environment:Desktop20Regular,
+  remote:Phone20Regular,integrations:PlugConnected20Regular,skills:Apps20Regular,
+  experiments:Beaker20Regular,about:Info20Regular} satisfies Record<SectionId,typeof Info20Regular>
+function SectionIcon({id}:{id:SectionId}){
+  const Icon=sectionIcons[id]
+  return <Icon aria-hidden="true"/>
 }
 
 /** label-over-value field row with an optional right-aligned action */
@@ -285,7 +229,7 @@ function Field({
   )
 }
 
-function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accounts' }) {
+export function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accounts' }) {
   const copy = accountCopy(lang)
   const [snapshot, setSnapshot] = useState<RuntimeProvidersSnapshot | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -337,7 +281,7 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
     return (
       <div className={`set-runtime-card${selected ? ' selected' : ''}`} key={provider.id}>
         <div className={`set-runtime-mark ${provider.id}`} aria-hidden="true">
-          {provider.id === 'codex' ? 'C' : 'A'}
+          <ProviderLogo id={provider.id==='codex'?'codex':'anthropic'} />
         </div>
         <div className="set-runtime-copy">
           <div className="set-runtime-name">{provider.label}</div>
@@ -400,7 +344,58 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
             </button>
           )}
         </div>
-        {provider.authenticated && provider.limits && <AccountLimits limits={provider.limits} lang={lang} />}
+        {provider.id === 'codex' && provider.authenticated && provider.models?.length ? (
+          <div className="set-account-model-budget">
+            <label className="set-field">
+              <span className="set-field-label">
+                {lang.startsWith('zh') ? '对话模型' : 'Model'}
+              </span>
+              <select
+                value={provider.selectedModel ?? ''}
+                disabled={busy !== null}
+                onChange={(event) => {
+                  const model = event.currentTarget.value
+                  run('model:codex', () => window.aiOffice.selectRuntimeModel('codex', model))
+                }}
+              >
+                <option value="">
+                  {lang.startsWith('zh') ? '默认' : 'Default'} · {provider.defaultModel}
+                </option>
+                {provider.models.map((model) => (
+                  <option value={model} key={model}>
+                    {model}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <ReasoningControl
+              lang={lang}
+              model={provider.selectedModel || provider.defaultModel || ''}
+              levels={accountEfforts(
+                provider.selectedModel || provider.defaultModel || '',
+                provider.reasoningCatalog,
+              )}
+              value={provider.selectedEffort ?? 'auto'}
+              defaultEffort={
+                provider.reasoningCatalog?.[provider.selectedModel || provider.defaultModel || '']
+                  ?.defaultEffort
+              }
+              disabled={busy !== null}
+              onChange={(value) =>
+                run('effort:codex', () =>
+                  window.aiOffice.selectRuntimeEffort(
+                    'codex',
+                    provider.selectedModel || provider.defaultModel || '',
+                    value,
+                  ),
+                )
+              }
+            />
+          </div>
+        ) : null}
+        {provider.authenticated && provider.limits && (
+          <AccountLimits limits={provider.limits} lang={lang} />
+        )}
       </div>
     )
   }
@@ -449,9 +444,9 @@ function AccountConnections({ lang, page }: { lang: string; page: 'api' | 'accou
 }
 
 /** Chat API, official account login and image generation are independent pages. */
-function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
+function AiModelPane({ t, lang,openFileSearch }: { t: TFunc; lang: string; openFileSearch?:boolean }) {
   const copy = aiModelCopy(lang)
-  const [page, setPage] = useState<'api' | 'accounts' | 'images' | 'search'>('api')
+  const [page, setPage] = useState<'api' | 'accounts' | 'images' | 'search'>(openFileSearch?'search':'api')
   const [catalog] = useState<AiCatalogEntry[]>(() => window.aiOffice.getAiProviders?.() ?? [])
   const [settings, setSettings] = useState<AiSettings | null>(null)
   const [editing, setEditing] = useState<AiSettings['provider']>()
@@ -692,6 +687,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
               document.getElementById(`set-ai-tab-${nextPage}`)?.focus()
             }}
           >
+            {id==='api'?<ApiKeyIcon aria-hidden="true"/>:id==='accounts'?<LogInIcon aria-hidden="true"/>:id==='images'?<MediaIcon aria-hidden="true"/>:<SearchWebIcon aria-hidden="true"/>}
             {copy.tabs[id]}
           </button>
         ))}
@@ -712,6 +708,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
         </div>
         {page === 'search' && settings && (
           <>
+            <LocalSearchOptions initiallyOpen={!!openFileSearch}/>
             <p className="set-field-desc set-ai-note">{copy.searchHint}</p>
             <div className="set-field">
               <label className="set-field-label" htmlFor="set-ai-search-provider">
@@ -819,6 +816,16 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
                 onChange={updateConfig}
               />
             )}
+            <ReasoningControl
+              lang={lang}
+              model={config.model}
+              value={effortFor(config)}
+              levels={apiEfforts(editProvider, config.model)}
+              disabled={testing || saving}
+              onChange={(value) =>
+                updateConfig({ reasoningEfforts: setModelEffort(config, value) })
+              }
+            />
             <div className="set-field">
               <div className="set-field-text">
                 <div className="set-field-stack">
@@ -1020,7 +1027,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
               aria-busy={testing}
               onClick={() => void test()}
             >
-              {testing ? t('setAiTesting') : t('setAiTest')}
+              <ConnectIcon aria-hidden="true"/>{testing ? t('setAiTesting') : t('setAiTest')}
             </button>
           ) : (
             <button
@@ -1042,7 +1049,7 @@ function AiModelPane({ t, lang }: { t: TFunc; lang: string }) {
             aria-busy={saving}
             onClick={() => void save()}
           >
-            {saving ? copy.saving : t('setAiSave')}
+            {!saving&&<SaveSettingsIcon aria-hidden="true"/>}{saving ? copy.saving : t('setAiSave')}
           </button>
         </div>
       )}
@@ -1106,6 +1113,7 @@ function AiStatusPill({ status }: { status: AiStatus | null }) {
 export interface SettingsModalProps {
   onClose: () => void
   initialSection?: string | undefined
+  initialBlock?:string|undefined
   /** an installed skill is older than the bundled one: dot on the Integrations entry */
   skillUpdateDue?: boolean
   onSkillUpdateDue?: (due: boolean) => void
@@ -1114,6 +1122,7 @@ export interface SettingsModalProps {
 export function SettingsModal({
   onClose,
   initialSection,
+  initialBlock,
   skillUpdateDue: updateDue = false,
   onSkillUpdateDue,
 }: SettingsModalProps) {
@@ -1128,6 +1137,9 @@ export function SettingsModal({
     if (SECTIONS.some((entry) => entry.id === initialSection))
       setSection(initialSection as SectionId)
   }, [initialSection])
+  const sectionLabel = (item:typeof SECTIONS[number])=>item.labelKey==='experiments'?(lang.startsWith('zh')?'实验功能':'Experiments'):
+    item.labelKey==='remote'?(lang.startsWith('zh')?'手机协作':'Phone collaboration'):
+    item.labelKey==='environment'?environmentCopy(lang).section:t(item.labelKey)
   const [theme, setTheme] = useState<UiTheme>('system')
   const [unitState, setUnitState] = useState<MeasurementUnitState | null>(null)
   const [csvLimitMb, setCsvLimitMb] = useState(CSV_IMPORT_DEFAULT_LIMIT_MB)
@@ -1146,6 +1158,7 @@ export function SettingsModal({
   const [aiPrefs, setAiPrefs] = useState<AiPanelPrefs>(DEFAULT_AI_PANEL_PREFS)
   const [channel, setChannel] = useState<UpdateChannel>('stable')
   const [appVersion, setAppVersion] = useState('')
+  const [showLog,setShowLog]=useState(false)
   const brand = bigDogCopy(lang)
   const [releaseStatus, setReleaseStatus] = useState<BigDogReleaseStatus | null>(null)
   const [updateState, setUpdateState] = useState<UpdateUiState | null>(null)
@@ -1238,7 +1251,11 @@ export function SettingsModal({
 
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose()
+      if(e.key !== 'Escape'||e.defaultPrevented)return
+      // A native base-select picker consumes Escape after the DOM key event.
+      if(typeof CSS!=='undefined'&&CSS.supports('selector(select:open)')&&document.querySelector('select:open'))return
+      if(e.target instanceof HTMLOptionElement||document.querySelector('.gs-dd-pop'))return
+      onClose()
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
@@ -1340,9 +1357,10 @@ export function SettingsModal({
         if (e.target === e.currentTarget) onClose()
       }}
     >
-      <div className="set-dialog" role="dialog" aria-modal="true" aria-label={t('settings')}>
+      <div className="set-dialog" inert={showLog} role="dialog" aria-modal="true" aria-label={t('settings')}>
         <div className="set-header">
-          <h2 className="set-title">{t('settings')}</h2>
+          <h2 className="set-title"><img src={appIcon} alt=""/>{t('settings')}</h2>
+          <h3 className="set-current-title" id="settings-section-heading">{sectionLabel(SECTIONS.find(s=>s.id===section)??SECTIONS[0]!)}</h3>
           <button className="set-close" onClick={onClose} aria-label={t('cancel')}>
             <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
               <path
@@ -1359,30 +1377,25 @@ export function SettingsModal({
             {SECTIONS.map((s) => (
               <button
                 key={s.id}
+                data-section={s.id}
                 className={`set-nav-item${section === s.id ? ' active' : ''}`}
                 aria-current={section === s.id}
                 onClick={() => setSection(s.id)}
               >
                 <SectionIcon id={s.id} />
-                {s.labelKey === 'experiments' ? (lang.startsWith('zh') ? '实验功能' : 'Experiments') : s.labelKey === 'remote'
-                  ? lang.startsWith('zh')
-                    ? '手机协作'
-                    : 'Phone collaboration'
-                  : s.labelKey === 'environment'
-                    ? environmentCopy(lang).section
-                    : t(s.labelKey)}
+                <span>{sectionLabel(s)}</span>
                 {s.id === 'integrations' && updateDue && (
                   <span className="set-nav-dot" role="img" aria-label={t('intgUpdateDue')} />
                 )}
               </button>
             ))}
           </nav>
-          <div className={`set-pane set-pane-${section}`}>
+          <div key={section} className={`set-pane set-pane-${section}`} role="region" aria-labelledby="settings-section-heading">
             {section === 'experiments' && <BotSettingsPane onOpen={() => {
               onClose()
               window.dispatchEvent(new Event('bigdog-bot-open'))
             }} />}
-            {section === 'aiModel' && <AiModelPane t={t} lang={lang} />}
+            {section === 'aiModel' && <AiModelPane t={t} lang={lang} openFileSearch={initialBlock==='rerank'} />}
             {section === 'skills' && <FoundSkills t={t} />}
             {section === 'remote' && <RemotePanel />}
             {section === 'environment' && (
@@ -1395,6 +1408,7 @@ export function SettingsModal({
             )}
             {section === 'general' && (
               <>
+                <DesktopAppearance theme={theme} onTheme={applyTheme} busy={generalBusy}/>
                 <h3 className="set-pane-title">{t('setSecGeneral')}</h3>
                 <Field
                   label={onboardingCopy(lang).reopen}
@@ -1407,7 +1421,7 @@ export function SettingsModal({
                         openOnboarding()
                       }}
                     >
-                      {uiCopy.reopen}
+                      <TourIcon aria-hidden="true"/>{uiCopy.reopen}
                     </button>
                   }
                 />
@@ -1424,22 +1438,7 @@ export function SettingsModal({
                     onPick={(v) => setLang(v as typeof lang)}
                   />
                 </div>
-                <div className="set-field">
-                  <div className="set-field-text">
-                    <label className="set-field-label">{t('theme')}</label>
-                  </div>
-                  <Dropdown
-                    className="set-dd"
-                    value={theme}
-                    disabled={generalBusy}
-                    ariaLabel={t('theme')}
-                    options={THEME_OPTIONS.map((opt) => ({
-                      value: opt.value,
-                      label: t(opt.labelKey),
-                    }))}
-                    onPick={(v) => applyTheme(v as UiTheme)}
-                  />
-                </div>
+
                 <div className="set-field">
                   <div className="set-field-text">
                     <label className="set-field-label">{t('setAiPanelSide')}</label>
@@ -1797,7 +1796,12 @@ export function SettingsModal({
                     <strong>{brand.product}</strong>
                   </div>
                 </div>
-                <Field label={t('versionLabel')} value={appVersion || '—'} />
+                <Field label={t('versionLabel')} value={appVersion || '—'} action={
+                  <button type="button" className="set-btn desk-release-link" onClick={()=>setShowLog(true)}>
+                    <LogIcon aria-hidden="true"/>{lang.startsWith('zh')?'更新日志':"What’s new"}
+                  </button>
+                } />
+                {showLog&&<WhatsNew version={appVersion} onClose={()=>setShowLog(false)}/>}
                 <Field
                   label={brand.website}
                   value={<BigDogWebsiteLink className="set-about-website" showAddress />}

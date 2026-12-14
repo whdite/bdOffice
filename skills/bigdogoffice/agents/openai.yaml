@@ -1,0 +1,4 @@
+interface:
+  display_name: "大狗 Office"
+  short_description: "用本机办公引擎生成、修改和核验 Word、表格、PPT 与 PDF"
+  default_prompt: "Use $bigdogoffice to turn my notes into a formatted Word report and check the result."

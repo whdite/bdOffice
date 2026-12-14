@@ -1,0 +1,645 @@
+/* Workspaces and Bot belong to the desktop. Their editors and webviews
+   do not inherit this stylesheet. */
+.app-frame .ai-bigdog-main,
+.app-frame .workspace-chat-panel.ai-bigdog-chat {
+  --conversation-width: 960px;
+  --timeline-user-bg: var(--accent-soft);
+  color: var(--text-primary);
+  background: var(--surface);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-header {
+  background: var(--surface);
+  border-color: var(--border);
+  padding: 14px 20px;
+  gap: 12px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-title {
+  font-size: 17px;
+  letter-spacing: -0.3px;
+  font-weight: 650;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-header-icon {
+  width: 31px;
+  height: 31px;
+  object-fit: contain;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-workspace-switch {
+  background: var(--desk-fill);
+  border: 1px solid var(--desk-tint-line);
+  border-radius: 9px;
+  padding: 5px 9px;
+  color: var(--text-secondary);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-header-actions {
+  gap: 8px;
+  align-items: center;
+}
+.app-frame
+  .ai-bigdog-chat
+  :is(
+    .workspace-chat-icon-btn,
+    .ai-nav-icon,
+    .ai-nav-branch,
+    .workspace-chat-context-trigger,
+    .workspace-chat-secondary-btn,
+    .ai-bigdog-memory-button,
+    .workspace-chat-activity
+  ) {
+  border-radius: 9px;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.app-frame
+  .ai-bigdog-chat
+  :is(
+    .workspace-chat-icon-btn,
+    .ai-nav-icon,
+    .ai-nav-branch,
+    .workspace-chat-context-trigger,
+    .workspace-chat-secondary-btn,
+    .ai-bigdog-memory-button
+  ):hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.app-frame .ai-bigdog-chat :is(.workspace-chat-sidebar, .ai-nav-section) {
+  background: var(--bg-content);
+  border-color: var(--border);
+}
+.app-frame .workspace-chat-sidebar {
+  padding: 14px 12px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-main-head {
+  min-height: 50px;
+  padding-inline: 15px;
+  border-bottom-color: var(--desk-hairline);
+  background: var(--surface);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-active-title {
+  font-weight: 620;
+  font-size: 14px;
+}
+.app-frame .ai-bigdog-chat .ai-sidebar-tabs {
+  padding: 3px;
+  background: var(--surface);
+  box-shadow: var(--desk-depth);
+  border-radius: 11px;
+  border: 1px solid var(--border);
+  gap: 3px;
+}
+.app-frame .ai-sidebar-tabs button {
+  font-size: 13px;
+  min-height: 31px;
+  color: var(--text-secondary);
+  border-radius: 8px;
+}
+.app-frame .ai-sidebar-tabs button.active,
+.app-frame .ai-sidebar-tabs button[aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 650;
+}
+.app-frame .ai-bigdog-chat .ai-nav-new-session {
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--desk-tint-line);
+  border-radius: 10px;
+  min-height: 33px;
+  font-weight: 600;
+}
+.app-frame .ai-bigdog-chat .ai-nav-new-session:hover {
+  background: var(--accent-soft);
+}
+.app-frame
+  :is(
+    .ai-session-row,
+    .ai-nav-search,
+    .ai-nav-item,
+    .ai-file-row,
+    .workspace-chat-session,
+    .workspace-chat-file,
+    .workspace-chat-project-option
+  ) {
+  border-radius: 9px;
+}
+.app-frame
+  :is(
+    .ai-session-row,
+    .ai-nav-item,
+    .workspace-chat-session,
+    .workspace-chat-project-option,
+    .workspace-chat-file
+  ):is(.active, .selected, [aria-current='true']) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+.app-frame
+  :is(
+    .ai-session-menu,
+    .ai-model-picker-pop,
+    .ai-model-popover,
+    .ai-skills-menu,
+    .workspace-chat-mention-picker,
+    .workspace-chat-context-layer [role='dialog'],
+    .workspace-chat-workspace-menu,
+    .ai-nav-menu
+  ) {
+  box-shadow: var(--shadow-menu);
+  border-color: var(--border);
+  border-radius: 13px;
+}
+.app-frame :is(.ai-session-menu, .ai-skills-menu, .ai-model-picker) button {
+  border-radius: 8px;
+}
+.app-frame
+  :is(.workspace-chat-panel, .bot-home, .managed-sessions-panel, .memory-panel)
+  :is(
+    .workspace-chat-scroll,
+    .workspace-chat-sidebar,
+    .workspace-chat-composer,
+    .ai-nav-history-body,
+    .bot-board,
+    .bot-lane
+  ) {
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-scroll {
+  background: var(--surface);
+  color: var(--text-primary);
+  padding-inline: clamp(16px, 3.8cqw, 42px);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-scroll:has(.desk-welcome) {
+  background:
+    radial-gradient(ellipse 54% 55% at 50% 43%, var(--desk-fill), transparent 92%), var(--surface);
+}
+.app-frame .ai-bigdog-chat .desk-welcome {
+  min-height: 100%;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 0;
+  text-align: center;
+  max-width: 590px;
+  padding: 16px 0 30px;
+  margin: 0 auto;
+}
+.app-frame .desk-welcome .workspace-chat-welcome-mascot {
+  width: clamp(86px, 17cqw, 130px);
+  height: auto;
+  flex: none;
+  margin: 0 0 10px;
+  position: relative;
+  filter: drop-shadow(0 6px 6px var(--desk-art-shadow));
+}
+.app-frame .desk-welcome .workspace-chat-welcome-title {
+  font-size: clamp(21px, 3.3cqw, 27px);
+  font-weight: 650;
+  color: var(--text-primary);
+  line-height: 1.35;
+  letter-spacing: -0.4px;
+  margin: 0;
+}
+.app-frame .desk-welcome p {
+  font-size: 14px;
+  color: var(--text-secondary);
+  line-height: 1.6;
+  margin: 7px 0 0;
+  max-width: 37em;
+}
+.desk-starters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 9px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 22px;
+  max-width: 100%;
+}
+.app-frame .desk-starters button,
+.tour-chips button {
+  display: inline-flex;
+  gap: 7px;
+  align-items: center;
+  justify-content: center;
+  font: 550 13px/1.4 var(--desktop-font);
+  border-radius: 11px;
+  padding: 9px 13px;
+  background: var(--surface);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  box-shadow: var(--desk-depth);
+  cursor: pointer;
+}
+.app-frame .desk-starters button svg {
+  color: var(--accent);
+  width: 18px;
+  height: 18px;
+}
+.app-frame .desk-starters button:nth-child(2) svg {
+  color: var(--desk-warm);
+}
+.app-frame .desk-starters button:nth-child(3) svg {
+  color: var(--desk-positive);
+}
+.app-frame .desk-starters button:hover,
+.tour-chips button:is(:hover, [aria-pressed='true']) {
+  background: var(--accent-soft);
+  border-color: var(--desk-tint-line);
+  color: var(--accent);
+}
+.desk-draft-offer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  padding: 6px 8px;
+  color: var(--text-secondary);
+}
+.desk-draft-offer button {
+  color: var(--accent);
+  border: none;
+  background: none;
+  cursor: pointer;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-message-text {
+  line-height: 1.72;
+  color: var(--text-primary);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-message.user .workspace-chat-message-text {
+  background: var(--accent-soft);
+  color: var(--text-primary);
+  border-radius: 15px 15px 4px 15px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-message-avatar {
+  border-radius: 10px;
+}
+.app-frame
+  .ai-bigdog-chat
+  :is(
+    .workspace-chat-work-group,
+    .workspace-chat-permission,
+    .workspace-chat-reasoning,
+    .workspace-tool-steps,
+    .run-review-card
+  ) {
+  border-color: var(--border);
+  border-radius: 12px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-composer {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow:
+    0 2px 4px var(--desk-low-shadow),
+    0 7px 28px color-mix(in srgb, var(--text-primary) 7%, transparent);
+  margin: 0 auto clamp(12px, 2cqw, 24px);
+  width: min(calc(100% - 32px), 990px);
+  min-width: 0;
+  padding: 6px 14px 11px;
+  transition:
+    box-shadow 0.16s ease,
+    border-color 0.16s ease;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-composer:focus-within {
+  border-color: var(--desk-tint-line);
+  box-shadow:
+    0 0 0 3px var(--desk-fill),
+    0 8px 28px color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-composer textarea {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  outline: none;
+  border-radius: 0;
+  padding: 9px 4px 8px;
+  line-height: 1.55;
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-progress {
+  font-size: 12px;
+  color: var(--text-secondary);
+  border-block-end: 1px solid var(--desk-hairline);
+  padding-inline: 3px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-composer-actions {
+  margin-top: 5px;
+  gap: 8px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-approval-options {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: 10px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-approval-options button {
+  color: var(--text-secondary);
+  padding: 6px 10px;
+  font-size: 12px;
+  border-radius: 7px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-approval-options button[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--accent);
+  box-shadow: var(--shadow-pill);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-primary-btn {
+  padding: 7px 16px;
+  border: 1px solid transparent;
+  background: var(--desk-action);
+  color: var(--desk-on-action);
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-primary-btn:hover:not(:disabled) {
+  background: var(--desk-action-hover);
+}
+.app-frame .ai-bigdog-chat .workspace-chat-primary-btn:disabled {
+  opacity: 0.5;
+}
+.app-frame :is(.workspace-chat-error, .bot-error) {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-radius: 10px;
+  border-color: var(--danger-border);
+}
+/* Shared branding, separate visual treatment for tasks and the inbox. */
+.app-frame :is(.bot-home, .bot-settings) {
+  --bot-ink: var(--accent);
+  --bot-tint: var(--desk-fill);
+  --bot-edge: var(--border);
+  --bot-shadow: var(--desk-depth);
+}
+.app-frame .bot-titlebar {
+  background: linear-gradient(110deg, var(--desk-fill), var(--surface) 62%);
+  padding: 14px clamp(15px, 2.2cqw, 26px);
+  border-color: var(--border);
+  gap: 12px;
+}
+.app-frame .bot-brand-mark {
+  background: var(--surface);
+  border: 1px solid var(--desk-tint-line);
+  border-radius: 13px;
+}
+.app-frame .bot-brand-copy h1 {
+  font-weight: 680;
+  font-size: 20px;
+}
+.app-frame .bot-titlebar nav {
+  background: var(--surface-subtle);
+  border-color: var(--border);
+  padding: 4px;
+  border-radius: 13px;
+}
+.app-frame .bot-titlebar nav button {
+  border: 1px solid transparent;
+  border-radius: 9px;
+  min-height: 33px;
+  padding-inline: 10px;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.app-frame .bot-titlebar nav button[aria-pressed='true'] {
+  color: var(--accent);
+  background: var(--surface);
+  border-color: var(--desk-tint-line);
+  box-shadow: var(--desk-depth);
+  font-weight: 630;
+}
+.app-frame .bot-titlebar nav button:hover:not([aria-pressed='true']) {
+  background: var(--bg-hover);
+}
+.app-frame .bot-board {
+  background: var(--bg-content);
+  border-color: var(--border);
+}
+.app-frame .bot-board-title h2 {
+  font-size: 15px;
+  color: var(--text-primary);
+}
+.app-frame .bot-rail-empty {
+  border: 1px dashed var(--border-strong);
+  background: var(--surface);
+  color: var(--text-tertiary);
+  border-radius: 14px;
+}
+.app-frame
+  :is(
+    .bot-lane,
+    .bot-kanban-card,
+    .bot-item,
+    .bot-thread,
+    .bot-notice,
+    .bot-automation,
+    .bot-profile,
+    .bot-connection-card,
+    .bot-lab-hero,
+    .bot-endpoint,
+    .bot-wechat-status
+  ) {
+  border-color: var(--border);
+  border-radius: 14px;
+}
+.app-frame .bot-lab-hero {
+  background: linear-gradient(112deg, var(--accent-soft), var(--desk-fill));
+  border: 1px solid var(--desk-tint-line);
+}
+.app-frame .bot-lane {
+  background: var(--surface-subtle);
+}
+.app-frame :is(.bot-kanban-card, .bot-item, .bot-thread) {
+  background: var(--surface);
+  box-shadow: var(--desk-depth);
+}
+.app-frame .bot-kanban-card:hover {
+  border-color: var(--desk-tint-line);
+}
+.app-frame
+  .bot-home
+  :is(input:not([type='checkbox'], [type='radio']), textarea):not(
+    .workspace-chat-composer textarea
+  ) {
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  min-height: 33px;
+  padding: 7px 10px;
+  min-width: 0;
+  color: var(--text-primary);
+}
+.app-frame
+  :is(.bot-home, .bot-settings)
+  :is(input:not([type='checkbox']), textarea):focus:not(.workspace-chat-composer textarea) {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--desk-focus);
+}
+.app-frame
+  :is(.bot-board-title, .bot-actions, .bot-form, .bot-kanban-toolbar, .bot-lab-actions)
+  button:not(.set-switch) {
+  font-weight: 550;
+  border-radius: 9px;
+  min-height: 32px;
+}
+.app-frame .bot-board-title > button,
+.app-frame .bot-enter,
+.app-frame .bot-home button[type='submit']:not(.workspace-chat-primary-btn) {
+  color: var(--desk-on-action);
+  background: var(--desk-action);
+  border: 1px solid transparent;
+}
+.app-frame .bot-nav-count,
+.app-frame .bot-unread-count {
+  font-size: 11px;
+  border-radius: 20px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.app-frame .bot-bridge-id,
+.app-frame .bot-endpoint {
+  overflow-wrap: anywhere;
+}
+.app-frame .bot-profile {
+  background: var(--surface);
+}
+.app-frame
+  :is(.managed-sessions, .memory-panel, .run-review-panel, .agent-approval-control)
+  button:not(.workspace-chat-primary-btn) {
+  border-radius: 9px;
+}
+@container ai-chat (max-width:640px) {
+  .app-frame .ai-bigdog-chat .workspace-chat-composer {
+    width: calc(100% - 16px);
+    padding: 6px 9px 9px;
+    margin-bottom: 8px;
+    border-radius: 13px;
+  }
+  .app-frame .ai-bigdog-chat .workspace-chat-header {
+    padding: 10px 12px;
+  }
+  .app-frame .desk-starters {
+    gap: 7px;
+    margin-top: 15px;
+  }
+  .app-frame .desk-starters button {
+    font-size: 12px;
+    padding: 7px 9px;
+  }
+  .app-frame .ai-bigdog-chat .workspace-chat-approval-options button {
+    padding: 5px 7px;
+  }
+}
+@media (max-height: 680px) {
+  .app-frame .desk-welcome .workspace-chat-welcome-mascot {
+    width: 72px;
+  }
+  .app-frame .ai-bigdog-chat .desk-welcome {
+    padding: 10px 0;
+  }
+  .app-frame .desk-starters {
+    margin-top: 13px;
+  }
+  .app-frame .ai-bigdog-chat .workspace-chat-composer {
+    margin-bottom: 8px;
+  }
+  .app-frame .ai-bigdog-chat .workspace-chat-header {
+    padding-block: 8px;
+  }
+}
+
+.app-frame .ai-history-new-btn {
+  min-height: 35px;
+  background: var(--surface);
+  border: 1px solid var(--desk-tint-line);
+  color: var(--accent);
+  border-radius: 10px;
+}
+.app-frame .ai-history-new-btn:hover {
+  background: var(--accent-soft);
+}
+.app-frame .workspace-chat-composer textarea::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+:root[data-desktop-palette]
+  :is(
+    .ai-plus-pop,
+    .ai-model-picker-pop,
+    .ai-session-menu,
+    .ai-model-picker-list,
+    .ai-model-pop,
+    .memory-menu
+  ) {
+  border: 1px solid var(--border);
+  border-radius: 13px;
+  box-shadow: var(--shadow-menu);
+  background: var(--surface);
+  color: var(--text-primary);
+}
+:root[data-desktop-palette]
+  :is(
+    .ai-plus-item,
+    .ai-plus-skill,
+    .ai-model-picker-item,
+    .ai-model-row,
+    .ai-session-menu button,
+    .ai-model-option
+  ) {
+  border-radius: 8px;
+  font-size: 13px;
+}
+:root[data-desktop-palette]
+  :is(.ai-plus-item, .ai-plus-skill, .ai-model-picker-item, .ai-model-row, .ai-model-option):hover {
+  background: var(--desk-fill);
+}
+.app-frame .ai-plus-btn {
+  border-radius: 9px;
+}
+
+:root[data-desktop-palette]
+  :is(.ai-model-item, .ai-plus-skill-item, .ai-plus-item, .ai-model-manage) {
+  border-radius: 8px;
+  color: var(--text-primary);
+  font-family: var(--desktop-font);
+  font-size: 13px;
+}
+:root[data-desktop-palette]
+  :is(.ai-model-item, .ai-plus-skill-item, .ai-plus-item, .ai-model-manage):hover {
+  background: var(--desk-fill);
+}
+:root[data-desktop-palette]
+  :is(.ai-model-item, .ai-plus-skill-item):is(.active, .selected, [aria-selected='true']) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+:root[data-desktop-palette] .ai-model-group-head {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 610;
+}
+:root[data-desktop-palette] .ai-model-chip {
+  padding-inline: 9px;
+  min-height: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+}
+:root[data-desktop-palette] .ai-model-chip.open {
+  border-color: var(--desk-tint-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.app-frame .workspace-chat-main .workspace-chat-status-dot {
+  background: var(--success);
+}
+.app-frame .workspace-chat-progress.running .workspace-chat-status-dot {
+  background: var(--accent);
+}
+.app-frame .workspace-chat-progress.waiting .workspace-chat-status-dot {
+  background: var(--desk-warm);
+}

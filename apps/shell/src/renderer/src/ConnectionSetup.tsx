@@ -13,8 +13,9 @@ interface Props {
   onDone(choice: OnboardingChoice): Promise<boolean>
   onCommitBusy(busy: boolean): void
   onOpenSettings(): void
+  tour?:boolean
 }
-export function ConnectionSetup({ onDone, onCommitBusy, onOpenSettings }: Props) {
+export function ConnectionSetup({ onDone, onCommitBusy, onOpenSettings,tour=false }: Props) {
   const { lang } = useI18n(),
     copy = onboardingCopy(lang)
   const [catalog] = useState<AiCatalogEntry[]>(() => window.aiOffice.getAiProviders?.() ?? [])
@@ -310,7 +311,7 @@ export function ConnectionSetup({ onDone, onCommitBusy, onOpenSettings }: Props)
                 : phase === 'saving'
                   ? copy.saving
                   : verification
-                    ? copy.save
+                    ? tour?(lang.startsWith('zh')?'保存并继续':'Save and continue'):copy.save
                     : copy.test}
             </button>
             {phase === 'testing' && (

@@ -1,3 +1,4 @@
+import type { EffortPreference, ReasoningCatalog } from '@genoffice/ai-provider/browser'
 /** Local, vendor-owned agent runtimes that can use an existing subscription. */
 import type {
   AgentTokenUsage,
@@ -57,6 +58,11 @@ export interface ProviderStatus {
   accountLabel?: string
   plan?: string
   limits?: RuntimeUsageWindow[]
+  defaultModel?: string
+  selectedModel?: string
+  models?: string[]
+  reasoningCatalog?: ReasoningCatalog
+  selectedEffort?: EffortPreference
   error?: string
   /** Human-readable vendor-policy boundary. Never contains credentials. */
   blockedReason?: string
@@ -91,6 +97,8 @@ export interface RuntimeProvider {
   detect(): Promise<boolean>
   install(): Promise<void>
   login(): Promise<void>
+  selectModel?(model: string): Promise<void>
+  selectEffort?(model: string, effort: EffortPreference): Promise<void>
   status(includeLimits?: boolean): Promise<ProviderStatus>
   generate(prompt: string, options?: RuntimeGenerateOptions): AsyncIterable<ModelEvent>
   cancel(): Promise<void>
@@ -110,6 +118,8 @@ export const RUNTIME_PROVIDER_CHANNELS = {
   install: 'runtime-provider:install',
   login: 'runtime-provider:login',
   select: 'runtime-provider:select',
+  selectModel: 'runtime-provider:select-model',
+  selectEffort: 'runtime-provider:select-effort',
   logout: 'runtime-provider:logout',
 } as const
 

@@ -1,3 +1,5 @@
+import type { EffortPreference } from '@genoffice/ai-provider/browser'
+import type { AccountModelPreference } from './codex-runtime-provider'
 import { join } from 'node:path'
 import type {
   AgentRuntimeSelection,
@@ -15,6 +17,8 @@ interface RuntimeProviderManagerOptions {
   appVersion: string
   openExternal(url: string): Promise<unknown>
   readSelection(): unknown
+  readPreference?(): unknown
+  persistPreference?(value: AccountModelPreference): void
   writeSelection(selection: AgentRuntimeSelection): void
   providers?: readonly RuntimeProvider[]
 }
@@ -40,6 +44,8 @@ export class RuntimeProviderManager {
         root: join(runtimeRoot, 'codex'),
         appVersion: options.appVersion,
         openExternal: options.openExternal,
+        preference: options.readPreference?.(),
+        persistPreference: (value) => options.persistPreference?.(value),
       }),
       new ClaudeRuntimeProvider(),
     ]
@@ -149,6 +155,20 @@ export class RuntimeProviderManager {
       const status = await provider.status()
       if (status.ready) this.options.writeSelection(id)
     })
+    return this.snapshot()
+  }
+
+  async selectEffort(id: RuntimeProviderId, model: string, effort: EffortPreference) {
+    const provider = this.required(id)
+    if (this.changing.has(id) || !provider.selectEffort) throw new Error('Account unavailable.')
+    await provider.selectEffort(model, effort)
+    return this.snapshot()
+  }
+
+  async selectModel(id: RuntimeProviderId, model: string) {
+    const provider = this.required(id)
+    if (this.changing.has(id) || !provider.selectModel) throw new Error('Account unavailable.')
+    await provider.selectModel(model)
     return this.snapshot()
   }
 
