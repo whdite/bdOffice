@@ -1,97 +1,204 @@
-<p align="center">
-  <img src="assets/mascot.webp" width="106" alt="">
-</p>
-
-<h1 align="center">BigDogOffice · 大狗Office</h1>
-
-<p align="center">
-  <strong>An open-source office suite with AI that edits your files</strong><br>
-  Read a PDF, check the numbers in Excel, and turn the results into editable PowerPoint slides.
-</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme-hero-dark.webp">
+  <img alt="BigDogOffice — Warm, Local-First Open-Source AI Office Suite" src="assets/readme-hero-light.webp" width="100%">
+</picture>
 
 <p align="center">
-  <a href="https://github.com/whdite/bdOffice/releases/latest"><img alt="Latest Windows release" src="https://img.shields.io/github/v/release/whdite/bdOffice?label=Windows%20x64&amp;color=225c49&amp;style=flat-square"></a>
-  <a href="LICENSE"><img alt="Apache License 2.0" src="https://img.shields.io/badge/license-Apache_2.0-d69b35?style=flat-square"></a>
-  <a href="README.md"><img alt="简体中文" src="https://img.shields.io/badge/README-%E4%B8%AD%E6%96%87-376698?style=flat-square"></a>
+  <a href="https://github.com/whdite/bdOffice/releases/latest"><img src="https://img.shields.io/github/v/release/whdite/bdOffice?style=flat-square&amp;label=Release&amp;color=1C1916" alt="Latest Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-E8AF3F?style=flat-square&amp;labelColor=1C1916" alt="Apache-2.0 License"></a>
+  <a href="docs/ARCHITECTURE.md"><img src="https://img.shields.io/badge/Engines-TypeScript_%2B_Rust_%2B_WASM-2E6E4E?style=flat-square&amp;labelColor=1C1916" alt="Engines"></a>
+  <a href="PRIVACY.md"><img src="https://img.shields.io/badge/Privacy-Local--First-B8562E?style=flat-square&amp;labelColor=1C1916" alt="Local-First"></a>
+  <a href="SIGNING-KEYS.md"><img src="https://img.shields.io/badge/Signing-Minisign_Verified-2D5B88?style=flat-square&amp;labelColor=1C1916" alt="Minisign"></a>
 </p>
 
 <p align="center">
-  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><strong>Download for Windows</strong></a> ·
-  <a href="https://bdoffice.deepthink-x.com/">Website</a> ·
-  <a href="https://bdoffice.deepthink-x.com/#watch">Demos</a> ·
-  <a href="https://bdoffice.deepthink-x.com/guide">Tutorial</a> ·
-  <a href="https://github.com/whdite/bdOffice/releases/latest">GitHub Releases</a>
+  <b>Let BigDog handle the paperwork. Keep your files and the final say.</b><br>
+  <sub>DOCX · XLSX · PPTX · PDF · Markdown · HTML</sub>
 </p>
 
-[![BigDogOffice showing the AI conversation next to an editable slide comparing three venue quotes.](assets/showcase/slides.webp)](https://bdoffice.deepthink-x.com/guide#edit-slides)
+<p align="center">
+  <a href="https://bdoffice.deepthink-x.com/">Site</a> ·
+  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.0</b></a> ·
+  <a href="https://bdoffice.deepthink-x.com/api/download/android"><b>Android&nbsp;0.2.0</b></a><br>
+  <sub><a href="https://bdoffice.deepthink-x.com/#watch">Demos</a> ·
+  <a href="https://bdoffice.deepthink-x.com/guide">Guide</a> ·
+  <a href="DOWNLOADS.md">Verify</a> ·
+  <a href="docs/ARCHITECTURE.md">Architecture</a> ·
+  <a href="README.md"><b>简体中文</b></a></sub>
+</p>
 
-<p align="center"><sub>Open day planning · Three source files, one budget workbook and two slides. <a href="https://bdoffice.deepthink-x.com/guide-media/open-day-inputs.zip">Download sample files (ZIP)</a></sub></p>
+---
 
-**Major release** · [Windows 1.3.0 and Android 0.2.0](https://github.com/whdite/bdOffice/releases/tag/v1.3.0) add editable outlines, resumable slide generation, per-model reasoning controls, embedded media, assistant setup and mobile attachments. [Release notes](CHANGELOG.md)
+## Why BigDogOffice?
 
-## Try it with three files
+**BigDogOffice (大狗Office)** is an open-source, local-first office suite. Compare a PDF quote with an attendee list, calculate the budget in Excel and turn the result into editable PowerPoint slides, all in one window. You can edit files without a model account. When you use online AI, the app sends the content needed for the task to your chosen provider.
 
-1. **Open the desktop app.** You can edit files without setting up a model. To use AI, connect a provider under **Settings → AI Models**. [Configuration guide](docs/CONFIGURATION.md)
-2. **Add the files.** Extract the sample ZIP and drop the Word brief, the Excel attendee list and the PDF venue quotes into the same conversation. The sample files are in Chinese and contain fictional data.
-3. **Give the assistant a task.** Try changing the budget or headcount after your first run.
+> **[Release 1.3.0](https://github.com/whdite/bdOffice/releases/tag/v1.3.0)** · Revise an approved outline, resume an interrupted presentation and choose reasoning effort per model. Android 0.2.0 lets you add attachments, preview results and save original files. [Full changelog](CHANGELOG.md)
 
-> We're expecting 36 people for our open day. The budget is CNY 7,500. Compare the capacity and cost of all three venues against the brief. Create an Excel workbook with formulas for the total and remaining budget. Create two PowerPoint slides, one recommending a venue and the other listing open questions. Save the results as `开放日测算.xlsx` and `开放日碰头会.pptx`. Keep the originals.
+<table>
+  <thead>
+    <tr>
+      <th align="left" width="26%">Capability</th>
+      <th align="left">How it works</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td valign="top"><b>01 · Six editors</b></td>
+      <td>Work with Word, Excel, PowerPoint, PDF, Markdown and HTML in tabs. Drop files into AI BigDog for a comparison, a summary or a draft. Use the editor sidebar to work on a specific paragraph, cell range or slide.</td>
+    </tr>
+    <tr>
+      <td valign="top"><b>02 · Slide design</b></td>
+      <td>Import a PPTX or POTX template to reuse its proportions and brand elements. Change titles, reorder slides or switch templates after approving the outline. Assign images, audio, video and animations by slide number. Resume in the original conversation to fill in missing slides.</td>
+    </tr>
+    <tr>
+      <td valign="top"><b>03 · Models and tools</b></td>
+      <td>Connect DeepSeek, OpenAI, Anthropic, Gemini or a compatible endpoint. Set reasoning effort for supported models in API or account settings, the Agent composer or the presentation sidebar. Use the same office tools with Codex, Claude Code and other assistants.</td>
+    </tr>
+    <tr>
+      <td valign="top"><b>04 · Bot and phone</b></td>
+      <td>The experimental desktop Bot can turn incoming WeChat messages and scheduled reminders into tasks. From a paired phone, follow progress, add attachments, preview documents and save the original files. The computer runs the tasks.</td>
+    </tr>
+  </tbody>
+</table>
 
-**Check the result.** For 澄明厅, the total should be `4,620 + 36 × 67 = 7,032`, leaving **CNY 468**. Change the headcount to check that the formulas recalculate. Then compare the slide recommendation with the workbook. [Follow the screenshots](https://bdoffice.deepthink-x.com/guide#add-files).
+---
+
+## Inside the workspace
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/showcase/workspace.webp"><img src="assets/showcase/workspace.webp" width="100%" alt="AI BigDog conversation with the event brief, guest list and venue quotes"></a><br>
+      <b>AI BigDog · Files</b><br>
+      <sub>Attach the brief, guest list and venue quotes. Ask for a budget and a meeting deck in one request.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/showcase/sheet.webp"><img src="assets/showcase/sheet.webp" width="100%" alt="Spreadsheet calculating the venue cost and budget left for 36 people"></a><br>
+      <b>Sheets · Costs</b><br>
+      <sub>Change the headcount to 36. The formulas put the venue cost at CNY 7,032, leaving CNY 468.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="assets/showcase/slides.webp"><img src="assets/showcase/slides.webp" width="100%" alt="A presentation slide comparing the capacities and prices of three venues"></a><br>
+      <b>Slides · Briefing</b><br>
+      <sub>Explain the choice on slide one and list open questions on slide two. Edit either slide before the meeting.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <a href="assets/showcase/pdf.webp"><img src="assets/showcase/pdf.webp" width="100%" alt="PDF venue quotes shown beside the assistant's answer"></a><br>
+      <b>PDF · Quotes</b><br>
+      <sub>Verify capacity, fixed costs and per-person fees against the original quote. Flag dates that need confirmation.</sub>
+    </td>
+  </tr>
+</table>
+
+> **Try the example** · [Download the sample files (ZIP)](https://bdoffice.deepthink-x.com/guide-media/open-day-inputs.zip) · [Step-by-step screenshots](https://bdoffice.deepthink-x.com/guide#add-files) · [Watch the demos](https://bdoffice.deepthink-x.com/#watch)
 
 <details>
-<summary><strong>See the workspace, PDF quote and workbook</strong></summary>
+<summary><b>Show the sample prompt and check the totals</b></summary>
 
-| Add the brief and files | Check the source |
-| --- | --- |
-| ![Three files attached to the same conversation](assets/showcase/workspace.webp) | ![Checking the venue quote in the original PDF](assets/showcase/pdf.webp) |
+Extract `活动需求.docx`, `参会名单.xlsx` and `场地报价.pdf` and drop them into one AI BigDog conversation. The files are in Chinese and contain fictional data.
 
-![Budget workbook showing the recalculated total and remaining budget](assets/showcase/sheet.webp)
+> We're expecting 36 people for our open day. The budget is CNY 7,500. Compare the capacity and cost of all three venues against the brief. Use Excel formulas to calculate the total and remaining budget. Make two PowerPoint slides, one recommending a venue and one listing open questions. Save the results as `开放日测算.xlsx` and `开放日碰头会.pptx`. Keep the originals.
+
+For 澄明厅, the total should be `4,620 + 36 × 67 = 7,032`, leaving **CNY 468**. Change the headcount to check that both values update. Compare the slide figures with the workbook.
 
 </details>
 
-## What you can do
+---
 
-| Files | Example task |
-| --- | --- |
-| **Word drafts and review notes** | Select a passage, ask for a revision in the sidebar and check the result in the document. |
-| **Excel workbooks and replies** | Reconcile figures across files, keep formulas editable and create charts. Import CSV and TSV data. |
-| **PowerPoint templates and outlines** | Import a PPTX or POTX template, use its slide size and branding, then refine individual slides. |
-| **PDF contracts and scans** | Find the page behind a claim, ask about a selected region or convert the file for editing. |
-| **Markdown and HTML** | Edit and preview source files, then export the finished content. |
+## Architecture at a glance
 
-[Watch four recorded workflows](https://bdoffice.deepthink-x.com/#watch) · [Explore the editors](https://bdoffice.deepthink-x.com/features)
+### 1. Preserving document formatting
 
-## Downloads and data handling
+For a local edit in Word, the editor tracks which paragraphs and tables changed so it can reuse existing styles and untouched XML where possible.
 
-| Option | What you get |
-| --- | --- |
-| [Windows x64](https://github.com/whdite/bdOffice/releases/latest) | The desktop app. See the [changelog](CHANGELOG.md). |
-| [Android companion](https://bdoffice.deepthink-x.com/api/download/android) | Pair with the desktop to review conversations, tasks and files. The desktop calls your model provider and runs the file tools. [Pairing and self-hosting](docs/REMOTE.md) |
-| [Build from source](docs/BUILD.md) | Build the desktop suite yourself. See the [Android build instructions](docs/MOBILE.md) for mobile. |
+```text
+Open DOCX  → Read the package and locate paragraphs, tables and styles
+Edit       → Track changed blocks and their original XML
+Save       → Patch the affected blocks and reuse unchanged content
+Review     → Check the target and confirm the saved version
+```
 
-- **Files and models.** Files open and save locally. If you choose a hosted model, relevant task content goes to that provider and its charges may apply. Check your data-sharing requirements first. [Privacy](PRIVACY.md)
-- **Review and recovery.** Choose automatic execution or confirm individual actions. Review the task history and undo supported changes. For important files, check the layout and formulas on a copy first.
-- **Verify a download.** Official releases include SHA-256 checksums and Minisign signatures. [Verification steps](DOWNLOADS.md) · [Signing keys](SIGNING-KEYS.md)
+Each format has its own save path. For important files, unusual fonts or complex templates, save a copy and check pagination, formulas and layout.
 
-## Automation and development
+### 2. Following a task across devices
 
-Choose **Skill + CLI**, **MCP** or **Both** under **Settings → Integrations** for Claude Code, Codex, Orca, OpenCode and WorkBuddy. Configure a single assistant or the detected group. Local stdio requires no network port. Review Orca's permission request when adding the plugin. Other assistants can import the [Office skill](skills/bigdogoffice/SKILL.md) or a ZIP. See [one-click setup and MCP](packages/cli/README.md#one-click-setup-and-mcp).
+```mermaid
+flowchart LR
+  Home["Home and editors"] --> Task["Task history"]
+  Bot["Desktop Bot"] --> Task
+  Phone["Android"] --> Remote["Encrypted link"] --> Task
+  Task --> Loop["AgentLoop and permissions"]
+  Loop --> Live["Open document"]
+  Loop --> Headless["Working copy"]
+  Live --> Engine["Document engines"]
+  Headless --> Engine
+  Engine --> Receipt["Save and change records"]
+```
 
-To use commands directly, follow the CLI setup in Integrations and open a terminal in the folder containing your files.
+- **File ownership**  The editor owns the current state of an open document. Background edits must be saved before a file is handed to the editor.
+- **Resuming a deck**  Edit only unfinished slides to retain completed work. Changing a completed slide, the slide count or the template prompts you to confirm a rebuild.
+- **Recovery**  Task history records tool results and available undo actions. You can reopen a reviewed outline from chat history and confirm it before writing again. [Architecture guide](docs/ARCHITECTURE.md)
+
+---
+
+## Headless CLI and external agents
+
+Under **Settings → Integrations**, set up Skill + CLI, local MCP or both for **Claude Code, Codex, Orca, OpenCode and WorkBuddy**. MCP uses local standard input and output by default. You do not need to open a network port. Orca asks for plugin approval on first use.
+
+Once the CLI is on your path, run these examples from the folder with the sample files and generated deck.
 
 ```sh
-bigdogoffice info "参会名单.xlsx" --json
+# Inspect the attendee list and the meeting slides
 bigdogoffice sheet read "参会名单.xlsx" --range A1:D10 --json
+bigdogoffice slides read "开放日碰头会.pptx" --full --json
+
+# Export a PDF copy
 bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头会.pdf" --json
 ```
 
-[CLI reference](packages/cli/README.md) · [Agent skill](skills/bigdogoffice/SKILL.md) · [Architecture and data flow](docs/ARCHITECTURE.md)
+[CLI reference](packages/cli/README.md) · [One-click setup and MCP](packages/cli/README.md#one-click-setup-and-mcp) · [BigDogOffice Skill](skills/bigdogoffice/SKILL.md)
 
-<details>
-<summary><strong>Build instructions and repository map</strong></summary>
+---
 
-Install Node.js 24.14 or later in the 24.x line, npm 10+, stable Rust with edition 2024 support, and the [native dependencies for your platform](docs/BUILD.md).
+## Download and verification
+
+1. **Install the desktop app.** Download the Windows x64 installer from the [website](https://bdoffice.deepthink-x.com/updates#downloads) or [GitHub Releases](https://github.com/whdite/bdOffice/releases/latest). Existing users can check for updates in Settings → About.
+2. **Connect a model when you need AI.** Skip setup or configure an API or supported account under Settings → AI Model. The app remembers effort for each connection and model. Choose Default to clear the override. [Configuration guide](docs/CONFIGURATION.md)
+3. **Pair your phone.** Open Settings → Phone collaboration on the desktop to generate a pairing code. Across networks, both devices need access to the same HTTPS Remote service. Keep the computer online while sending attachments. [Android guide](docs/MOBILE.md) · [Self-host Remote](docs/REMOTE.md)
+
+Official releases include `SHA256SUMS.txt`, `release-manifest.json` and detached Minisign signatures. Put the installer and its matching `.minisig` file in the same folder and verify the installer with the release public key.
+
+```text
+RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+```
+
+```sh
+minisign -Vm BigDogOffice-1.3.0-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+```
+
+[Download verification](DOWNLOADS.md) · [Keys and rotation history](SIGNING-KEYS.md)
+
+---
+
+## Repository layout and source builds
+
+### Source map
+
+| Path | Responsibility |
+| :--- | :--- |
+| [`apps/shell`](apps/shell) | Desktop shell, tabs, Agent, Bot and settings |
+| [`docs`](apps/docs) · [`sheets`](apps/sheets) · [`slides`](apps/slides) · [`pdf`](apps/pdf) · [`markdown`](apps/markdown) · [`html`](apps/html) | Editors for Word, spreadsheets, presentations, PDF, Markdown and HTML |
+| [`apps/mobile`](apps/mobile) · [`apps/remote-server`](apps/remote-server) | Android companion and self-hosted Remote service |
+| [`packages/*-engine`](packages) · [`pdf2docx`](packages/pdf2docx) · [`odf2ooxml`](packages/odf2ooxml) · [`doc2docx`](packages/doc2docx) | File parsing, conversion and saving |
+| [`agent-core`](packages/agent-core) · [`ai-provider`](packages/ai-provider) · [`project-store`](packages/project-store) | Agent loop, model protocols, conversations and task history |
+| [`remote-core`](packages/remote-core) · [`computer-use`](packages/computer-use) · [`cli`](packages/cli) | Device connections, desktop controls and command-line tools |
+
+### Build from source
+
+Use **Node.js 24.14 or later in the 24.x line**, **npm 10+**, **stable Rust** with edition 2024 support and a native compiler. See the [build guide](docs/BUILD.md) for platform dependencies.
 
 ```sh
 git clone https://github.com/whdite/bdOffice.git
@@ -102,19 +209,12 @@ npm run build:all
 npm exec -- electron apps/shell
 ```
 
-| Directory | Responsibility |
-| --- | --- |
-| [apps/shell](apps/shell) | Desktop shell, workspaces, task execution and file permissions |
-| [apps](apps) | Six editors, Android companion and remote service |
-| [packages/agent-core](packages/agent-core) · [packages/ai-provider](packages/ai-provider) | Agent loop, tool calls and model adapters |
-| [packages](packages) | File engines, conversion, rendering and the CLI |
+After the first build, run `npm run dev` for development. Source builds use the public code in this repository.
 
-</details>
+---
 
-## Contributing
+## Contributing, privacy and license
 
-[Open an issue](https://github.com/whdite/bdOffice/issues/new) or [submit a pull request](https://github.com/whdite/bdOffice/pulls). For layout or formula issues, include the app version, reproduction steps, expected result and a minimal redacted example. Follow the [security policy](SECURITY.md) for security reports.
-
-BigDogOffice builds on [GenOffice](https://github.com/genspark-ai/genoffice) and is licensed under [Apache 2.0](LICENSE). Thank you to the upstream projects and contributors.
-
-[Contributing guide](CONTRIBUTING.md) · [Notice](NOTICE) · [Acknowledgements](ACKNOWLEDGEMENTS.md)
+- **Contributing**  Open an [issue](https://github.com/whdite/bdOffice/issues/new) or a [pull request](https://github.com/whdite/bdOffice/pulls). For formatting or formula issues, include the app version, reproduction steps and a minimal anonymized example. [Contributing guide](CONTRIBUTING.md)
+- **Privacy and security**  Files open and save locally by default. Review what may be sent to an online model, search or image service before use. The experience improvement program is optional. [Privacy](PRIVACY.md) · [Report a security issue](SECURITY.md)
+- **License and credits**  BigDogOffice builds on [GenOffice](https://github.com/genspark-ai/genoffice) and is distributed under the [Apache License 2.0](LICENSE). Thanks to the upstream project and all contributors. [Notice](NOTICE) · [Acknowledgements](ACKNOWLEDGEMENTS.md)
