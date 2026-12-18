@@ -128,7 +128,7 @@ export interface WorkspaceAgentReference {
   range?: string
 }
 
-export type AgentPlanStepStatus = 'pending' | 'running' | 'completed' | 'failed'
+export type AgentPlanStepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'unconfirmed'
 
 export interface AgentPlanStep {
   id: string
@@ -199,6 +199,7 @@ export interface AgentSessionSummary {
   createdAt: string
   updatedAt: string
   status: 'idle' | 'running' | 'error'
+  phase?: import('@genoffice/agent-core').AgentSessionPhase
   messageCount: number
   /** Stable Harness session identity (equal to id for the local adapter). */
   harness?: {
@@ -232,6 +233,8 @@ export interface WorkspaceContextUsage extends AgentContextUsage {
 }
 
 export interface WorkspaceAgentEvent {
+  resolution?: import('@genoffice/agent-core').TaskResolution
+  truncated?: boolean
   contextUsage?: WorkspaceContextUsage
   usageSource?: 'compaction'
   usage?: import('@genoffice/agent-core').AgentTokenUsage
@@ -252,6 +255,8 @@ export interface WorkspaceAgentEvent {
   tool?: {
     /** Stable provider call id used to match started/completed events. */
     callId?: string
+    denied?: boolean
+    skipped?: boolean
     name: string
     input?: Record<string, unknown>
     summary?: string
@@ -286,7 +291,15 @@ export interface WorkspaceAgentEvent {
     reason?: 'expired' | 'cancelled'
     round?: { path: string; baseVersion: string; approved?: boolean }
   }
-  status?: 'idle' | 'running' | 'cancelled' | 'error' | 'completed' | 'waiting_user'
+  status?:
+    | 'idle'
+    | 'running'
+    | 'cancelled'
+    | 'error'
+    | 'completed'
+    | 'waiting_user'
+    | 'paused'
+    | 'interrupted'
   error?: string
 }
 
@@ -369,7 +382,10 @@ export interface WorkspaceAgentApi {
   deleteSession(sessionId: string): Promise<void>
   send(sessionId: string, message: AgentInput): Promise<void>
   /** Validation errors reject. A failure after durable acceptance is returned with the receipt. */
-  sendFromComposer(sessionId: string, message: AgentInput): Promise<{ executionError?: string }>
+  sendFromComposer(
+    sessionId: string,
+    message: AgentInput,
+  ): Promise<{ taskId?: string; executionError?: string }>
   steer(sessionId: string, message: AgentInput): Promise<void>
   cancel(sessionId: string): Promise<void>
   /** Current global Agent approval policy, persisted in app settings. */

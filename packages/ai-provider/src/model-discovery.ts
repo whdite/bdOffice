@@ -1,4 +1,5 @@
 import { aiFetch } from './fetch'
+import { advertisedReasoning, type ReasoningCatalog } from './reasoning'
 import { invalidApiKey } from './api-key'
 import { imageProviderMeta } from './image-providers'
 import { getProviderAdapter } from './registry'
@@ -248,6 +249,7 @@ export async function listModelsForProvider(
       url.searchParams.set('page_no', '1')
     }
     const models = new Set<string>()
+    const reasoningCatalog: ReasoningCatalog = Object.create(null)
     const outputLimits = new Map<string, number>()
     const unclassified = new Set<string>()
     let received = 0
@@ -295,6 +297,8 @@ export async function listModelsForProvider(
         } else if (!supportsChat(value, now)) continue
         models.add(id)
         if (!image) {
+          const reasoning = advertisedReasoning(row)
+          if (reasoning) reasoningCatalog[id] = reasoning
           const cap =
             row.outputTokenLimit ??
             row.max_output_tokens ??
@@ -334,6 +338,7 @@ export async function listModelsForProvider(
             baseUrl,
             models: ids,
             fetchedAt: now,
+            ...(Object.keys(reasoningCatalog).length ? { reasoningCatalog } : {}),
             ...(outputLimits.size ? { outputLimits: Object.fromEntries(outputLimits) } : {}),
           },
           ...(suggestedModel ? { suggestedModel } : {}),

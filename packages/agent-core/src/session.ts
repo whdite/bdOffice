@@ -9,7 +9,8 @@ export interface AgentSessionBudget {
   runTimeoutMs: number
   compaction: false | { maxBytes: number; keepRecentBytes: number; disableLlmSummary?: boolean }
 }
-export type AgentSessionPhase = 'idle' | 'running' | 'cancelled' | 'error' | 'interrupted'
+export type AgentSessionPhase =
+  'idle' | 'running' | 'cancelled' | 'error' | 'interrupted' | 'waiting_user' | 'paused'
 export interface AgentSessionSnapshot {
   version: 1
   messages: AgentMessage[]
@@ -17,6 +18,7 @@ export interface AgentSessionSnapshot {
   phase: AgentSessionPhase
   updatedAt: string
   pendingInput?: string
+  resolution?: import('./task-resolution').TaskResolution
 }
 /** A host-owned conversation store; it never executes restored tools. */
 export interface AgentSessionPersistence {

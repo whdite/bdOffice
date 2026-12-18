@@ -35,6 +35,8 @@ export interface AssistantTaskRequest {
   sessionId: string
   entry: 'workspace' | 'file'
   input: AgentInput
+  /** Only the host attaches the accepted reply when resuming its original task. */
+  replyInput?: AgentInput
   document?: TaskTargetVersion
   providerRevision?: string
   requiredResult: 'answer' | 'editor_change' | 'saved_artifact'
@@ -51,6 +53,8 @@ export interface AssistantTaskBudget {
   unreportedModelCalls: number
 }
 export interface AssistantTaskView {
+  /** Final projection for this exact task revision, absent on legacy or active rows. */
+  resolution?: import('@genoffice/agent-core').TaskResolution
   id: string
   sessionId: string
   entry: AssistantTaskRequest['entry']

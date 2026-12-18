@@ -165,10 +165,10 @@ export class RuntimeProviderManager {
     return this.snapshot()
   }
 
-  async selectModel(id: RuntimeProviderId, model: string) {
+  async selectModel(id: RuntimeProviderId, model: string, enabledModels?: string[]) {
     const provider = this.required(id)
     if (this.changing.has(id) || !provider.selectModel) throw new Error('Account unavailable.')
-    await provider.selectModel(model)
+    await provider.selectModel(model, enabledModels)
     return this.snapshot()
   }
 

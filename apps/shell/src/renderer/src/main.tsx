@@ -14,6 +14,7 @@ import './tabbar.css'
 import './desktop-look.css'
 import './desktop-settings.css'
 import './desktop-workspaces.css'
+import './workspace-progress.css'
 import './onboarding.css'
 import { installScreenTips } from '@genoffice/ui'
 

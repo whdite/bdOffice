@@ -1,4 +1,13 @@
 import { useId, useState } from 'react'
+import {
+  Checkmark16Regular,
+  ChevronRight16Regular,
+  Clock16Regular,
+  Dismiss16Regular,
+  Document16Regular,
+  ArrowRight16Regular,
+  ClipboardTaskList16Regular,
+} from '@fluentui/react-icons'
 import type { TimelineWorkGroup, TimelineWorkStep } from './workspace-chat-timeline'
 import {
   workspaceChatCopy,
@@ -7,14 +16,52 @@ import {
   workspaceToolLabel,
   workspaceToolOutput,
   workspaceToolSummary,
+  workspacePermissionText,
 } from './workspace-chat-strings'
 
 function safeDisplayUrl(value: string): string | null {
   return /^(?:https?:|data:image\/(?:png|jpeg|webp);base64,)/i.test(value) ? value : null
 }
 
-function Step({ item, lang, running }: { item: TimelineWorkStep; lang: string; running: boolean }) {
+function Step({
+  item,
+  lang,
+  running,
+  awaiting,
+}: {
+  item: TimelineWorkStep
+  lang: string
+  running: boolean
+  awaiting?: boolean
+}) {
   const copy = workspaceChatCopy(lang)
+  const zh = lang.startsWith('zh')
+  if (item.kind === 'message') return <div className="agent-stream-note">{item.text}</div>
+  if (item.kind === 'reasoning')
+    return (
+      <details className="agent-stream-note">
+        <summary>{copy.reasoningSummary}</summary>
+        {item.text}
+      </details>
+    )
+  if (item.kind === 'permission')
+    return (
+      <details className="agent-stream-note">
+        <summary>
+          {workspacePermissionText(item.title, lang)} ·{' '}
+          {item.reason === 'expired'
+            ? copy.expired
+            : item.reason === 'cancelled'
+              ? copy.workStopped
+              : item.state === 'denied'
+                ? copy.denied
+                : item.round?.approved
+                  ? copy.allowedRound
+                  : copy.allowedOnce}
+        </summary>
+        {workspacePermissionText(item.description, lang)}
+      </details>
+    )
   if (item.kind === 'file') {
     const label =
       item.operation === 'read'
@@ -25,7 +72,7 @@ function Step({ item, lang, running }: { item: TimelineWorkStep; lang: string; r
     return (
       <div className="workspace-chat-file-activity">
         <span className="workspace-chat-file-activity-mark" aria-hidden="true">
-          {item.operation === 'read' ? 'R' : item.operation === 'created' ? '+' : 'W'}
+          <Document16Regular />
         </span>
         <span>{label}</span>
         <span className="workspace-chat-activity-summary" title={item.path}>
@@ -37,32 +84,79 @@ function Step({ item, lang, running }: { item: TimelineWorkStep; lang: string; r
   if (item.kind === 'plan') {
     return (
       <div className="workspace-chat-plan">
-        <div className="workspace-chat-plan-title">{copy.plan}</div>
         <ol>
           {item.steps.map((step) => (
             <li className={step.status} key={step.id}>
-              <span className="workspace-chat-plan-mark" aria-hidden="true" />
+              <span className="agent-step-icon" aria-hidden="true">
+                {step.status === 'completed' ? (
+                  <Checkmark16Regular />
+                ) : step.status === 'failed' ? (
+                  <Dismiss16Regular />
+                ) : (
+                  <Clock16Regular />
+                )}
+              </span>
               <span>{step.title}</span>
+              <small>
+                {
+                  {
+                    pending: zh ? '待处理' : 'Pending',
+                    running: awaiting
+                      ? zh
+                        ? '等待审批'
+                        : 'Awaiting approval'
+                      : zh
+                        ? '进行中'
+                        : 'In progress',
+                    completed: zh ? '已完成' : 'Done',
+                    unconfirmed: zh ? '待核对' : 'Unconfirmed',
+                    failed: zh ? '未完成' : 'Incomplete',
+                  }[step.status]
+                }
+              </small>
             </li>
           ))}
         </ol>
       </div>
     )
   }
-  const state = item.state === 'running' && !running ? 'stopped' : item.state
+  const state =
+    item.state === 'running'
+      ? !running
+        ? 'stopped'
+        : awaiting
+          ? 'waiting'
+          : 'running'
+      : item.state
+  const status = {
+    running: copy.toolRunning,
+    waiting: zh ? '等待审批' : 'Awaiting approval',
+    completed: zh ? '已执行' : 'Executed',
+    failed: zh ? '失败' : 'Failed',
+    denied: copy.denied,
+    skipped: zh ? '已跳过' : 'Skipped',
+    stopped: copy.workStopped,
+  }[state]
+  const label = workspaceToolLabel(item.name, lang)
+  const detail = workspaceToolSummary(item.summary, lang)
   return (
-    <details className={'workspace-chat-activity ' + state}>
+    <details className={'workspace-chat-activity agent-tool-step ' + state}>
       <summary>
         <span className="workspace-chat-activity-mark" aria-hidden="true">
-          {state === 'running' ? '…' : state === 'failed' ? '!' : state === 'stopped' ? '–' : '✓'}
+          {state === 'completed' ? (
+            <Checkmark16Regular />
+          ) : state === 'failed' || state === 'denied' ? (
+            <Dismiss16Regular />
+          ) : (
+            <Clock16Regular />
+          )}
         </span>
-        <span>{workspaceToolLabel(item.name, lang)}</span>
-        <span className="workspace-chat-activity-summary">
-          {state === 'stopped'
-            ? copy.workStopped
-            : (workspaceToolSummary(item.summary, lang) ??
-              (state === 'running' ? copy.toolRunning : ''))}
+        <span className="agent-tool-name">{label}</span>
+        <span className="workspace-chat-activity-summary" title={detail}>
+          {detail !== item.name && detail !== label ? detail : ''}
         </span>
+        <small>{status}</small>
+        <ChevronRight16Regular className="agent-step-chevron" aria-hidden="true" />
       </summary>
       {item.display?.kind === 'images' && item.display.items?.length ? (
         <div className="workspace-chat-tool-images">
@@ -101,35 +195,114 @@ function Step({ item, lang, running }: { item: TimelineWorkStep; lang: string; r
 
 export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; lang: string }) {
   const id = useId()
-  const [manualOpen, setManualOpen] = useState<boolean>()
-  const open = manualOpen ?? group.running
-  const copy = workspaceChatCopy(lang)
-  const tools = group.steps.filter((item) => item.kind === 'tool')
-  const incomplete = tools.filter((item) => item.state !== 'completed').length
-  const count = tools.length || group.steps.length
-  const summary = group.running
-    ? copy.workingSteps(count)
-    : incomplete
-      ? copy.incompleteSteps(count, incomplete)
-      : copy.finishedSteps(count)
+  const [open, setOpen] = useState(false)
+  const zh = lang.startsWith('zh')
+  const plan = group.steps.find((item) => item.kind === 'plan')
+  const rows = group.steps.filter(
+    (item) =>
+      item.kind !== 'plan' &&
+      !(
+        plan &&
+        item.kind === 'tool' &&
+        item.name === 'agent.update_plan' &&
+        item.state === 'completed'
+      ),
+  )
+  const tools = rows.filter((item) => item.kind === 'tool')
+  const completed = plan?.steps.filter((item) => item.status === 'completed').length ?? 0
+  const issues = tools.filter(
+    (t) => t.state !== 'completed' && (!group.running || t.state !== 'running'),
+  ).length
+  const pending =
+    !group.running && plan?.steps.some((s) => s.status === 'unconfirmed' || s.status === 'failed')
+  const last = rows.at(-1)
+  const current = plan?.steps.find((step) => step.status === 'running')?.title
+  const activity = tools.find((t) => t.state === 'running')
+  // Keep the start of the current paragraph stable as each chunk arrives.
+  const latest = group.running && last?.kind === 'message' ? last.text.trimEnd() : ''
+  const paragraph = latest
+    .slice(latest.lastIndexOf('\n') + 1)
+    .slice(0, 140)
+    .replace(/[\x60*#>]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  const preview =
+    paragraph.length > 64 ? Array.from(paragraph).slice(0, 63).join('') + '…' : paragraph
+  const label = group.awaitingApproval
+    ? zh
+      ? '等待审批'
+      : 'Awaiting approval'
+    : group.running
+      ? activity
+        ? workspaceToolLabel(activity.name, lang)
+        : preview || current || (zh ? '正在整理回复' : 'Preparing reply')
+      : issues
+        ? zh
+          ? '有操作未完成'
+          : 'Incomplete actions'
+        : pending
+          ? zh
+            ? '计划待核对'
+            : 'Review plan'
+          : zh
+            ? '查看过程'
+            : 'View activity'
+  const tone = group.awaitingApproval
+    ? 'waiting'
+    : group.running
+      ? 'active'
+      : issues || pending
+        ? 'attention'
+        : 'done'
   return (
-    <section className="workspace-chat-work-group">
+    <section className="workspace-chat-work-group" data-tone={tone}>
       <button
         type="button"
         className="workspace-chat-work-summary"
         aria-expanded={open}
         aria-controls={id}
-        onClick={() => setManualOpen(!open)}
+        onClick={() => setOpen(!open)}
       >
-        <span className="workspace-chat-work-caret" aria-hidden="true">
-          {open ? '▾' : '▸'}
+        <span className="agent-group-icon" aria-hidden="true">
+          {group.awaitingApproval ? (
+            <Clock16Regular />
+          ) : plan ? (
+            <ClipboardTaskList16Regular />
+          ) : (
+            <ArrowRight16Regular />
+          )}
         </span>
-        {summary}
+        <strong title={label}>{label}</strong>
+        {group.running && current && (group.awaitingApproval || activity) && (
+          <span className="agent-current-step">{current}</span>
+        )}
+        {!!tools.length && (
+          <span className="agent-tool-tally">
+            {zh
+              ? tools.length + ' 次调用'
+              : tools.length + (tools.length === 1 ? ' call' : ' calls')}
+          </span>
+        )}
+        <ChevronRight16Regular className="agent-step-chevron" aria-hidden="true" />
       </button>
       <div id={id} className="workspace-chat-work-steps" hidden={!open}>
+        {open && plan && (
+          <div className="agent-plan-tally">
+            {zh ? '计划' : 'Plan'} {completed}/{plan.steps.length}
+          </div>
+        )}
+        {open && plan && (
+          <Step item={plan} lang={lang} running={group.running} awaiting={group.awaitingApproval} />
+        )}
         {open &&
-          group.steps.map((item) => (
-            <Step item={item} lang={lang} running={group.running} key={item.id} />
+          rows.map((item) => (
+            <Step
+              item={item}
+              lang={lang}
+              running={group.running}
+              awaiting={group.awaitingApproval}
+              key={item.id}
+            />
           ))}
       </div>
     </section>

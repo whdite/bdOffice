@@ -1,3 +1,4 @@
+import { sessionPhaseForTask, type AgentSessionPhase } from '@genoffice/agent-core'
 import { BOT_TOOLS, botOfficeTool, isBotReadTool } from '../experimental-bot/tools'
 import {
   fileCapability,
@@ -23,6 +24,7 @@ import {
 } from '../workspace-locations'
 import {
   displayTranscript,
+  replayWithDisplayPrefix,
   applyDisplayEvent,
   markDisplayFailure,
   type DisplayTranscript,
@@ -2076,8 +2078,7 @@ async function createPptxBytes(
       input.theme !== undefined
     )
       throw new Error('Use userTemplateId with templatePages for an imported template.')
-    if (!userTemplates)
-      throw new Error('My templates is available in local office sessions.')
+    if (!userTemplates) throw new Error('My templates is available in local office sessions.')
     const source = await userTemplates.open(input.userTemplateId)
     const result = await buildUserTemplateDeck(
       source,
@@ -4251,6 +4252,7 @@ function abortablePreparation<T>(operation: () => Promise<T>, signal: AbortSigna
 
 interface RuntimeSession {
   reverting?: boolean
+  pendingReview?: AgentRunReview
   taskExecution?: AgentTaskExecution
   boundDocument?: BoundDocumentContext
   record: PersistedSession
@@ -4266,7 +4268,6 @@ interface RuntimeSession {
   /** Session transcript writes are serialized to prevent stale snapshots. */
   persistQueue: Promise<void>
   lastText: string
-  displayPendingMessage?: { text: string; preceding: unknown }
   nextEventSequence: number
   deleted: boolean
   eventLog: HarnessEventLog
@@ -5998,8 +5999,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       title: managed?.title ?? record.title,
       createdAt: record.createdAt,
       updatedAt: record.updatedAt,
-      status: running ? 'running' : 'idle',
-      messageCount: record.messages.length,
+      status: running ? 'running' : managed?.phase === 'error' ? 'error' : 'idle',
+      ...(managed ? { phase: running ? ('running' as const) : managed.phase } : {}),
+      messageCount: record.display?.messages.length ?? record.messages.length,
       harness: record.harness ?? {
         provider: this.harnessAdapter.id,
         sessionId: record.id,
@@ -6018,10 +6020,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     return resolve(this.sessionsDir, `${id}.events.json`)
   }
 
-  private async persistSession(
-    session: RuntimeSession,
-    phase?: 'idle' | 'running' | 'cancelled' | 'error',
-  ): Promise<void> {
+  private async persistSession(session: RuntimeSession, phase?: AgentSessionPhase): Promise<void> {
     const write = async (): Promise<void> => {
       if (session.deleted) return
       await session.eventLog.flush()
@@ -6094,11 +6093,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       } catch {
         /* observer cannot affect task execution */
       }
-    session.record.display = displayTranscript(
-      session.record.messages,
-      session.eventLog.records(0),
-      session.record.display,
-    )
+    if (!session.record.display || session.record.display.cursor < session.eventLog.lastSequence)
+      session.record.display = displayTranscript(
+        session.record.messages,
+        session.eventLog.records(0),
+        session.record.display,
+      )
     const sequence = session.eventLog.allocateSequence()
     const callId = event.tool?.callId
     const stepId = callId ? session.stepIds.get(callId) : undefined
@@ -6709,6 +6709,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
   private async finalizeAgentRun(
     runtime: RuntimeSession,
     error?: string,
+    waitForVerdict = false,
   ): Promise<AgentRunReview | null> {
     const active = runtime.activeAgentRun
     if (!active) return null
@@ -6793,10 +6794,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       ...(error ? { error: compactOutput(error, 2_000) } : {}),
     }
     const persisted: PersistedAgentRun = { review, checkpoints: completed }
-    try {
-      await this.evidenceStore.save(runtime.record.id, review)
-    } catch {
-      review.evidenceStored = false
+    if (!waitForVerdict) {
+      try {
+        await this.evidenceStore.save(runtime.record.id, review)
+      } catch {
+        review.evidenceStored = false
+      }
     }
     const runs = [...(runtime.record.runs ?? []), persisted]
     const removed = runs.slice(0, Math.max(0, runs.length - MAX_PERSISTED_RUNS))
@@ -6813,7 +6816,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         force: true,
       }).catch(() => {})
     }
-    this.emit(runtime, { type: 'agent.run.review', run: review })
+    if (!waitForVerdict) this.emit(runtime, { type: 'agent.run.review', run: review })
     return review
   }
 
@@ -8098,7 +8101,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         ? undefined
         : this.prepareRunTool(runtime, call),
     )
-    registry.addPostExecuteHook((call, execution) => {
+    registry.addPostExecuteHook(async (call, execution) => {
       if (
         execution.isError &&
         /The user denied permission|Approval expired before authorization/.test(execution.output)
@@ -8112,11 +8115,13 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             : {}),
           ...(/denied.*permission|user denied/i.test(execution.output) ? { denied: true } : {}),
         }
-      return botTools.some(def => def.name === call.name) || isComputerTool(call.name) ||
-        SESSION_TOOL_ACCESS.has(call.name) ||
-        ENVIRONMENT_TOOL_ACCESS.has(call.name)
-        ? execution
-        : this.recordRunTool(runtime, call, execution)
+      if (
+        !botTools.some((def) => def.name === call.name) &&
+        !SESSION_TOOL_ACCESS.has(call.name) &&
+        !ENVIRONMENT_TOOL_ACCESS.has(call.name)
+      )
+        await this.recordRunTool(runtime, call, execution)
+      return execution
     })
     const exposedTools = [
       ...(this.options.toolProfile === 'p1'
@@ -8295,14 +8300,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         },
         onTurnStart: () => {
           runtime.turnNumber += 1
-          runtime.stepNumber = 0
           runtime.lastText = ''
-          runtime.displayPendingMessage = undefined
           if (!runtime.deleted) this.emit(runtime, { type: 'agent.status', status: 'running' })
         },
         onText: (text) => {
           if (runtime.deleted) return
-          runtime.displayPendingMessage = { text, preceding: runtime.loop.messages.at(-1) }
           const previous = runtime.lastText
           runtime.lastText = text
           const replaceText = !text.startsWith(previous)
@@ -8335,6 +8337,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         },
         onToolExecuted: ({ call, execution }) => {
           if (runtime.deleted) return
+          if (!runtime.stepIds.has(call.id))
+            runtime.stepIds.set(
+              call.id,
+              `${runtime.activeRunId ?? 'run'}:step:${++runtime.stepNumber}`,
+            )
           const language = this.options.readLanguage?.()
           this.emit(runtime, {
             type: execution.isError ? 'tool.failed' : 'tool.completed',
@@ -8343,6 +8350,8 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               name: call.name,
               input: call.input,
               output: compactOutput(execution.output),
+              ...(execution.denied && { denied: true }),
+              ...(execution.skipped && { skipped: true }),
               summary: execution.summary
                 ? localizeWorkspaceAgentText(execution.summary, language)
                 : execution.summary,
@@ -8351,11 +8360,20 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               display: execution.display,
             },
           })
+          runtime.stepIds.delete(call.id)
         },
         onTurnEnd: () => {
           if (!runtime.deleted) this.emit(runtime, { type: 'agent.status', status: 'running' })
         },
         onDone: (result) => {
+          const verdict = result.resolution
+          const phase = verdict
+            ? sessionPhaseForTask(verdict)
+            : result.waitingForUser
+              ? 'waiting_user'
+              : result.cancelled
+                ? 'cancelled'
+                : 'idle'
           const complete = runtime.complete
           runtime.complete = null
           // Persist before announcing the terminal status. IPC callers use the
@@ -8369,10 +8387,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               .catch(() => {})
             if (!runtime.deleted) {
               await this.finalizeAgentRun(runtime).catch(() => {})
+              this.publishTaskReview(runtime)
               await runtime.eventLog.flush().catch(() => {})
-              await this.persistSession(runtime, result.cancelled ? 'cancelled' : 'idle').catch(
-                () => {},
-              )
+              await this.persistSession(runtime, phase).catch(() => {})
             }
             runtime.documents.releaseReadCaches()
             runtime.running = false
@@ -8381,11 +8398,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             if (runtime.deleted) return
             this.emit(runtime, {
               type: 'agent.status',
-              status: result.waitingForUser
-                ? 'waiting_user'
-                : result.cancelled
-                  ? 'cancelled'
-                  : 'completed',
+              status: phase === 'idle' ? 'completed' : phase,
+              ...(verdict ? { resolution: verdict } : {}),
+              ...(result.truncated ? { truncated: true } : {}),
+              ...(phase === 'error' ? { error: verdict?.reason ?? 'execution_failed' } : {}),
             })
             const queued = runtime.pendingSteer
             runtime.pendingSteer = null
@@ -8396,7 +8412,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             }
           })()
         },
-        onError: (error) => {
+        onError: (error, resolution) => {
           runtime.pendingSteer = null
           const complete = runtime.complete
           runtime.complete = null
@@ -8414,8 +8430,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               if (runtime.activeRunId)
                 markDisplayFailure(runtime.record.display, runtime.activeRunId, nowIso())
               await this.finalizeAgentRun(runtime, error).catch(() => {})
+              this.publishTaskReview(runtime)
               await runtime.eventLog.flush().catch(() => {})
-              await this.persistSession(runtime, 'error').catch(() => {})
+              await this.persistSession(
+                runtime,
+                resolution ? sessionPhaseForTask(resolution) : 'error',
+              ).catch(() => {})
             }
             runtime.documents.releaseReadCaches()
             runtime.running = false
@@ -8425,7 +8445,8 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             this.emit(runtime, {
               type: 'error',
               error: localizeWorkspaceAgentText(error, this.options.readLanguage?.()),
-              status: 'error',
+              status: resolution?.state === 'interrupted' ? 'interrupted' : 'error',
+              ...(resolution ? { resolution } : {}),
             })
             runtime.activeRunId = null
             runtime.stepIds.clear()
@@ -8729,8 +8750,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     const runtime = await this.runtimeFor(sessionId, true)
     if (runtime.running) throw new Error('SESSION_BUSY')
     const meta = this.managedSession(runtime.record)
-    const phase =
-      meta?.phase === 'error' ? 'error' : meta?.phase === 'cancelled' ? 'cancelled' : 'idle'
+    const phase = meta?.phase && meta.phase !== 'running' ? meta.phase : 'idle'
     await this.persistSession(runtime, phase)
   }
 
@@ -8747,7 +8767,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         .filter((event) => event.type === 'permission.resolved')
         .map((event) => event.permission?.id),
     )
-    return runtime.eventLog.records(threshold).map((event) => ({
+    let events = runtime.eventLog.records(threshold)
+    if (!threshold && !allowInactive && (events[0]?.sequence ?? 0) > 1) {
+      const display = displayTranscript(runtime.record.messages, events, runtime.record.display)
+      events = replayWithDisplayPrefix(display, events, runtime.record.historyPrefix?.length)
+    }
+    return events.map((event) => ({
       ...event,
       ...(event.type === 'permission.requested' &&
       event.permission &&
@@ -8871,9 +8896,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       queue.push(event)
       if (
         event.type === 'agent.status' &&
-        (event.status === 'completed' ||
-          event.status === 'cancelled' ||
-          event.status === 'waiting_user')
+        event.status &&
+        event.status !== 'running' &&
+        event.status !== 'idle'
       )
         queue.close()
       if (event.type === 'error') queue.close()
@@ -8954,6 +8979,29 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     await runtime.eventLog.flush()
   }
 
+  /** A clarification may add sources, but cannot silently rebind the target editor. */
+  async validateTaskReply(
+    sessionId: string,
+    input: AgentInput,
+    bootId: string,
+    original?: TaskTargetVersion,
+    latest?: TaskTargetVersion[],
+  ): Promise<void> {
+    const runtime = await this.runtimeFor(sessionId)
+    if (input.contextId) {
+      const observed = await this.assistantTaskDocument(sessionId, input, bootId)
+      const expected = latest?.find((t) => t.path === original?.path) ?? original
+      if (!observed || !expected || !sameTaskTarget(expected, observed))
+        throw new Error('task_context_changed')
+    }
+    if ((input.references?.length ?? 0) > 24) throw new Error('Too many references in this reply.')
+    for (const ref of input.references ?? []) {
+      if (!ref.path) continue
+      const full = await runtime.workspace.resolvePath(ref.path)
+      if (!this.options.isFileOpen?.(full)) await stat(full)
+    }
+  }
+
   async assistantTaskDocument(
     sessionId: string,
     message: AgentInput,
@@ -8994,25 +9042,29 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           (item.editorIdentity && item.editorIdentity === request.document?.editorIdentity),
       ) ??
         request.document)
-    const input: AgentInput = continuation
-      ? {
-          ...request.input,
-          contextId: undefined,
-          references: [
-            ...(document?.exists
-              ? [
-                  {
-                    kind: 'current-document' as const,
-                    label: basename(document.path),
-                    path: document.path,
-                    type: document.type,
-                  },
-                ]
-              : []),
-            ...(request.input.references ?? []).filter((item) => !item.kind.startsWith('current-')),
-          ],
-        }
-      : request.input
+    const input: AgentInput =
+      request.replyInput ??
+      (continuation
+        ? {
+            ...request.input,
+            contextId: undefined,
+            references: [
+              ...(document?.exists
+                ? [
+                    {
+                      kind: 'current-document' as const,
+                      label: basename(document.path),
+                      path: document.path,
+                      type: document.type,
+                    },
+                  ]
+                : []),
+              ...(request.input.references ?? []).filter(
+                (item) => !item.kind.startsWith('current-'),
+              ),
+            ],
+          }
+        : request.input)
     const inspect = (path: string) =>
       this.observeAssistantTarget(
         request.sessionId,
@@ -9060,6 +9112,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         this.finalizeAgentRun(
           runtime,
           result.state === 'failed' ? (result.error ?? 'The task stopped.') : undefined,
+          true,
         ),
     }
     return {
@@ -9074,7 +9127,27 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
 
   async saveTaskReview(sessionId: string, review: AgentRunReview): Promise<void> {
     await this.initialized
-    await this.evidenceStore.save(sessionId, review)
+    try {
+      await this.evidenceStore.save(sessionId, review)
+    } catch {
+      // The ledger and writer receipts are already committed. Report failure
+      // to archive the secondary review without falsely retrying the file write.
+      review.evidenceStored = false
+    }
+    const runtime = this.sessions.get(sessionId)
+    if (runtime && review.taskId && runtime.taskExecution?.taskId === review.taskId) {
+      const persisted = runtime.record.runs?.find((run) => run.review.id === review.id)
+      if (persisted) persisted.review = review
+      runtime.pendingReview = review
+    }
+  }
+
+  /** A review closes the current speech bubble. Publish it after any host correction. */
+  private publishTaskReview(runtime: RuntimeSession) {
+    if (!runtime.pendingReview) return
+    const run = runtime.pendingReview
+    runtime.pendingReview = undefined
+    this.emit(runtime, { type: 'agent.run.review', run })
   }
 
   private async executeMemoryEvidenceRead(call: AgentToolCall): Promise<ToolExecution> {
@@ -9263,10 +9336,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           this.options.managedSessions!.saveContext(managed.id, snapshot)
         }
         this.emit(runtime, { type: 'agent.status', status: 'running' })
-        const selected =
-          this.options.managedSessions
-            ? await this.prepareSelectedContext(runtime, preflight.signal, true)
-            : { text: '', memoryText: '', images: [] }
+        const selected = this.options.managedSessions
+          ? await this.prepareSelectedContext(runtime, preflight.signal, true)
+          : { text: '', memoryText: '', images: [] }
         runtime.memoryContext = selected.memoryText
         preflight.signal.throwIfAborted()
         if (selected.images.length + (message.images?.length ?? 0) > 8)
@@ -9538,15 +9610,13 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           const templates = await this.userSlideTemplates.list(stringInput(input, 'query'))
           return {
             output: JSON.stringify({
-              templates: templates
-                .slice(0, 20)
-                .map(({ id, name, format, canvas, layouts }) => ({
-                  id,
-                  name,
-                  format,
-                  canvas,
-                  layoutCount: layouts.length,
-                })),
+              templates: templates.slice(0, 20).map(({ id, name, format, canvas, layouts }) => ({
+                id,
+                name,
+                format,
+                canvas,
+                layoutCount: layouts.length,
+              })),
             }),
             summary: 'My PowerPoint templates',
             mutated: false,
@@ -10080,7 +10150,8 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           const outputPath = await runtime.workspace.resolvePath(stringInput(input, 'outputPath'))
           const format = stringInput(input, 'format') as 'pdf' | 'docx' | 'html' | 'xlsx' | 'pptx'
           const sourceCapability = fileCapability(sourcePath)
-          const nativeImport = sourceCapability.importAdapter !== undefined && sourceCapability.targetFormat === format
+          const nativeImport =
+            sourceCapability.importAdapter !== undefined && sourceCapability.targetFormat === format
           if (
             (!nativeImport && !['pdf', 'docx', 'html'].includes(format)) ||
             extname(outputPath).toLowerCase() !== `.${format}`
@@ -10117,9 +10188,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               importWarnings = imported.warnings
               await writeFile(temporaryOutput, imported.bytes, { flag: 'wx' })
               const verified = await parseFileToText(temporaryOutput, { maxChars: 1 })
-              if (!verified.ok) throw new Error(verified.error ?? 'The converted document could not be read back.')
+              if (!verified.ok)
+                throw new Error(verified.error ?? 'The converted document could not be read back.')
             } else {
-              if (format === 'xlsx' || format === 'pptx') throw new Error('Require a matching import adapter.')
+              if (format === 'xlsx' || format === 'pptx')
+                throw new Error('Require a matching import adapter.')
               await this.options.exportDocument!({
                 input: sourcePath,
                 output: temporaryOutput,
@@ -10144,7 +10217,14 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               file: { path: createdPath, type: fileTypeFor(outputPath), operation: 'created' },
             })
             return {
-              output: JSON.stringify({ path: createdPath, format, source: path, ...(nativeImport ? { originalUnchanged: true, warnings: importWarnings ?? [] } : {}) }),
+              output: JSON.stringify({
+                path: createdPath,
+                format,
+                source: path,
+                ...(nativeImport
+                  ? { originalUnchanged: true, warnings: importWarnings ?? [] }
+                  : {}),
+              }),
               summary: `Exported ${createdPath}`,
               mutated: true,
             }

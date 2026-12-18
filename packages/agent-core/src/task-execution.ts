@@ -73,7 +73,10 @@ export interface AgentTaskExecution {
   pendingWordParts?(): Promise<string[]>
   /** Host checks the actual deliverables against this brief, without another user decision. */
   checkDelivery?(): Promise<string[]>
-  finish(result: TaskExecutionEnd, checkpoint: AgentSessionSnapshot): Promise<void>
+  finish(
+    result: TaskExecutionEnd,
+    checkpoint: AgentSessionSnapshot,
+  ): Promise<void | import('./task-resolution').TaskResolution>
 }
 
 /** A provider-managed stream suspends while the host runs tools or waits for approval. */

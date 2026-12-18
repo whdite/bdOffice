@@ -28,6 +28,9 @@ export type AiProviderId =
   | 'custom'
 
 export interface AiProviderConfig {
+  /** User-curated shortcuts. A refreshed upstream catalog never opts new IDs in. */
+  enabledModels?: string[] | undefined
+  autoDiscoverModels?: boolean | undefined
   /** Explicit per-model overrides. Missing entries follow the route's original defaults. */
   reasoningEfforts?: import('./reasoning').EffortMap | undefined
   apiKey: string
@@ -52,6 +55,7 @@ export interface CodexModelCatalog {
 }
 
 export interface AiModelCatalog {
+  reasoningCatalog?: import('./reasoning').ReasoningCatalog
   baseUrl: string
   models: string[]
   fetchedAt: number
@@ -177,6 +181,7 @@ export interface GenSparkAccountStatus {
 export interface AiSettings {
   /** Main-process read-only connection hint. Never used as authority or persisted. */
   accountProvider?: 'codex' | 'claude'
+  accountModel?: string
   provider: AiProviderId
   providers: Record<AiProviderId, AiProviderConfig>
   /** Optional native media/search capabilities; never enable a Genspark account fallback. */
@@ -195,6 +200,8 @@ export type AiImageProviderId = 'openai' | 'gemini' | 'qwen' | 'doubao' | 'custo
 export type AiImageProtocol = 'openai-images' | 'gemini-image' | 'qwen-image' | 'seedream'
 
 export interface AiImageProviderConfig {
+  enabledModels?: string[] | undefined
+  autoDiscoverModels?: boolean | undefined
   apiKey: string
   model: string
   baseUrl?: string | undefined

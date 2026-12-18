@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
-import type { AgentSessionSnapshot, AgentTokenUsage, ToolExecution } from '@genoffice/agent-core'
+import type { AgentSessionSnapshot, AgentTokenUsage, ToolExecution, TaskResolution } from '@genoffice/agent-core'
 import {
   legacyDefaultLimits,
   limitReached,
@@ -117,6 +117,8 @@ export interface TaskStepReceipt {
   evidence?: Array<{ id: string; [key: string]: unknown }>
 }
 interface Plan {
+  resolution?: TaskResolution
+  replyReferences?: AssistantTaskRequest['input']['references']
   delivery?: DeliveryState
   accountedAt?: number
   resumeRequested?: boolean
@@ -125,10 +127,13 @@ interface Plan {
   pendingWordParts?: Record<string, string>
   modelCalls?: Record<string, number | null>
   modelWaitMs?: Record<string, number>
-  reply?: { confirmationId: string; text: string }
+  reply?: { confirmationId: string; text: string; withContext?: boolean }
 }
 
 /** A single SQLite writer shares the maintenance ledger's existing schema. */
+const officeCreators = new Set(['docx.create','xlsx.create','pptx.create','office.export','md.create','html.create','pptx.create_deck','pdf.export_pages'])
+const officeSavers = new Set(['office.save','save','save_document','save_workbook','docx.save','xlsx.save','pptx.save','md.save','html.save'])
+
 export class AssistantTaskStore {
   constructor(
     private readonly db: DatabaseSync,
@@ -162,7 +167,8 @@ export class AssistantTaskStore {
         "SELECT id FROM tasks WHERE authority_id='local' AND principal_id='assistant' AND request_id=? AND kind='assistant'",
       )
       .get(requestId)
-    if (row) return { task: this.get(String(row.id)), request: this.request(String(row.id)) }
+    if (row)
+      return { task: this.get(String(row.id)), request: parse(this.row(String(row.id)).goal_json) }
     const reply = this.db
       .prepare(
         "SELECT task_id,response_json FROM task_confirmations WHERE response_request_id=? AND kind='clarification' AND response_json IS NOT NULL",
@@ -170,11 +176,14 @@ export class AssistantTaskStore {
       .get(requestId)
     if (!reply) return null
     const request = this.request(String(reply.task_id))
+    const response = parse<{ answer: string; input?: AssistantTaskRequest['input'] }>(
+      reply.response_json,
+    )
     return {
       task: this.get(String(reply.task_id)),
       request: {
         ...request,
-        input: { ...request.input, text: parse<{ answer: string }>(reply.response_json).answer },
+        input: response.input ?? { ...request.input, text: response.answer },
       },
     }
   }
@@ -498,7 +507,33 @@ export class AssistantTaskStore {
     })
   }
   request(id: string): AssistantTaskRequest {
-    return parse(this.row(id).goal_json)
+    const row = this.row(id)
+    const request = parse<AssistantTaskRequest>(row.goal_json)
+    const { reply, replyReferences } = parse<Plan>(row.plan_json)
+    if (replyReferences?.length)
+      request.input.references = [...(request.input.references ?? []), ...replyReferences]
+    if (reply?.withContext && request.entry === 'workspace') {
+      const accepted = this.db
+        .prepare(
+          "SELECT response_json FROM task_confirmations WHERE task_id=? AND id=? AND kind='clarification' AND state='accepted'",
+        )
+        .get(id, reply.confirmationId)
+      const input =
+        accepted && parse<{ input?: AssistantTaskRequest['input'] }>(accepted.response_json).input
+      if (!input || input.text.trim() !== reply.text) throw new Error('task_checkpoint_corrupt')
+      return { ...request, replyInput: input }
+    }
+    return request
+  }
+  replyReceipt(requestId: string) {
+    const row = this.db
+      .prepare(
+        "SELECT task_id,response_json FROM task_confirmations WHERE kind='clarification' AND response_request_id=? AND state='accepted'",
+      )
+      .get(requestId)
+    if (!row) return
+    const { input } = parse<{ input?: AssistantTaskRequest['input'] }>(row.response_json)
+    return input ? { task: this.get(String(row.task_id)), digest: taskHash(input) } : undefined
   }
   plan(id: string): Plan {
     return parse(this.row(id).plan_json)
@@ -592,7 +627,7 @@ export class AssistantTaskStore {
           TASK_EXECUTOR,
           epoch,
           json({ ...budget, usedAttempts: budget.usedAttempts + 1 }),
-          json({ ...plan, accountedAt: stamp, resumeRequested: false }),
+          json({ ...plan, resolution: undefined, accountedAt: stamp, resumeRequested: false }),
           id,
         )
       this.transition(id, 'preparing')
@@ -619,7 +654,9 @@ export class AssistantTaskStore {
       return budget
     if (budget.limitsVersion !== 2) {
       const request = parse<AssistantTaskRequest>(row.goal_json)
-      if (legacyDefaultLimits(budget.maxModelTurns, budget.maxActiveMs, request.entry === 'workspace')) {
+      if (
+        legacyDefaultLimits(budget.maxModelTurns, budget.maxActiveMs, request.entry === 'workspace')
+      ) {
         budget.maxModelTurns = 0
         budget.maxActiveMs = 0
       }
@@ -843,9 +880,12 @@ export class AssistantTaskStore {
       let checkpoint = this.restore(lease.taskId)
       if (plan.reply) {
         if (!checkpoint) throw new Error('task_checkpoint_corrupt')
+        const prepared = plan.reply.withContext ? snapshot.messages.at(-1) : undefined
+        if (plan.reply.withContext && prepared?.role !== 'user')
+          throw new Error('task_checkpoint_corrupt')
         checkpoint = {
           ...checkpoint,
-          messages: [...checkpoint.messages, { role: 'user', text: plan.reply.text }],
+          messages: [...checkpoint.messages, prepared ?? { role: 'user', text: plan.reply.text }],
         }
         delete plan.reply
       }
@@ -1319,6 +1359,7 @@ export class AssistantTaskStore {
       question?: string
     },
     snapshot?: AgentSessionSnapshot,
+    files?: Pick<TaskResolution, 'savedFiles' | 'pendingFiles'>,
   ): AssistantTaskView {
     return this.tx(() => {
       const row = this.lease(lease, true),
@@ -1358,11 +1399,6 @@ export class AssistantTaskStore {
               : result.state
       if (snapshot && !uncertain && ['completed', 'waiting_user'].includes(state))
         this.checkpoint(lease, snapshot)
-      this.accountSave(id, budget, {
-        ...plan,
-        accountedAt: undefined,
-        resumeRequested: state === 'interrupted' && !uncertain && result.reason === 'executor_lost',
-      })
       this.invalidateConfirmations(id)
       this.db
         .prepare('UPDATE task_attempts SET state=?,ended_at=? WHERE id=?')
@@ -1377,7 +1413,26 @@ export class AssistantTaskStore {
         )
       this.release(id, (!uncertain && state === 'interrupted') || state === 'waiting_user')
       if (!uncertain) this.db.prepare('UPDATE tasks SET pending_control=NULL WHERE id=?').run(id)
-      const sequence = this.transition(id, state, uncertain ? 'outcome_unknown' : result.reason)
+      const reason = uncertain ? 'outcome_unknown' : result.reason
+      const sequence = this.transition(id, state, reason)
+      const revision = Number(this.row(id).revision)
+      const resolution: TaskResolution = {
+        taskId: id,
+        revision,
+        state,
+        ...(reason ? { reason } : {}),
+        ...(state === 'waiting_user' ? { question: bounded(result.question, 1000).trim() } : {}),
+        savedFiles: files?.savedFiles.slice(0, 64) ?? [],
+        pendingFiles: files?.pendingFiles.slice(0, 64) ?? [],
+      }
+      // Commit the display projection and ownership transition together. It
+      // describes the observed version at this time, never a new writer permit.
+      this.accountSave(id, budget, {
+        ...plan,
+        resolution,
+        accountedAt: undefined,
+        resumeRequested: state === 'interrupted' && !uncertain && result.reason === 'executor_lost',
+      })
       if (state === 'waiting_user') {
         const question = bounded(result.question, 1000).trim()
         if (!question || !snapshot) throw new Error('invalid_task_question')
@@ -1389,7 +1444,7 @@ export class AssistantTaskStore {
           .run(
             confirmation,
             id,
-            Number(this.row(id).revision),
+            revision,
             taskHash([id, lease.epoch, question]),
             json(plan.lastTargets ?? []),
             json({ text: question }),
@@ -1403,12 +1458,15 @@ export class AssistantTaskStore {
       return this.get(id)
     })
   }
-  answer(input: AssistantTaskAnswer): { task: AssistantTaskView; duplicate: boolean } {
+  answer(
+    input: AssistantTaskAnswer,
+    replyInput?: AssistantTaskRequest['input'],
+  ): { task: AssistantTaskView; duplicate: boolean } {
     const id = taskId(input.taskId),
       confirmation = taskId(input.confirmationId),
       requestId = taskId(input.requestId)
     const text = bounded(input.answer, 8_000).trim(),
-      digest = taskHash(input)
+      digest = taskHash(replyInput ? [input, replyInput] : input)
     if (!text || text.length !== input.answer.trim().length) throw new Error('invalid_task_answer')
     return this.tx(() => {
       const prior = this.db
@@ -1438,12 +1496,24 @@ export class AssistantTaskStore {
         .prepare(
           "UPDATE task_confirmations SET state='accepted',response_request_id=?,response_digest=?,response_json=?,resolved_at=? WHERE id=?",
         )
-        .run(requestId, digest, json({ answer: text }), this.now(), confirmation)
+        .run(
+          requestId,
+          digest,
+          json({ answer: text, input: replyInput }, MAX_REQUEST_BYTES),
+          this.now(),
+          confirmation,
+        )
+      const plan = this.plan(id)
+      const additional = replyInput?.references?.filter((ref) => ref.kind === 'file' && ref.path)
+      if (additional?.length) {
+        const refs = [...(plan.replyReferences ?? []), ...additional]
+        plan.replyReferences = [...new Map(refs.map((ref) => [ref.path, ref])).values()].slice(-24)
+      }
       this.db.prepare('UPDATE tasks SET plan_json=? WHERE id=?').run(
         json({
-          ...this.plan(id),
+          ...plan,
           resumeRequested: true,
-          reply: { confirmationId: confirmation, text },
+          reply: { confirmationId: confirmation, text, ...(replyInput && { withContext: true }) },
         }),
         id,
       )
@@ -1777,6 +1847,7 @@ export class AssistantTaskStore {
   get(id: string): AssistantTaskView {
     const row = this.row(id),
       request = parse<AssistantTaskRequest>(row.goal_json)
+    const resolution = parse<Plan>(row.plan_json).resolution
     let reason = row.reason_code ? String(row.reason_code) : undefined
     if (reason === 'budget_exhausted' || reason === 'task_budget_exhausted') {
       // Explain the historical stop using the budget in force at the time.
@@ -1797,6 +1868,9 @@ export class AssistantTaskStore {
       entry: request.entry,
       title: String(row.title),
       state: row.state as AssistantTaskState,
+      ...(resolution && resolution.revision === row.revision && resolution.state === row.state
+        ? { resolution }
+        : {}),
       revision: Number(row.revision),
       createdAt: Number(row.created_at),
       updatedAt: Number(row.updated_at),
@@ -1887,20 +1961,37 @@ export class AssistantTaskStore {
     return [...targets.values()]
   }
 
+  /** A successful operation on file A cannot repair a failed creation on file B.
+   * A later verified retry for the same target does resolve its earlier failure. */
   unfulfilledOperation(id: string): 'approval_expired' | 'operation_not_completed' | undefined {
     this.row(id)
     const operations = this.db
       .prepare(
-        "SELECT state,receipt_json FROM task_steps WHERE task_id=? AND recovery<>'repeat_read' ORDER BY display_order",
+        "SELECT label,state,recovery,targets_json,json_extract(receipt_json,'$.result.output') AS output FROM task_steps WHERE task_id=? AND recovery<>'repeat_read' AND state IN ('verified','failed') ORDER BY display_order",
       )
       .all(id)
-    if (
-      !operations.some((row) => row.state === 'failed') ||
-      operations.some((row) => row.state !== 'failed')
-    )
-      return undefined
-    const receipt = parse<{ result?: { output?: string } }>(operations.at(-1)!.receipt_json)
-    return receipt?.result?.output?.includes('Approval expired before authorization.')
+    if (!operations.some((row) => row.state === 'failed')) return
+    const unresolved = new Map<string, Row>()
+    for (const row of operations) {
+      const name = String(row.label)
+      const intent = officeCreators.has(name)
+        ? 'create'
+        : officeSavers.has(name)
+          ? 'save'
+          : row.recovery === 'verify_effect' &&
+              /^(?:docx|xlsx|pptx|md|pdf|html|office)\./.test(name)
+            ? 'edit'
+            : undefined
+      if (!intent) continue
+      for (const target of parse<TaskTargetVersion[]>(row.targets_json)) {
+        const key = intent + ':' + targetKey(target.path)
+        if (row.state === 'failed') unresolved.set(key, row)
+        else unresolved.delete(key)
+      }
+    }
+    if (!unresolved.size && operations.some((row) => row.state === 'verified')) return
+    const missed = [...unresolved.values()].at(-1) ?? operations.at(-1)!
+    return String(missed.output).includes('Approval expired before authorization.')
       ? 'approval_expired'
       : 'operation_not_completed'
   }
@@ -1958,10 +2049,12 @@ export class AssistantTaskStore {
         .all(...args)
         .map((row) => this.get(String(row.id)))
       const noticeSummary = this.db
-        .prepare(`SELECT count(*) unread, coalesce(max(e.feed_cursor),0) latest
+        .prepare(
+          `SELECT count(*) unread, coalesce(max(e.feed_cursor),0) latest
           FROM task_outbox o JOIN tasks t ON t.id=o.task_id
           JOIN task_events e ON e.task_id=o.task_id AND e.sequence=o.event_sequence
-          WHERE t.kind='assistant' AND o.route='local' AND o.state IN ('pending','delivered')${filter}`)
+          WHERE t.kind='assistant' AND o.route='local' AND o.state IN ('pending','delivered')${filter}`,
+        )
         .get(...args)!
       const notices = this.db
         .prepare(
@@ -2011,7 +2104,10 @@ export class AssistantTaskStore {
           : undefined
       return {
         tasks,
-        noticeSummary: { unread: Number(noticeSummary.unread), latest: Number(noticeSummary.latest) },
+        noticeSummary: {
+          unread: Number(noticeSummary.unread),
+          latest: Number(noticeSummary.latest),
+        },
         notices: notices.map((notice) => ({
           id: String(notice.id),
           taskId: String(notice.task_id),
@@ -2038,12 +2134,14 @@ export class AssistantTaskStore {
     const args = sessionId ? [taskId(sessionId)] : []
     const now = this.now()
     this.db
-      .prepare(`UPDATE task_outbox SET state='acked',acknowledged_at=?,read_at=?
+      .prepare(
+        `UPDATE task_outbox SET state='acked',acknowledged_at=?,read_at=?
         WHERE route='local' AND state IN ('pending','delivered') AND EXISTS (
           SELECT 1 FROM task_events e JOIN tasks t ON t.id=e.task_id
           WHERE t.kind='assistant' AND e.task_id=task_outbox.task_id
           AND e.sequence=task_outbox.event_sequence AND e.feed_cursor<=?${scope}
-        )`)
+        )`,
+      )
       .run(now, now, through, ...args)
     return this.feed(sessionId)
   }

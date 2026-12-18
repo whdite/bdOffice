@@ -1,4 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import type { TaskResolution } from '@genoffice/agent-core'
+import { ArrowClockwise16Regular, Chat16Regular, Warning16Regular } from '@fluentui/react-icons'
 import { activityTime } from './ActivityPanel'
 import { officeTaskCopy, PortableOfficeResults, TaskQuestionReply } from '@genoffice/ui'
 import type { PortableResultRecord } from '@genoffice/project-store'
@@ -32,10 +34,16 @@ export function AssistantTaskShelf({
   onNavigate,
   sessionId,
   onOpenFile,
+  onLayout,
+  onComposeReply,
+  activeVerdict,
 }: {
   lang: string
   sessionId?: string
   onOpenFile?(path: string): void
+  onLayout?(): void
+  onComposeReply?(): void
+  activeVerdict?: TaskResolution
   embedded?: boolean
   visible?: boolean
   onActivityChange?(activity: TaskActivity): void
@@ -50,10 +58,15 @@ export function AssistantTaskShelf({
     [feedError, setFeedError] = useState(false)
   const [limit, setLimit] = useState(30)
   const feedVersion = useRef(0)
+  const controlLock = useRef(false)
+  const [showOlder, setShowOlder] = useState(false)
   const previousNotices = useRef<Set<string> | undefined>(undefined)
   const noticeSequence = useRef(0)
   const [working, setWorking] = useState(''),
     [error, setError] = useState('')
+  useLayoutEffect(() => {
+    onLayout?.()
+  }, [feed.throughCursor, onLayout, error])
   const [results, setResults] = useState<{
     taskId: string
     records: PortableResultRecord[]
@@ -173,7 +186,8 @@ export function AssistantTaskShelf({
     }
   }
   const run = async (task: AssistantTaskView, action: AssistantTaskControl['action']) => {
-    if (!api || working) return
+    if (!api || working || controlLock.current) return
+    controlLock.current = true
     setWorking(task.id)
     setError('')
     try {
@@ -185,6 +199,7 @@ export function AssistantTaskShelf({
         reviewed: action === 'reconcile',
         ...(action === 'reconcile' ? { continueAfterReview: true } : {}),
       })
+      feedVersion.current++
       setFeed((current) => ({
         ...current,
         tasks: current.tasks.map((value) => (value.id === result.id ? result : value)),
@@ -195,11 +210,13 @@ export function AssistantTaskShelf({
           copy.unavailable,
       )
     } finally {
+      controlLock.current = false
       setWorking('')
     }
   }
   if (!api) return embedded && visible ? <p role="alert">{copy.unavailable}</p> : null
   if (sessionId) {
+    const chinese = lang.startsWith('zh')
     const tasks = feed.tasks.filter(
       (task) =>
         task.sessionId === sessionId &&
@@ -207,42 +224,89 @@ export function AssistantTaskShelf({
           ['paused', 'interrupted', 'failed'].includes(task.state) ||
           task.confirmation?.kind === 'clarification'),
     )
+    const immediate = tasks.filter(
+      (task) => task.id === activeVerdict?.taskId || task.state !== 'failed',
+    )
+    const earlier = tasks.filter((task) => !immediate.includes(task))
+    const show = showOlder ? [...immediate, ...earlier] : immediate
     return (
       <>
-        {tasks.slice(0, 8).map((task) => (
-          <section className="office-task-item" key={task.id}>
-            <strong>{task.title}</strong> · {copy.status(task.state)}
-            {task.reason && <p>{copy.reason(task.reason, task.budget)}</p>}
-            {task.reviewTargets?.map((path) => (
-              <p key={path}>
-                {onOpenFile ? (
-                  <button type="button" onClick={() => onOpenFile(path)}>
-                    {path}
-                  </button>
-                ) : (
-                  path
-                )}
-              </p>
-            ))}
-            {task.steps
-              .filter((step) => step.state === 'awaiting_reconciliation')
-              .map((step) => (
-                <code key={step.id}>{step.label}</code>
+        {earlier.length > 0 && (
+          <button
+            type="button"
+            className="agent-older-actions"
+            aria-expanded={showOlder}
+            onClick={() => setShowOlder(!showOlder)}
+          >
+            {showOlder
+              ? chinese
+                ? '收起先前记录'
+                : 'Hide earlier tasks'
+              : (chinese ? '先前需要处理的任务' : 'Earlier tasks needing attention') +
+                ' · ' +
+                earlier.length}
+          </button>
+        )}
+        {show.slice(0, 8).map((task) => (
+          <section
+            className="office-task-item agent-task-action"
+            data-task-state={task.state}
+            key={task.id}
+          >
+            <div className="agent-task-action-icon" aria-hidden="true">
+              {task.confirmation?.kind === 'clarification' ? (
+                <Chat16Regular />
+              ) : (
+                <Warning16Regular />
+              )}
+            </div>
+            <div className="agent-task-action-body">
+              <strong>
+                {task.confirmation?.kind === 'clarification'
+                  ? chinese
+                    ? '等待回复'
+                    : 'Reply needed'
+                  : copy.status(task.state)}
+              </strong>
+              <span title={task.title}>{task.title}</span>
+              {task.reason && <p>{copy.reason(task.reason, task.budget) ?? copy.unavailable}</p>}
+              {task.reviewTargets?.map((path) => (
+                <p key={path}>
+                  {onOpenFile ? (
+                    <button type="button" onClick={() => onOpenFile(path)}>
+                      {path}
+                    </button>
+                  ) : (
+                    path
+                  )}
+                </p>
               ))}
+              {task.steps
+                .filter((step) => step.state === 'awaiting_reconciliation')
+                .map((step) => (
+                  <code key={step.id}>{step.label}</code>
+                ))}
+            </div>
             {task.confirmation?.kind === 'clarification' ? (
-              <TaskQuestionReply
-                question={task.confirmation.text}
-                lang={lang}
-                answer={async (answer) => {
-                  await api.answer({
-                    taskId: task.id,
-                    confirmationId: task.confirmation!.id,
-                    expectedRevision: task.revision,
-                    requestId: crypto.randomUUID(),
-                    answer,
-                  })
-                }}
-              />
+              onComposeReply ? (
+                <button type="button" onClick={onComposeReply}>
+                  {chinese ? '去回复' : 'Reply'}
+                </button>
+              ) : (
+                <TaskQuestionReply
+                  question={task.confirmation.text}
+                  lang={lang}
+                  answer={async (answer) => {
+                    await api.answer({
+                      taskId: task.id,
+                      confirmationId: task.confirmation!.id,
+                      expectedRevision: task.revision,
+                      requestId: crypto.randomUUID(),
+                      answer,
+                    })
+                  }}
+                />
+              )
             ) : (
               <button
                 type="button"
@@ -254,18 +318,26 @@ export function AssistantTaskShelf({
                   )
                 }
               >
-                {task.reviewTargets
-                  ? task.pendingControl === 'cancel'
-                    ? copy.acknowledge
-                    : copy.reconcile
-                  : task.state === 'failed'
-                    ? copy.retry
-                    : copy.resume}
+                {task.state === 'failed' && !task.reviewTargets && (
+                  <ArrowClockwise16Regular aria-hidden="true" />
+                )}
+                {working === task.id
+                  ? chinese
+                    ? '处理中…'
+                    : 'Working…'
+                  : task.reviewTargets
+                    ? task.pendingControl === 'cancel'
+                      ? copy.acknowledge
+                      : copy.reconcile
+                    : task.state === 'failed'
+                      ? copy.retry
+                      : copy.resume}
               </button>
             )}
           </section>
         ))}
         {error && <p role="alert">{error}</p>}
+        {feedError && <p role="alert">{copy.unavailable}</p>}
       </>
     )
   }

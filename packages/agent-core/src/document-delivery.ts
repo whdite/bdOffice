@@ -8,6 +8,34 @@ export function deliveryInstruction(instruction: string): string {
     : instruction
 }
 
+/** Only the user's words belong in conversation notes. Appended reference
+ * payloads and skill bodies are still available to the original tool turn. */
+export function conversationRequest(instruction: string): string {
+  return deliveryInstruction(instruction)
+    .split(
+      /\n\n(?:<(?:user-selected-skills|workspace-references|selected-file|current-document|session-memory)(?:>|\s)|Reference image \(images follow this listed order\):|Selected file unavailable:|Local capability routing:)/u,
+      1,
+    )[0]!
+    .trim()
+}
+
+/** Keep both ends of a long brief and prioritize constraints in its middle. */
+export function briefExcerpt(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  const edge = Math.floor(limit / 3)
+  const middle = text.slice(edge, -edge).split(/(?<=[。！？；;\n])|(?<=\.)\s+/u)
+  const constraints = middle
+    .filter((line) =>
+      /不要|不得|保留|仅限|必须|禁止|限制|上限|约束|不超过|不可|务必|至少|\b(?:must|only|never|preserve|keep|without|at most|do not|don't)\b/i.test(
+        line,
+      ),
+    )
+    .join(' ')
+    .trim()
+    .slice(0, limit - 2 * edge - 2)
+  return text.slice(0, edge) + '…' + (constraints ? constraints + '…' : '') + text.slice(-edge)
+}
+
 export const DOCUMENT_DELIVERY_GUIDE =
   'Own the deliverable from one brief. Choose suitable structure and readable layout for new work. Carry the audience, sources, template, scope and explicit limits into the writer. For local edits keep other content and formatting intact; for polishing preserve numbers, names, obligations, negations and exceptions. For multiple outputs track each source, period, unit and destination, and compare the actual results. Inspect and repair discrepancies within the current authorization before finishing. Ask once only if a consequential choice remains unresolved after inspecting available evidence.'
 

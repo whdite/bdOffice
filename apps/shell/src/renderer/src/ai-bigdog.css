@@ -1,6 +1,5 @@
 .workspace-chat-panel.ai-bigdog-chat {
   container: ai-chat / inline-size;
-  --conversation-width: 1120px;
   position: relative;
   inset: auto;
   width: 100%;
@@ -144,21 +143,30 @@
   white-space: nowrap;
 }
 .ai-bigdog-chat .workspace-chat-scroll {
-  padding: 18px clamp(12px, 2.5cqw, 32px);
+  padding: 18px var(--chat-edge);
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
 .ai-bigdog-chat .workspace-chat-main {
   container: conversation / inline-size;
+  /* Resolve the gutters against the space left after the history pane. */
+  --chat-edge: clamp(8px, 1.75cqi, 24px);
+  --chat-inset: clamp(9px, 1.75cqi, 14px);
 }
 .ai-bigdog-chat .workspace-chat-scroll > :not(.workspace-chat-welcome) {
-  width: min(100%, var(--conversation-width));
-  max-width: var(--conversation-width);
+  width: 100%;
+  max-width: none;
   min-width: 0;
-  margin-inline: auto;
+  margin-inline: 0;
 }
 .ai-bigdog-chat .workspace-chat-message-text {
-  max-width: 90%;
+  min-width: 0;
+  max-width: 100%;
+}
+.ai-bigdog-chat .workspace-chat-error {
+  width: auto;
+  margin-inline: var(--chat-edge);
+  overflow-wrap: anywhere;
 }
 .ai-bigdog-chat .workspace-chat-message.user .workspace-chat-message-text {
   max-width: 85%;
@@ -237,7 +245,7 @@
 
 .ai-bigdog-chat .workspace-chat-composer {
   flex: 0 0 auto;
-  padding: 6px clamp(12px, 2.5cqw, 32px) 12px;
+  padding: 6px var(--chat-edge) 12px;
   max-height: calc(100% - 72px);
   overflow-y: auto;
   scrollbar-gutter: stable;
@@ -250,16 +258,11 @@
   border-radius: 12px;
 }
 .workspace-chat-input-anchor {
-  width: min(100%, var(--conversation-width));
   min-width: 0;
-  margin-inline: auto;
   anchor-scope: --chat-mention-input;
 }
-.ai-bigdog-chat .workspace-chat-progress,
 .ai-bigdog-chat .workspace-chat-composer-actions {
-  width: min(100%, var(--conversation-width));
-}
-.ai-bigdog-chat .workspace-chat-composer-actions {
+  width: 100%;
   margin-top: 8px;
 }
 .ai-bigdog-chat .workspace-chat-composer .workspace-chat-approval {
@@ -347,8 +350,7 @@
 }
 
 .workspace-chat-progress {
-  width: min(820px, 100%);
-  margin: 0 auto 6px;
+  margin: 0 0 6px;
   font-size: 11px;
   color: var(--text-muted);
 }
@@ -623,6 +625,9 @@
   }
 }
 @container conversation (max-width: 560px) {
+  .ai-bigdog-chat .workspace-chat-message.user .workspace-chat-message-text {
+    max-width: 94%;
+  }
   .ai-bigdog-chat .workspace-chat-composer-actions {
     grid-template-columns: minmax(0, 1fr);
   }

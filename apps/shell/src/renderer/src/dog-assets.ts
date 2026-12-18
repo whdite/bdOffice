@@ -194,7 +194,9 @@ export function dogEventForAgentEvent(
     case 'permission.resolved':
       return event.permission?.state === 'denied' ? 'error' : 'coffee'
     case 'agent.run.review':
-      return event.run?.state === 'undo-failed'
+      return event.run?.state === 'undo-failed' ||
+        event.run?.outcome === 'failed' ||
+        event.run?.outcome === 'partial'
         ? 'error'
         : event.run?.state === 'completed'
           ? 'happy'
@@ -203,8 +205,9 @@ export function dogEventForAgentEvent(
       return 'error'
     case 'agent.status':
       if (event.status === 'completed') return 'done'
-      if (event.status === 'cancelled') return 'cancelled'
-      if (event.status === 'error') return 'error'
+      if (event.status === 'waiting_user') return 'approval'
+      if (event.status === 'cancelled' || event.status === 'paused') return 'cancelled'
+      if (event.status === 'error' || event.status === 'interrupted') return 'error'
       // A turn-end status is emitted while a file/tool frame is still the
       // most useful visual. Only the initial/idle status should switch to the
       // generic thinking frame.

@@ -40,6 +40,7 @@ type JsonObject = Record<string, unknown>
 export interface AccountModelPreference {
   model: string
   reasoningEfforts?: EffortMap | undefined
+  enabledModels?: string[] | undefined
 }
 
 interface CodexRuntimeProviderOptions {
@@ -219,6 +220,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
     const model = typeof raw?.model === 'string' ? raw.model.trim() : ''
     this.preference = {
       model: model.length <= 256 ? model : '',
+      ...(Array.isArray(raw?.enabledModels) ? {enabledModels:raw.enabledModels.filter((m: unknown): m is string=>typeof m==='string' && m.length<=256).slice(0,1000)} : {}),
       reasoningEfforts: normalizeEfforts(raw?.reasoningEfforts),
     }
     this.persistPreference = options.persistPreference
@@ -263,7 +265,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
     )
   }
 
-  async selectModel(model: string): Promise<void> {
+  async selectModel(model: string, enabledModels?: string[]): Promise<void> {
     const previous = this.preference
     const status = await this.status(true)
     if (
@@ -272,7 +274,10 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       (model && !this.catalog?.models.includes(model))
     )
       throw new Error('Refresh the current account model catalog.')
-    this.savePreference({ ...previous, model })
+    if(enabledModels && (enabledModels.length>1000 || enabledModels.some(id=>!this.catalog?.models.includes(id))))throw new Error('A selected model is unavailable.')
+    const enabled=enabledModels??previous.enabledModels
+    const current=model||this.catalog?.defaultModel
+    this.savePreference({ ...previous, model, ...(enabled?{enabledModels:[...new Set([...enabled,...(current?[current]:[])])]}:{}) })
   }
 
   async selectEffort(model: string, effort: EffortPreference): Promise<void> {
@@ -288,6 +293,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
       throw new Error('Unsupported reasoning effort.')
     this.savePreference({
       ...previous,
+      ...(effort!=='auto' && !previous.model ? {model}:{}),
       reasoningEfforts: setModelEffort({ ...previous, model }, effort),
     })
   }
@@ -434,6 +440,7 @@ export class CodexRuntimeProvider implements RuntimeProvider {
         ...(authenticated
           ? {
               ...this.catalog,
+              ...(this.preference.enabledModels ? { enabledModels:this.preference.enabledModels.filter(id=>this.catalog?.models.includes(id)) }:{}),
               selectedModel: this.preference.model,
               selectedEffort: this.effortForModel(model) ?? 'auto',
             }

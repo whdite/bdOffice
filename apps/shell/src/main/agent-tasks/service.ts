@@ -1,4 +1,4 @@
-import { extname, isAbsolute } from 'node:path'
+import { basename, extname, isAbsolute } from 'node:path'
 import { saveWitness } from '@genoffice/electron-utils/save-witness'
 import { randomUUID } from 'node:crypto'
 import { isRoundWordEdit, isTaskBudgetError, sessionBudget } from '@genoffice/agent-core'
@@ -7,6 +7,7 @@ import type {
   AgentTaskExecution,
   AgentToolCall,
   TaskExecutionEnd,
+  TaskResolution,
   TaskStartInput,
   TaskToolPermit,
   ToolExecution,
@@ -249,10 +250,11 @@ export class AssistantTaskService {
   answer(
     input: AssistantTaskAnswer,
     dispatch = true,
+    replyInput?: AssistantTaskRequest['input'],
   ): { task: AssistantTaskView; duplicate: boolean } {
     if (!this.options.isActiveSession(this.store.get(input.taskId).sessionId))
       throw new Error('task_session_inactive')
-    const result = this.store.answer(input)
+    const result = this.store.answer(input, replyInput)
     if (dispatch) void this.pump().catch(() => {})
     return result
   }
@@ -548,6 +550,7 @@ export class AssistantTaskService {
           binding.inspectTarget,
           this.options.renderWordPages &&
             ((doc) => this.options.renderWordPages!(doc, deliverySignal)),
+          !!this.store.unfulfilledOperation(id),
         )
         .catch(() => [
           request.input.text.match(/[\u3400-\u9fff]/u)
@@ -556,20 +559,31 @@ export class AssistantTaskService {
         ])
       return deliveryIssues
     }
+    const verifyFiles = async () => {
+      const savedFiles: string[] = [],
+        pendingFiles: string[] = []
+      const receipts = this.store.saveTargets(id)
+      for (const item of receipts) {
+        const current =
+          item.saved && (await binding.inspectTarget(item.saved).catch(() => undefined))
+        const verified =
+          item.saved &&
+          current &&
+          !current.version.dirty &&
+          sameTaskTarget(item.saved, current.version)
+        const name = basename(item.path).slice(0, 256)
+        if (verified) savedFiles.push(name)
+        else pendingFiles.push(name)
+      }
+      return { savedFiles, pendingFiles }
+    }
     const checkSaved = async (): Promise<boolean | undefined> => {
       if (request.requiredResult !== 'saved_artifact') return undefined
-      const receipts = this.store.saveTargets(id)
-      if (!receipts.length) return false
-      for (const item of receipts) {
-        if (!item.saved) return false
-        const current = await binding.inspectTarget(item.saved).catch(() => undefined)
-        if (!current || current.version.dirty || !sameTaskTarget(item.saved, current.version))
-          return false
-      }
-      return true
+      const files = await verifyFiles()
+      return files.savedFiles.length > 0 && !files.pendingFiles.length
     }
     const inspectUnknown = () => this.inspectUnknown(lease, binding.inspectTarget)
-    let finishing: Promise<void> | undefined
+    let finishing: Promise<TaskResolution> | undefined
     const execution: AgentTaskExecution = {
       taskId: id,
       supportsClarification: true,
@@ -901,24 +915,39 @@ export class AssistantTaskService {
                 }
             }
             const changes = review?.changes ?? [...fileChanges.values()]
-            const saved =
-              result.state === 'completed' && request.requiredResult === 'saved_artifact'
-                ? await checkSaved()
-                : undefined
+            const files = await verifyFiles()
+            const saved = files.savedFiles.length > 0 && !files.pendingFiles.length
             const edited = changes.some(
               (change) =>
                 change.evidence?.effect === 'changed' && change.evidence.verification === 'passed',
             )
             const unfulfilled =
               result.state === 'completed' ? this.store.unfulfilledOperation(id) : undefined
+            const claimsSave =
+              request.entry === 'workspace' &&
+              /(?:^|[，。！\s])(?:我|文件|文档|报告|结果)?已(?:经)?(?:成功)?(?:保存|另存为|存盘)|\b(?:I(?:'ve| have)? saved|(?:file|document|report) (?:was|has been) saved)\b/iu.test(
+                result.text ?? '',
+              )
             const resultMissing =
               result.state === 'completed' &&
               (!!unfulfilled ||
                 (await checkDelivery()).length > 0 ||
                 Object.keys(this.store.plan(id).pendingWordParts ?? {}).length > 0 ||
-                (request.requiredResult === 'saved_artifact' && !saved) ||
+                ((request.requiredResult === 'saved_artifact' || claimsSave) && !saved) ||
                 (request.requiredResult === 'editor_change' && !edited))
             if (review) {
+              if (resultMissing && files.pendingFiles.length) {
+                const pending = files.pendingFiles
+                  .slice(0, 12)
+                  .map(
+                    (file) =>
+                      file +
+                      (/[\u3400-\u9fff]/u.test(request.input.text)
+                        ? ' · 尚未确认交付'
+                        : ' · Delivery unconfirmed'),
+                  )
+                deliveryIssues = [...new Set([...deliveryIssues, ...pending])]
+              }
               review = {
                 ...review,
                 taskId: id,
@@ -930,13 +959,12 @@ export class AssistantTaskService {
                       },
                     }
                   : {}),
-                ...(resultMissing
+                ...(resultMissing || result.state === 'failed'
                   ? { outcome: edited ? ('partial' as const) : ('failed' as const) }
                   : {}),
               }
-              await this.options.saveReview(request.sessionId, review)
             }
-            this.store.finish(
+            const committed = this.store.finish(
               lease,
               {
                 state: resultMissing ? 'failed' : result.state,
@@ -948,7 +976,17 @@ export class AssistantTaskService {
                     : undefined,
               },
               snapshot,
+              files,
             )
+            const resolution = committed.resolution
+            if (!resolution) throw new Error('task_invalid_resolution')
+            if (review) {
+              if (resolution.state === 'cancelled') review.outcome = 'cancelled'
+              else if (resolution.state !== 'completed')
+                review.outcome = edited || files.savedFiles.length ? 'partial' : 'failed'
+              await this.options.saveReview(request.sessionId, review)
+            }
+            return resolution
           } catch (error) {
             try {
               this.store.finish(lease, { state: 'failed', reason: this.reason(error) })

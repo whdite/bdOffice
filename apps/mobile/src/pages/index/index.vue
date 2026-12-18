@@ -65,6 +65,9 @@ const taskReason = (code) =>
     process_interrupted: '上次执行中断，需要核对状态。',
     approval_expired: '操作确认已过期，这次操作未执行。可重试任务并重新确认。',
     operation_not_completed: '请求中的操作未完成，可核对原因后重试。',
+    result_not_verified: '交付结果待核验，请先查看文件与任务记录。',
+    task_output_truncated: '回复达到输出上限，已保留本次进度。',
+    task_stream_incomplete: '回复传输中断，请查看已完成的步骤后继续。',
   })[code] || '请核对任务状态后继续。'
 const durable = new DurableState(mobileStorage())
 const client = new HostClient(uniRequest, deviceIdentity, durable)

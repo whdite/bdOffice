@@ -1,3 +1,4 @@
+import { advertisedReasoning } from './reasoning'
 import type { AiModelCatalog, AiProviderConfig, AiProviderId } from './types'
 
 export const MODEL_CATALOG_TTL_MS = 15 * 60 * 1000
@@ -84,10 +85,19 @@ export function normalizeModelCatalog(value: unknown): AiModelCatalog | undefine
         : []
     }),
   )
+  const levels = raw.reasoningCatalog
+  const reasoningCatalog = Object.fromEntries(
+    models.flatMap((id) => {
+      if (!levels || typeof levels !== 'object' || !Object.hasOwn(levels, id)) return []
+      const item = advertisedReasoning({ reasoning: (levels as Record<string, unknown>)[id] })
+      return item ? [[id, item] as const] : []
+    }),
+  )
   return {
     baseUrl,
     models,
     fetchedAt: raw.fetchedAt,
+    ...(Object.keys(reasoningCatalog).length ? { reasoningCatalog } : {}),
     ...(Object.keys(outputLimits).length ? { outputLimits } : {}),
   }
 }
@@ -116,4 +126,26 @@ export function chatModelOptions(
     ],
     MAX_CATALOG_MODELS + 101,
   )
+}
+
+/** Keep manual choices available across refreshes without promoting the entire catalog. */
+export function enabledModelIds(config: AiProviderConfig, available?: readonly string[]): string[] {
+  const ids = normalizeModelIds(
+    [config.model, ...(config.enabledModels ?? config.customModels ?? [])],
+    MAX_CATALOG_MODELS + 101,
+  )
+  if (!available) return ids
+  const choices = new Set(available)
+  return ids.filter((id) => choices.has(id))
+}
+
+export function modelListPreferences(raw: Record<string, unknown>) {
+  return {
+    ...(Array.isArray(raw.enabledModels)
+      ? { enabledModels: normalizeModelIds(raw.enabledModels, MAX_CATALOG_MODELS + 101) }
+      : {}),
+    ...(typeof raw.autoDiscoverModels === 'boolean'
+      ? { autoDiscoverModels: raw.autoDiscoverModels }
+      : {}),
+  }
 }

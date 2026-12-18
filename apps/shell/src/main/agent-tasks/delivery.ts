@@ -30,6 +30,39 @@ export interface DeliveryState {
   textSources?: Array<{ target: TaskTargetVersion; facts: TextFact[] }>
 }
 const deliverable = /\.(?:docx|xlsx|xlsm|pptx|md|html?|pdf)$/i
+
+/** Count requested files, never pages, worksheets, figures or tables inside a file. */
+function requestedFiles(goal: string) {
+  const counts = new Map<string, number>()
+  if (
+    /如何|怎么|不要(?:生成|创建)|\bhow (?:do|can|to)|\b(?:never|do not) (?:create|generate)/i.test(
+      goal,
+    )
+  )
+    return counts
+  const matches = goal.matchAll(
+    /(?:生成|创建|新建|另建|输出|create\b|generate\b)(?:并保存| and save)?\s*([2-9]\d?|[两二三四五六七八九]|two|three|four|five|six|seven|eight|nine)\s*(?:份|个|本|\b)\s*(?:独立的?|单独的?|separate\s+)?(markdown|md\b|html?|excel|xlsx|工作簿|表格文件|powerpoint|pptx?|演示文稿|pdf)(?![a-z]|\s*(?:页|张|幻灯片|slides?\b|pages?\b|sheets?\b|formulas?\b))/giu,
+  )
+  for (const [, raw, kind] of matches) {
+    const count =
+      Number(raw) ||
+      '一二三四五六七八九'.indexOf(raw!.replace('两', '二')) + 1 ||
+      ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'].indexOf(
+        raw!.toLowerCase(),
+      ) + 1
+    const format = /^(?:markdown|md)$/i.test(kind!)
+      ? 'md'
+      : /^htm/i.test(kind!)
+        ? 'html'
+        : /^(?:excel|xlsx|工作簿|表格文件)$/i.test(kind!)
+          ? 'xlsx'
+          : /^pdf$/i.test(kind!)
+            ? 'pdf'
+            : 'pptx'
+    counts.set(format, Math.max(count, counts.get(format) ?? 0))
+  }
+  return counts
+}
 function explicitSourceCells(goal: string): string[] {
   const withoutRanges = goal.replace(/\$?[A-Z]{1,3}\$?[1-9]\d*\s*:\s*\$?[A-Z]{1,3}\$?[1-9]\d*/g, '')
   const cells = new Set<string>()
@@ -113,6 +146,7 @@ export class DeliveryReview {
   private readonly reconcile: boolean
   private readonly names: string[]
   private readonly expectedWordCount: number
+  private readonly counts: Map<string, number>
   private readonly authority: string
   private readonly pageCache = new Map<string, number>()
   constructor(instruction: string, state?: DeliveryState) {
@@ -130,6 +164,7 @@ export class DeliveryReview {
         ))
     this.cells = this.reconcile ? explicitSourceCells(this.goal) : []
     this.names = outputNames(this.goal)
+    this.counts = requestedFiles(this.goal)
     const count =
       /(?:生成|创建|新建|另建|输出)(?:并保存)?\s*([2-9]|两|二|三|四|五|六|七|八|九)\s*(?:份|个)\s*(?:Word|DOCX|文档|报告|备忘录)/i.exec(
         this.goal,
@@ -320,6 +355,7 @@ export class DeliveryReview {
       !this.reconcile &&
       !authored &&
       !this.names.length &&
+      !this.counts.size &&
       !this.expectedWordCount
     )
       return false
@@ -328,6 +364,7 @@ export class DeliveryReview {
       const target = doc.version
       if (
         target.type !== 'docx' &&
+        !this.counts.has(target.type ?? '') &&
         !((this.reconcile || this.names.length) && deliverable.test(target.path))
       )
         continue
@@ -369,9 +406,39 @@ export class DeliveryReview {
   async check(
     inspect: (target: TaskTargetVersion) => Promise<DocumentObservation>,
     render?: (doc: DocumentObservation) => Promise<number>,
+    failedWriter = false,
   ): Promise<string[]> {
     this.observations = []
     const { outputs, sources } = this.state
+    const issues: string[] = []
+    // Failed writers already have a concrete blocking receipt. Do not ask the
+    // model to work around an occupied path by inventing another destination.
+    if (!failedWriter)
+      for (const [type, expectedCount] of this.counts) {
+        const actual = outputs.filter(
+          (o) => o.created && o.target.type === type && o.target.exists,
+        ).length
+        if (actual < expectedCount)
+          issues.push(
+            this.message(
+              '需要 ' +
+                expectedCount +
+                ' 份 ' +
+                type.toUpperCase() +
+                ' 文件，已生成 ' +
+                actual +
+                ' 份。请只补齐缺少的文件。',
+              'Expected ' +
+                expectedCount +
+                ' ' +
+                type.toUpperCase() +
+                ' files, created ' +
+                actual +
+                '. Produce only the missing files.',
+            ),
+          )
+      }
+    if (!outputs.length && issues.length) return issues
     if (!outputs.length)
       return (this.names.length || this.expectedWordCount || this.word.pages) &&
         /(?:生成并保存|新建并保存|另建并保存|create and save)/i.test(this.goal) &&
@@ -383,7 +450,6 @@ export class DeliveryReview {
             ),
           ]
         : []
-    const issues: string[] = []
     const createdWord = outputs.filter((o) => o.created && o.target.type === 'docx').length
     if (createdWord < this.expectedWordCount)
       issues.push(

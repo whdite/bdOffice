@@ -2,7 +2,8 @@ import {
   AI_PROVIDERS,
   activeProvider,
   chatModelOptions,
-  getProviderAdapter,
+  enabledModelIds,
+  providerDefaultBaseUrl,
   hasChatApiConnection,
   rememberManualModels,
   type AiProviderMeta,
@@ -23,10 +24,7 @@ export interface AiModelPickerSelection {
 function pickerMeta(meta: AiProviderMeta) {
   return {
     models: meta.models,
-    defaultBaseUrl: meta.needsBaseUrl
-      ? ''
-      : getProviderAdapter(meta.id).resolveEndpoint({ apiKey: '', model: meta.defaultModel })
-          .baseUrl,
+    defaultBaseUrl: providerDefaultBaseUrl(meta.id),
   }
 }
 export function aiModelPickerGroups(
@@ -44,7 +42,7 @@ export function configuredApiModelGroups(settings: AiSettings): AiModelPickerGro
   return AI_PROVIDERS.flatMap((meta) => {
     const config = settings.providers?.[meta.id]
     if (!config || !hasChatApiConnection(meta.id, config)) return []
-    const models = chatModelOptions(config, pickerMeta(meta))
+    const models = enabledModelIds(config, chatModelOptions(config, pickerMeta(meta)))
     // Some older compatible endpoints used display names outside current discovery rules.
     if (config.model && !models.includes(config.model)) models.unshift(config.model)
     return [{ id: meta.id, label: meta.label, models }]
@@ -72,6 +70,9 @@ export function withAiModelSelection(
       [pick.provider]: {
         ...config,
         model: pick.model,
+        ...(config.enabledModels
+          ? { enabledModels: [...new Set([...enabledModelIds(config), pick.model])] }
+          : {}),
         ...(remembered?.length ? { customModels: remembered } : {}),
       },
     },

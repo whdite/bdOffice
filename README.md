@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/">官网</a> ·
-  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.0</b></a> ·
+  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.1</b></a> ·
   <a href="https://bdoffice.deepthink-x.com/api/download/android"><b>Android&nbsp;0.2.0</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">实机演示</a> ·
   <a href="https://bdoffice.deepthink-x.com/guide">上手指南</a> ·
@@ -33,7 +33,7 @@
 
 **大狗Office（BigDogOffice）** 是一款开源、本地优先的 AI 办公套件。在同一个窗口里，你可以对照 PDF 报价和参会名单，用 Excel 公式算出预算，再把结论做成能逐页编辑的 PPT。普通编辑无需配置模型。使用在线 AI 时，应用会把任务所需的内容发送给你选择的服务商。
 
-> **[1.3.0 重要更新](https://github.com/whdite/bdOffice/releases/tag/v1.3.0)** ｜ PPT 大纲确认后还能改，暂停后可以接着做。支持按模型调节思考强度，也能在手机上补交附件、预览和保存成果。[完整更新日志](CHANGELOG.md)
+> **[1.3.1 更新](https://github.com/whdite/bdOffice/releases/tag/v1.3.1)** ｜ 流式对话随窗口调整，可按连接勾选模型，直接从对话查看已保存的文件。[完整更新日志](CHANGELOG.md)
 
 <table>
   <thead>
@@ -176,7 +176,7 @@ RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 ```sh
-minisign -Vm BigDogOffice-1.3.0-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.3.1-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 [下载与完整性校验](DOWNLOADS.md) · [签名公钥与轮换记录](SIGNING-KEYS.md)

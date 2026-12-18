@@ -14,7 +14,7 @@ export {
   MIN_MAX_OUTPUT_TOKENS,
   clampMaxOutputTokens,
 } from './providers'
-export { getProviderAdapter, modelLacksVision } from './registry'
+export { getProviderAdapter, modelLacksVision, modelReasoning, providerDefaultBaseUrl } from './registry'
 export { AI_MEDIA_PROVIDERS, imageGenerationAvailable, mediaAnalysisAvailable } from './media'
 export { AI_SEARCH_PROVIDERS, resolveAiSearchSettings } from './search-settings'
 export {
@@ -30,6 +30,7 @@ export { invalidApiKey } from './api-key'
 export {
   MODEL_CATALOG_TTL_MS,
   chatModelOptions,
+  enabledModelIds,
   hasChatApiConnection,
   rememberManualModels,
   isModelId,

@@ -1,0 +1,111 @@
+.model-checklist {
+  margin-block: 10px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: var(--surface);
+  font-size: 13px;
+  color: var(--text);
+}
+.model-checklist button {
+  font: inherit;
+  color: var(--accent);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  border-radius: 7px;
+  padding: 5px 8px;
+}
+.model-checklist button:disabled {
+  color: var(--text-muted);
+  opacity: 0.65;
+  cursor: default;
+}
+.model-checklist button:not(:disabled):hover,
+.model-checklist-items label:hover {
+  background: var(--hover);
+}
+.model-checklist .model-checklist-toggle {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 11px 13px;
+  gap: 8px;
+  text-align: start;
+  color: var(--text);
+  font-weight: 550;
+}
+.model-checklist-toggle small {
+  margin-inline-start: auto;
+  color: var(--text-secondary);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.model-checklist-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.model-checklist-tools {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: 0 10px 8px;
+  font-size: 12px;
+}
+.model-checklist-tools .set-input {
+  flex: 1 1 145px;
+  max-width: none;
+  min-width: 0;
+  width: auto;
+}
+.model-checklist-items {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr));
+  padding: 4px 7px;
+  max-height: 195px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--border-subtle);
+}
+.model-checklist-items label,
+.model-discovery-mode {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  cursor: pointer;
+  font-size: 12px;
+  padding: 7px;
+  border-radius: 6px;
+  color: var(--text);
+}
+.model-checklist-items label span {
+  overflow-wrap: anywhere;
+  line-height: 1.4;
+}
+.model-checklist-items label small {
+  color: var(--accent);
+  flex: none;
+  margin-inline-start: auto;
+}
+.model-checklist-items input,
+.model-discovery-mode input {
+  margin: 0;
+  accent-color: var(--accent);
+  width: 15px;
+  height: 15px;
+  flex: none;
+}
+.model-checklist p {
+  margin: 8px 13px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.model-discovery-mode {
+  padding-inline: 0;
+}
+.model-checklist :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

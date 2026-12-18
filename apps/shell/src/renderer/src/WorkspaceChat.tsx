@@ -17,6 +17,7 @@ import {
   AiUsageChip,
   AiSkillsMenu,
   AiSkillChips,
+  officeTaskCopy,
   useDismissablePopover,
   useEscapeToClose,
   type AiModelPickerBridge,
@@ -86,7 +87,7 @@ interface WorkspaceChatSize {
   width: number
   height: number
 }
-import { WorkspaceMarkdown } from './WorkspaceMarkdown'
+import { WorkspaceReply } from './WorkspaceReply'
 import { AgentApprovalControl } from './AgentApprovalControl'
 import { openOnboarding } from './onboarding-copy'
 
@@ -98,8 +99,8 @@ declare global {
 }
 
 interface WorkspaceChatProps {
-  guideDraft?: {text:string}
-  consumeGuideDraft?:()=>void
+  guideDraft?: { text: string }
+  consumeGuideDraft?: () => void
   botChat?: { botId: string; session: AgentSessionSummary; workspace: WorkspaceDescriptor }
   onClose: () => void
   presentation?: 'docked' | 'window' | 'home'
@@ -584,7 +585,8 @@ function dogVisualForTimeline(timeline: WorkspaceChatTimelineState): DogVisual {
 }
 
 export function WorkspaceChat({
-  guideDraft,consumeGuideDraft,
+  guideDraft,
+  consumeGuideDraft,
   botChat,
   onClose,
   presentation = 'home',
@@ -597,8 +599,13 @@ export function WorkspaceChat({
   const { lang } = useI18n()
   const copy = useMemo(() => workspaceChatCopy(lang), [lang])
   const displayError = useCallback(
-    (cause: unknown, fallback = copy.agentFailed): string =>
-      workspaceErrorText(cause instanceof Error ? cause.message : String(cause), lang) || fallback,
+    (cause: unknown, fallback = copy.agentFailed): string => {
+      const message = cause instanceof Error ? cause.message : String(cause)
+      return (
+        officeTaskCopy(lang).reason(message.split(/[: ]/).at(-1)) ??
+        (workspaceErrorText(message, lang) || fallback)
+      )
+    },
     [copy.agentFailed, lang],
   )
   const [workspace, setWorkspace] = useState<WorkspaceDescriptor | null>(botChat?.workspace ?? null)
@@ -713,6 +720,9 @@ export function WorkspaceChat({
   const [mentionRange, setMentionRange] = useState<MentionRange | null>(null)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [running, setRunning] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [resolving, setResolving] = useState('')
+  const approvalInFlight = useRef(new Set<string>())
   const [preparingSend, setPreparingSend] = useState(false)
   const [approvalMode, setApprovalMode] = useState<AgentApprovalMode>('per-action')
   const [approvalModeSaving, setApprovalModeSaving] = useState(false)
@@ -742,11 +752,21 @@ export function WorkspaceChat({
   // A standalone Agent is the full workspace, not a chat-only popout. Keep
   // each presentation's explicit navigation choice across native reparenting.
   const sidebarKey = navigationKey('ai-sidebar',presentation)
-  const sidebarOpen = !botChat && disclosure(sidebarKey,presentation==='window')
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const bootstrapped = useRef(false)
   const stopResize = useRef<() => void>(() => {})
   const scrollRef = useRef<HTMLDivElement>(null)
   const followStream = useRef(true)
+  const [showLatest, setShowLatest] = useState(false)
+  const scrollToLatest = useCallback(() => {
+    const list = scrollRef.current
+    if (list) list.scrollTop = list.scrollHeight
+    followStream.current = true
+    setShowLatest(false)
+  }, [])
+  const followLatest = useCallback(() => {
+    if (followStream.current) scrollToLatest()
+  }, [scrollToLatest])
   const fileRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileRefreshVersion = useRef(0)
   const workspaceLoadVersion = useRef(0)
@@ -779,10 +799,14 @@ export function WorkspaceChat({
   const mentionListRef = useRef<HTMLDivElement>(null)
   const mentionListId = useId()
   const [layout, setLayout] = useState({
-    panelWidth: size.width,
+    // The fallback size is for the floating composer, not the measured Home pane.
+    panelWidth: 0,
     width: size.width,
     height: size.height,
   })
+  // The narrow drawer is transient. Resizing must not overwrite desktop preferences.
+  const compactPanel = layout.panelWidth > 0 && layout.panelWidth <= 680
+  const sidebarOpen = !botChat && (compactPanel ? drawerOpen : disclosure(sidebarKey, true))
   const [mentionPlacement, setMentionPlacement] = useState({ side: 'above', height: 280 })
   const initialDogVisual = dogVisualForEvent('idle')
   const [dogVisual, setDogVisual] = useState<DogVisual>(initialDogVisual)
@@ -1075,11 +1099,15 @@ export function WorkspaceChat({
       if (loadVersion !== workspaceLoadVersion.current) return
       setSessions(nextSessions)
       setAgentContext(nextContext)
-      setActiveSessionId((current) =>
-        botChat?.session.id ?? drafts.restoreSelection(
-          preferredSession ?? current,
-          nextSessions.filter(session => session.workspaceId === descriptor.id).map(session => session.id),
-        ),
+      setActiveSessionId(
+        (current) =>
+          botChat?.session.id ??
+          drafts.restoreSelection(
+            preferredSession ?? current,
+            nextSessions
+              .filter((session) => session.workspaceId === descriptor.id)
+              .map((session) => session.id),
+          ),
       )
     },
     [drafts, botChat],
@@ -1089,7 +1117,7 @@ export function WorkspaceChat({
     setLoading(true)
     setError(null)
     try {
-      await loadWorkspace(botChat?.workspace ?? await workspaceAgentApi().getWorkspace())
+      await loadWorkspace(botChat?.workspace ?? (await workspaceAgentApi().getWorkspace()))
     } catch (cause) {
       setError(displayError(cause))
     } finally {
@@ -1347,7 +1375,10 @@ export function WorkspaceChat({
 
   const removeReference = (path: string) =>
     updateContextSelection(
-      (selection) => ({ ...selection, filePaths: selection.filePaths.filter((file) => file !== path) }),
+      (selection) => ({
+        ...selection,
+        filePaths: selection.filePaths.filter((file) => file !== path),
+      }),
       path,
     )
 
@@ -1362,6 +1393,7 @@ export function WorkspaceChat({
         scheduleFilesRefresh()
       if (event.type === 'agent.status') {
         setRunning(event.status === 'running')
+        if (event.status !== 'running') setStopping(false)
         if (event.status === 'running' || event.status === 'completed') setError(null)
       }
       if ((event.type === 'agent.status' && event.status !== 'running') || event.type === 'error') {
@@ -1377,6 +1409,7 @@ export function WorkspaceChat({
       }
       if (event.type === 'error') {
         setRunning(false)
+        setStopping(false)
         setError(displayError(event.error ?? event.text ?? copy.agentFailed))
       }
     },
@@ -1424,8 +1457,11 @@ export function WorkspaceChat({
           .then((next) => {
             if (alive && current === sequence && version === workspaceLoadVersion.current) {
               setSessions(next)
-              setActiveSessionId(id => id && !next.some(s=>s.id===id)
-                ? next.find(s=>s.workspaceId===filesWorkspaceId.current)?.id ?? null : id)
+              setActiveSessionId((id) =>
+                id && !next.some((s) => s.id === id)
+                  ? (next.find((s) => s.workspaceId === filesWorkspaceId.current)?.id ?? null)
+                  : id,
+              )
             }
           })
           .catch(() => {})
@@ -1478,6 +1514,10 @@ export function WorkspaceChat({
 
   useEffect(() => {
     followStream.current = true
+    setShowLatest(false)
+    setStopping(false)
+    setDrawerOpen(false)
+    setError(null)
     if (!activeSessionId) {
       setRunning(false)
       setTimeline(emptyTimelineState())
@@ -1492,10 +1532,14 @@ export function WorkspaceChat({
     setTimeline(emptyTimelineState())
     resetDogVisual()
     const api = workspaceAgentApi()
+    let through = 0
     const unsubscribe = api.subscribe(activeSessionId, (event) => {
       if (!alive) return
       if (!historyReady) pendingEvents.push(event)
-      else eventBuffer.push(event)
+      else if (!event.sequence || event.sequence > through) {
+        through = event.sequence ?? through
+        eventBuffer.push(event)
+      }
     })
     void Promise.all([
       api.getSessionMessages(activeSessionId),
@@ -1506,7 +1550,13 @@ export function WorkspaceChat({
       .then(([history, persistedEvents, importedHistory, contextUsage]) => {
         if (!alive) return
         historyReady = true
-        const buffered = pendingEvents.splice(0)
+        // The initial read can contain compacted snapshots rather than each old
+        // delta. Use its high-water mark, not just event ids, to avoid double text.
+        through = persistedEvents.at(-1)?.sequence ?? 0
+        const buffered = pendingEvents
+          .splice(0)
+          .filter((event) => !event.sequence || event.sequence > through)
+        for (const event of buffered) through = Math.max(through, event.sequence ?? 0)
         // Harness events carry the durable sequence and preserve the actual
         // interleaving of assistant deltas, tool cards, and file activity.
         // Replaying those events as a base avoids appending each persisted
@@ -1539,13 +1589,25 @@ export function WorkspaceChat({
                 includeDogMemes: true,
               },
             )
-        if (contextUsage && contextUsage.throughSequence >= (nextTimeline.contextUsage?.throughSequence ?? -1))
+        if (
+          contextUsage &&
+          contextUsage.throughSequence >= (nextTimeline.contextUsage?.throughSequence ?? -1)
+        )
           nextTimeline.contextUsage = contextUsage
         setTimeline(nextTimeline)
         if (!hasConversationEvents && persistedEvents.length === 0 && buffered.length === 0)
           applyDogVisual(dogVisualForTimeline(nextTimeline))
-        for (const event of persistedEvents) applyEventSideEffects(event)
-        for (const event of buffered) applyEventSideEffects(event)
+        // Historical status frames must not trigger hundreds of list/context requests.
+        const recent = [...persistedEvents, ...buffered]
+        const lifecycle = recent
+          .slice()
+          .reverse()
+          .find((e) => e.type === 'agent.status' || e.type === 'error')
+        if (lifecycle) applyEventSideEffects(lifecycle)
+        if (lifecycle?.status === 'running') {
+          const last = recent.at(-1)
+          if (last && last !== lifecycle) applyEventSideEffects(last)
+        }
       })
       .catch((cause) => {
         if (!alive) return
@@ -1587,10 +1649,7 @@ export function WorkspaceChat({
     }
   }, [refreshAgentContext, refreshFiles, scheduleFilesRefresh, workspace])
 
-  useEffect(() => {
-    const node = scrollRef.current
-    if (node && followStream.current) node.scrollTop = node.scrollHeight
-  }, [timeline])
+  useLayoutEffect(followLatest, [timeline, followLatest])
 
   // Keep the end in view across native resize/reparent and composer expansion,
   // but never pull a user away from older messages they intentionally scrolled to.
@@ -1631,6 +1690,7 @@ export function WorkspaceChat({
   }
 
   const selectSession = (session: AgentSessionSummary) => {
+    setDrawerOpen(false)
     const pending = sessionSwitchQueue.current
     if (!pending && session.id === activeSessionRef.current) return
     const epoch = ++sendEpoch.current
@@ -1665,7 +1725,14 @@ export function WorkspaceChat({
   }
 
   const send = async (steer = false) => {
-    if (preparingSend || contextMutationLock.current || sessionSwitchQueue.current || createLock.current) return
+    if (
+      stopping ||
+      preparingSend ||
+      contextMutationLock.current ||
+      sessionSwitchQueue.current ||
+      createLock.current
+    )
+      return
     const draft = drafts.takeForSend(activeSessionId)
     if (!draft) return
     refreshDraft((revision) => revision + 1)
@@ -1676,7 +1743,8 @@ export function WorkspaceChat({
     const epoch = ++sendEpoch.current
     const selectedSkills = [...attachedSkills]
     const text = draft.text.trim()
-    followStream.current = true
+    scrollToLatest()
+    setDrawerOpen(false)
     // Acknowledge the user's instruction immediately, before the async context
     // lookup and IPC round-trip begin.
     setDogEvent('received')
@@ -1713,7 +1781,11 @@ export function WorkspaceChat({
       const instructions = bodies.length ? withAttachedSkills('', bodies) : undefined
       if (epoch !== sendEpoch.current) return
       const api = workspaceAgentApi()
-      const context = botChat ? null : api.prepareContext ? await api.prepareContext() : await refreshAgentContext()
+      const context = botChat
+        ? null
+        : api.prepareContext
+          ? await api.prepareContext()
+          : await refreshAgentContext()
       if (epoch !== sendEpoch.current) return
       setAgentContext(context)
       if (context?.documentContextError) throw new Error(context.documentContextError)
@@ -1733,7 +1805,13 @@ export function WorkspaceChat({
       else {
         const receipt = await api.sendFromComposer(sessionId, message)
         accepted = true
-        if (receipt?.executionError) throw new Error(receipt.executionError)
+        // Host failures have their own durable action card. Keep pre-admission
+        // failures in the composer and avoid repeating raw reason codes here.
+        if (receipt?.executionError && sendEpoch.current === epoch) {
+          setRunning(false)
+          if (!officeTaskCopy(lang).reason(receipt.executionError))
+            throw new Error(receipt.executionError)
+        }
       }
       accepted = true
     } catch (cause) {
@@ -1807,13 +1885,23 @@ export function WorkspaceChat({
   }
 
   const cancelRun = async () => {
+    if (stopping) return
     sendEpoch.current++
-    setRunning(false)
-    if (!activeSessionId) return
+    setPreparingSend(false)
+    if (!activeSessionId) {
+      setRunning(false)
+      return
+    }
+    setStopping(true)
     try {
       await workspaceAgentApi().cancel(activeSessionId)
     } catch (cause) {
       setError(displayError(cause))
+    } finally {
+      if (activeSessionRef.current === activeSessionId) {
+        setRunning(false)
+        setStopping(false)
+      }
     }
   }
 
@@ -1898,12 +1986,17 @@ export function WorkspaceChat({
   }
 
   const resolvePermission = async (requestId: string, decision: ToolPermissionDecision) => {
-    if (!activeSessionId) return
+    if (!activeSessionId || approvalInFlight.current.has(requestId)) return
+    approvalInFlight.current.add(requestId)
+    setResolving(requestId)
     try {
       setError(null)
       await workspaceAgentApi().resolvePermission(activeSessionId, requestId, decision)
     } catch (cause) {
-      setError(displayError(cause))
+      if (activeSessionRef.current === activeSessionId) setError(displayError(cause))
+    } finally {
+      approvalInFlight.current.delete(requestId)
+      setResolving((current) => (current === requestId ? '' : current))
     }
   }
 
@@ -1965,26 +2058,66 @@ export function WorkspaceChat({
     (item) => item.kind === 'permission' && item.state === 'pending',
   )
   const activeTool = running
-    ? timeline.items.find((item) => item.kind === 'tool' && item.state === 'running')
+    ? timeline.items
+        .slice()
+        .reverse()
+        .find(
+          (item) =>
+            item.kind === 'tool' &&
+            item.state === 'running' &&
+            (!timeline.activeRunId || timeline.activeRunId === item.runId),
+        )
     : null
-  const statusLabel = pendingPermission
-    ? dogEventLabel('approval', lang)
-    : activeTool?.kind === 'tool'
-      ? workspaceToolLabel(activeTool.name, lang)
-      : running
-        ? dogEventLabel(
-            dogVisual.mood === 'reading'
-              ? 'read'
-              : dogVisual.mood === 'writing'
-                ? 'write'
-                : 'thinking',
-            lang,
-          )
-        : dogVisual.mood === 'complete'
-          ? copy.complete
-          : dogVisual.mood === 'error'
-            ? copy.needsAttention
-            : copy.ready
+  const waitingReply = !running && timeline.lastStatus === 'waiting_user'
+  const pendingQuestion = waitingReply
+    ? timeline.items.filter((row) => row.kind === 'message').at(-1)
+    : undefined
+  const verdict = timeline.resolution
+  const needsAttention = !running && ['error', 'interrupted'].includes(timeline.lastStatus ?? '')
+  const statusLabel = stopping
+    ? zh
+      ? '正在停止'
+      : 'Stopping'
+    : waitingReply
+      ? zh
+        ? '等待你补充信息'
+        : 'Waiting for your reply'
+      : needsAttention
+        ? verdict?.savedFiles.length
+          ? zh
+            ? '部分完成'
+            : 'Partially completed'
+          : copy.needsAttention
+        : !running && timeline.lastStatus === 'paused'
+          ? zh
+            ? '已暂停'
+            : 'Paused'
+          : !running && timeline.lastStatus === 'cancelled'
+            ? copy.workStopped
+            : !running && timeline.lastStatus === 'completed'
+              ? verdict?.savedFiles.length
+                ? zh
+                  ? '已保存并核对'
+                  : 'Saved and verified'
+                : copy.complete
+              : pendingPermission
+                ? dogEventLabel('approval', lang)
+                : activeTool?.kind === 'tool'
+                  ? workspaceToolLabel(activeTool.name, lang)
+                  : running
+                    ? dogEventLabel(
+                        dogVisual.mood === 'reading'
+                          ? 'read'
+                          : dogVisual.mood === 'writing'
+                            ? 'write'
+                            : 'thinking',
+                        lang,
+                      )
+                    : dogVisual.mood === 'complete'
+                      ? copy.complete
+                      : dogVisual.mood === 'error'
+                        ? copy.needsAttention
+                        : copy.ready
 
   return (
     <aside
@@ -2230,13 +2363,22 @@ export function WorkspaceChat({
               />
             </label>
           ) : (
-            <p>{window.managedSessions
-              ? (zh ? `将“${workspaceSessionTitle(sessionAction.session.title, lang)}”移至回收站？` : `Move “${workspaceSessionTitle(sessionAction.session.title, lang)}” to the recycle bin?`)
-              : copy.deleteSession(workspaceSessionTitle(sessionAction.session.title, lang))}</p>
+            <p>
+              {window.managedSessions
+                ? zh
+                  ? `将“${workspaceSessionTitle(sessionAction.session.title, lang)}”移至回收站？`
+                  : `Move “${workspaceSessionTitle(sessionAction.session.title, lang)}” to the recycle bin?`
+                : copy.deleteSession(workspaceSessionTitle(sessionAction.session.title, lang))}
+            </p>
           )}
           {sessionError && <p role="alert">{sessionError}</p>}
           <div className="workspace-chat-inline-actions">
-            <button type="button" autoFocus={sessionAction.kind === 'delete'} disabled={sessionSaving} onClick={closeSessionAction}>
+            <button
+              type="button"
+              autoFocus={sessionAction.kind === 'delete'}
+              disabled={sessionSaving}
+              onClick={closeSessionAction}
+            >
               {copy.cancel}
             </button>
             <button
@@ -2248,7 +2390,11 @@ export function WorkspaceChat({
                 ? copy.saving
                 : sessionAction.kind === 'rename'
                   ? copy.save
-                  : window.managedSessions ? (zh?'移至回收站':'Move to recycle bin') : copy.delete}
+                  : window.managedSessions
+                    ? zh
+                      ? '移至回收站'
+                      : 'Move to recycle bin'
+                    : copy.delete}
             </button>
           </div>
         </form>
@@ -2461,77 +2607,96 @@ export function WorkspaceChat({
           />
 
           <section className="workspace-chat-main" ref={mainRef}>
-            {!botChat && <div className="workspace-chat-main-head">
-              <button
-                type="button"
-                className="workspace-chat-icon-btn workspace-chat-navigation-toggle"
-                aria-label={copy.toggleSidebar}
-                data-tip={copy.toggleSidebar}
-                aria-expanded={sidebarOpen}
-                aria-controls="agent-workspace-sidebar"
-                onClick={() => setNavigationOpen([sidebarKey],!sidebarOpen)}
-              >
-                {sidebarOpen ? <PanelLeftContract16Regular aria-hidden="true"/> : <PanelLeftExpand16Regular aria-hidden="true"/>}
-                <span>
-                  {presentation === 'home'
-                    ? isChineseWorkspaceLanguage(lang)
-                      ? '历史与文件'
-                      : 'History & files'
-                    : copy.workspacePanel}
-                </span>
-              </button>
-              <div className="workspace-chat-active-title" title={activeTitle}>
-                {activeTitle}
-              </div>
-              <div
-                className="workspace-chat-activity"
-                role="group"
-                aria-label={isChineseWorkspaceLanguage(lang) ? '任务与记录' : 'Tasks and records'}
-              >
-                <ConversationRecords
-                  lang={lang}
-                  sessionId={activeSessionId}
-                  revision={timeline.items
-                    .filter((item) => item.kind === 'run')
-                    .map((item) => (item.kind === 'run' ? `${item.run.id}:${item.run.state}` : ''))
-                    .join('|')}
-                  undoingRunId={undoingRunId}
-                  onUndo={(runId) => void undoRun(runId)}
-                  onWordReview={(runId, path) => void openWordReview(runId, path)}
-                  onOpen={(path, artifactId) =>
-                    artifactId && activeSessionId && window.aiOfficeTasks
-                      ? void window.aiOfficeTasks
-                          .openArtifact(activeSessionId, artifactId)
-                          .catch((cause) => setError(displayError(cause)))
-                      : void openFile(path)
-                  }
-                />
-              </div>
-              {!sidebarOpen && (
+            {!botChat && (
+              <div className="workspace-chat-main-head">
                 <button
                   type="button"
-                  className="workspace-chat-icon-btn ai-nav-new-session"
-                  disabled={creatingSession || switchingSession}
-                  onClick={() => void createSession()}
-                  aria-label={copy.newSession}
-                  data-tip={copy.newSession}
+                  className="workspace-chat-icon-btn workspace-chat-navigation-toggle"
+                  aria-label={copy.toggleSidebar}
+                  data-tip={copy.toggleSidebar}
+                  aria-expanded={sidebarOpen}
+                  aria-controls="agent-workspace-sidebar"
+                  onClick={() =>
+                    compactPanel
+                      ? setDrawerOpen(!sidebarOpen)
+                      : setNavigationOpen([sidebarKey], !sidebarOpen)
+                  }
                 >
-                  <Add16Regular aria-hidden="true" />
-                  <span>{copy.newSession}</span>
+                  {sidebarOpen ? (
+                    <PanelLeftContract16Regular aria-hidden="true" />
+                  ) : (
+                    <PanelLeftExpand16Regular aria-hidden="true" />
+                  )}
+                  <span>
+                    {presentation === 'home'
+                      ? isChineseWorkspaceLanguage(lang)
+                        ? '历史与文件'
+                        : 'History & files'
+                      : copy.workspacePanel}
+                  </span>
                 </button>
-              )}
-            </div>}
+                <div className="workspace-chat-active-title" title={activeTitle}>
+                  {activeTitle}
+                </div>
+                <div
+                  className="workspace-chat-activity"
+                  role="group"
+                  aria-label={isChineseWorkspaceLanguage(lang) ? '任务与记录' : 'Tasks and records'}
+                >
+                  <ConversationRecords
+                    lang={lang}
+                    sessionId={activeSessionId}
+                    revision={timeline.items
+                      .filter((item) => item.kind === 'run')
+                      .map((item) =>
+                        item.kind === 'run' ? `${item.run.id}:${item.run.state}` : '',
+                      )
+                      .join('|')}
+                    undoingRunId={undoingRunId}
+                    onUndo={(runId) => void undoRun(runId)}
+                    onWordReview={(runId, path) => void openWordReview(runId, path)}
+                    onOpen={(path, artifactId) =>
+                      artifactId && activeSessionId && window.aiOfficeTasks
+                        ? void window.aiOfficeTasks
+                            .openArtifact(activeSessionId, artifactId)
+                            .catch((cause) => setError(displayError(cause)))
+                        : void openFile(path)
+                    }
+                  />
+                </div>
+                {!sidebarOpen && (
+                  <button
+                    type="button"
+                    className="workspace-chat-icon-btn ai-nav-new-session"
+                    disabled={creatingSession || switchingSession}
+                    onClick={() => void createSession()}
+                    aria-label={copy.newSession}
+                    data-tip={copy.newSession}
+                  >
+                    <Add16Regular aria-hidden="true" />
+                    <span>{copy.newSession}</span>
+                  </button>
+                )}
+              </div>
+            )}
             <div
               className="workspace-chat-scroll"
               ref={scrollRef}
               onScroll={(event) => {
                 const node = event.currentTarget
                 followStream.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64
+                setShowLatest(!followStream.current)
               }}
             >
               {timeline.items.length === 0 && !running && (
-                <WorkspaceWelcome bot={!!botChat} zh={zh} title={copy.welcomeTitle} description={copy.welcomeDescription}
-                  canInsert={!input.trim()&&!loading&&!switchingSession&&!preparingSend} insert={fillExample}/>
+                <WorkspaceWelcome
+                  bot={!!botChat}
+                  zh={zh}
+                  title={copy.welcomeTitle}
+                  description={copy.welcomeDescription}
+                  canInsert={!input.trim() && !loading && !switchingSession && !preparingSend}
+                  insert={fillExample}
+                />
               )}
               {timelineForDisplay(timeline, running || !!pendingPermission).map((item) => {
                 if (item.kind === 'work')
@@ -2552,46 +2717,16 @@ export function WorkspaceChat({
                       </div>
                       <div className="workspace-chat-message-text">
                         {item.role === 'assistant' ? (
-                          <WorkspaceMarkdown value={item.text} />
+                          <WorkspaceReply
+                            value={item.text}
+                            zh={zh}
+                            showFull={item === pendingQuestion}
+                          />
                         ) : (
                           item.text
                         )}
                       </div>
                     </div>
-                  )
-                }
-                if (item.kind === 'meme') {
-                  return (
-                    <div
-                      className={`workspace-chat-dog-meme workspace-chat-dog-meme-${item.mood}`}
-                      key={item.id}
-                      role="status"
-                      aria-label={dogEventLabel(item.event, lang)}
-                    >
-                      <img
-                        src={item.frame}
-                        className="workspace-chat-dog-meme-image"
-                        alt={dogEventLabel(item.event, lang)}
-                        loading="lazy"
-                      />
-                      <div className="workspace-chat-dog-meme-copy">
-                        <span className="workspace-chat-dog-meme-role">
-                          <img src={chatIcon} alt="" aria-hidden="true" />
-                          {agentLabel}
-                        </span>
-                        <span className="workspace-chat-dog-meme-label">
-                          {dogEventLabel(item.event, lang)}
-                        </span>
-                      </div>
-                    </div>
-                  )
-                }
-                if (item.kind === 'reasoning') {
-                  return (
-                    <details className="workspace-chat-reasoning" key={item.id}>
-                      <summary>{copy.reasoningSummary}</summary>
-                      <div>{item.text}</div>
-                    </details>
                   )
                 }
                 if (item.kind === 'permission') {
@@ -2610,6 +2745,7 @@ export function WorkspaceChat({
                         <div className="workspace-chat-permission-actions">
                           <button
                             type="button"
+                            disabled={resolving === item.requestId}
                             onClick={() => void resolvePermission(item.requestId, 'deny')}
                           >
                             {copy.deny}
@@ -2617,6 +2753,7 @@ export function WorkspaceChat({
                           <button
                             type="button"
                             className={item.round ? undefined : 'primary'}
+                            disabled={resolving === item.requestId}
                             onClick={() => void resolvePermission(item.requestId, 'allow-once')}
                           >
                             {copy.allowOnce}
@@ -2625,6 +2762,7 @@ export function WorkspaceChat({
                             <button
                               type="button"
                               className="primary"
+                              disabled={resolving === item.requestId}
                               onClick={() => void resolvePermission(item.requestId, 'allow-round')}
                             >
                               {copy.allowRound}
@@ -2637,9 +2775,11 @@ export function WorkspaceChat({
                             ? copy.expired
                             : item.reason === 'cancelled'
                               ? copy.workStopped
-                            : item.state === 'allowed'
-                              ? item.round?.approved ? copy.allowedRound : copy.allowedOnce
-                              : copy.denied}
+                              : item.state === 'allowed'
+                                ? item.round?.approved
+                                  ? copy.allowedRound
+                                  : copy.allowedOnce
+                                : copy.denied}
                         </span>
                       )}
                     </div>
@@ -2672,10 +2812,24 @@ export function WorkspaceChat({
                   key={activeSessionId}
                   lang={lang}
                   sessionId={activeSessionId}
+                  onLayout={followLatest}
+                  onComposeReply={() => {
+                    scrollToLatest()
+                    inputRef.current?.focus()
+                  }}
+                  activeVerdict={verdict}
                   onOpenFile={(path) => void openFile(path)}
                 />
               )}
             </div>
+            {showLatest && (
+              <div className="agent-jump-anchor">
+                <button type="button" className="agent-jump-latest" onClick={scrollToLatest}>
+                  <span aria-hidden="true">↓</span>
+                  {zh ? '回到最新' : 'Jump to latest'}
+                </button>
+              </div>
+            )}
             {error && (
               <div className="workspace-chat-error" role="alert">
                 {error}
@@ -2691,6 +2845,13 @@ export function WorkspaceChat({
             >
               <details
                 className={`workspace-chat-progress ${running ? 'running' : ''} ${pendingPermission ? 'waiting' : ''}`}
+                data-status={
+                  pendingPermission || waitingReply
+                    ? 'waiting'
+                    : running
+                      ? 'running'
+                      : (timeline.lastStatus ?? 'idle')
+                }
               >
                 <summary>
                   <span className="workspace-chat-status-dot" aria-hidden="true" />
@@ -2715,11 +2876,24 @@ export function WorkspaceChat({
                   )}
                 </div>
               </details>
-              {guideDraft&&input.trim()&&<div className="desk-draft-offer">
-                <span>{zh?'已保留当前草稿':'Current draft kept'}</span>
-                <button type="button" disabled={running||loading} onClick={()=>{fillExample(guideDraft.text);consumeGuideDraft?.()}}>{zh?'追加引导示例':'Append example'}</button>
-                <button type="button" onClick={consumeGuideDraft}>{zh?'忽略':'Dismiss'}</button>
-              </div>}
+              {guideDraft && input.trim() && (
+                <div className="desk-draft-offer">
+                  <span>{zh ? '已保留当前草稿' : 'Current draft kept'}</span>
+                  <button
+                    type="button"
+                    disabled={running || loading}
+                    onClick={() => {
+                      fillExample(guideDraft.text)
+                      consumeGuideDraft?.()
+                    }}
+                  >
+                    {zh ? '追加引导示例' : 'Append example'}
+                  </button>
+                  <button type="button" onClick={consumeGuideDraft}>
+                    {zh ? '忽略' : 'Dismiss'}
+                  </button>
+                </div>
+              )}
               <div className="workspace-chat-input-anchor">
                 <textarea
                   ref={inputRef}
@@ -2786,7 +2960,13 @@ export function WorkspaceChat({
                       void send(running)
                     }
                   }}
-                  placeholder={copy.askPlaceholder}
+                  placeholder={
+                    waitingReply
+                      ? zh
+                        ? '回复问题，可同时补充文件或技能…'
+                        : 'Reply here or add files and skills…'
+                      : copy.askPlaceholder
+                  }
                   readOnly={switchingSession}
                   onPaste={(event) => {
                     if (event.clipboardData.files.length) {
@@ -2944,8 +3124,12 @@ export function WorkspaceChat({
                       data-enabled={selectedContext?.workspaceMemory ?? true}
                     >
                       {selectedContext?.workspaceMemory === false
-                        ? zh ? '自动记忆已关' : 'Auto memory off'
-                        : zh ? '自动记忆已开' : 'Auto memory on'}
+                        ? zh
+                          ? '自动记忆已关'
+                          : 'Auto memory off'
+                        : zh
+                          ? '自动记忆已开'
+                          : 'Auto memory on'}
                     </span>
                   )}
                 </div>
@@ -2953,7 +3137,10 @@ export function WorkspaceChat({
                   {presentation === 'home' && <AiModelPicker bridge={modelBridge} lang={lang} />}
                   {timeline.usage && <AiUsageChip usage={timeline.usage} session lang={lang} />}
                   {!activeSessionId ? (
-                    <WorkspaceContextCounter usage={{ historyBytes: 0, messageCount: 0 }} lang={lang} />
+                    <WorkspaceContextCounter
+                      usage={{ historyBytes: 0, messageCount: 0 }}
+                      lang={lang}
+                    />
                   ) : (
                     timeline.contextUsage?.sessionId === activeSessionId && (
                       <WorkspaceContextCounter
@@ -3006,6 +3193,7 @@ export function WorkspaceChat({
                         <button
                           type="button"
                           className="workspace-chat-secondary-btn"
+                          disabled={stopping}
                           onClick={() => void cancelRun()}
                         >
                           {copy.stop}
@@ -3017,14 +3205,22 @@ export function WorkspaceChat({
                         title={copy.enterHint}
                         disabled={
                           attachingFiles ||
+                          stopping ||
                           preparingSend ||
-                          switchingSession || creatingSession ||
+                          switchingSession ||
+                          creatingSession ||
                           contextSaving ||
                           !input.trim() ||
                           (!activeSessionId && !workspace)
                         }
                       >
-                        {running ? copy.steer : copy.send}
+                        {waitingReply
+                          ? zh
+                            ? '回复并继续'
+                            : 'Reply and continue'
+                          : running
+                            ? copy.steer
+                            : copy.send}
                       </button>
                     </div>
                   }
@@ -3045,7 +3241,9 @@ export function WorkspaceChat({
                   error={contextLoadingError}
                   onClose={closeContext}
                   onManageMemory={
-                    window.managedSessions ? () => openMemoryManager(contextTriggerRef.current) : undefined
+                    window.managedSessions
+                      ? () => openMemoryManager(contextTriggerRef.current)
+                      : undefined
                   }
                   onAddFiles={() => filePickerRef.current?.click()}
                   onOpenFile={(path) => {

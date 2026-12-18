@@ -1,0 +1,548 @@
+/* Conversation progress and task actions use the same semantic palette as Home. */
+.ai-bigdog-chat .ai-nav-running.agent-session-attention {
+  color: color-mix(in srgb, var(--danger) 65%, var(--text));
+}
+.ai-bigdog-chat .workspace-chat-main {
+  --agent-alert: color-mix(in srgb, var(--danger) 62%, var(--text));
+  --agent-wait: color-mix(in srgb, var(--accent) 76%, var(--text));
+  --agent-rule: color-mix(in srgb, var(--border) 80%, transparent);
+}
+.ai-bigdog-chat .workspace-chat-work-group {
+  --step-ink: var(--text-secondary);
+  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  margin-block: 6px;
+}
+.ai-bigdog-chat .workspace-chat-work-group:is([data-tone='waiting'], [data-tone='active']) {
+  --step-ink: var(--agent-wait);
+}
+.ai-bigdog-chat .workspace-chat-work-group[data-tone='attention'] {
+  --step-ink: var(--agent-alert);
+}
+.ai-bigdog-chat .workspace-chat-work-summary {
+  display: flex;
+  align-items: center;
+  border: 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  width: fit-content;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  min-height: 31px;
+  padding: 5px 8px;
+  gap: 8px;
+  background: transparent;
+  border-radius: 8px;
+}
+.ai-bigdog-chat .workspace-chat-work-summary strong {
+  color: var(--step-ink);
+  font-weight: 500;
+  font-size: 12px;
+  overflow: hidden;
+  min-width: 0;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-group-icon,
+.agent-step-icon,
+.agent-task-action-icon,
+.agent-tool-step .workspace-chat-activity-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--step-ink);
+}
+.agent-tool-tally {
+  border-inline-start: 1px solid var(--border-strong);
+  flex: none;
+  font-size: 11px;
+  color: var(--text-muted);
+  padding-inline-start: 8px;
+}
+.agent-step-chevron {
+  flex: none;
+  margin-inline-start: auto;
+  color: var(--text-muted);
+  transition: transform 120ms ease;
+}
+.workspace-chat-work-summary[aria-expanded='true'] .agent-step-chevron,
+.agent-tool-step[open] .agent-step-chevron {
+  transform: rotate(90deg);
+}
+.ai-bigdog-chat .workspace-chat-work-steps {
+  gap: 1px;
+  grid-template-columns: minmax(0, 1fr);
+  border: 0;
+  border-inline-start: 2px solid var(--border);
+  margin: 4px 0 10px 13px;
+  padding: 0 0 0 10px;
+}
+.ai-bigdog-chat
+  .workspace-chat-work-steps
+  :is(.workspace-chat-plan, .agent-tool-step, .workspace-chat-file-activity) {
+  width: 100%;
+  box-sizing: border-box;
+  display: block;
+  max-width: none;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.ai-bigdog-chat .workspace-chat-work-steps .workspace-chat-plan ol {
+  padding: 0;
+  margin: 0;
+  gap: 0;
+}
+.ai-bigdog-chat .workspace-chat-work-steps .workspace-chat-plan:not(:last-child) {
+  border-bottom: 1px solid var(--agent-rule);
+  border-radius: 0;
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+}
+.ai-bigdog-chat
+  .workspace-chat-work-steps
+  :is(.workspace-chat-plan li, .agent-tool-step > summary, .workspace-chat-file-activity) {
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  gap: 8px;
+  padding: 5px 6px;
+  margin: 0;
+  border-radius: 6px;
+  line-height: 1.45;
+  cursor: default;
+  color: var(--text);
+}
+.ai-bigdog-chat .workspace-chat-work-steps :is(.workspace-chat-plan li, .agent-tool-step) small {
+  flex: none;
+  margin-inline-start: auto;
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+.ai-bigdog-chat .workspace-chat-work-steps .agent-tool-step > summary {
+  cursor: pointer;
+}
+.ai-bigdog-chat .agent-tool-step summary::-webkit-details-marker {
+  display: none;
+}
+.ai-bigdog-chat .agent-tool-name {
+  font-weight: 550;
+  min-width: 0;
+}
+.ai-bigdog-chat .agent-tool-step .workspace-chat-activity-summary {
+  flex: 1;
+}
+.ai-bigdog-chat .agent-tool-step .agent-step-chevron {
+  margin-inline-start: 0;
+}
+.ai-bigdog-chat .agent-tool-step pre {
+  margin: 2px 6px 6px 28px;
+  background: var(--surface-subtle);
+  border-radius: 7px;
+  padding: 8px 10px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ai-bigdog-chat .workspace-chat-work-steps .workspace-chat-file-activity {
+  color: var(--text-secondary);
+  padding-inline-start: 30px;
+}
+.ai-bigdog-chat .workspace-chat-file-activity-mark {
+  border: 0;
+}
+.ai-bigdog-chat .agent-tool-step > summary:hover,
+.ai-bigdog-chat .workspace-chat-work-summary:hover {
+  background: var(--hover);
+}
+.ai-bigdog-chat
+  .workspace-chat-work-steps
+  .completed
+  :is(.agent-step-icon, .workspace-chat-activity-mark) {
+  color: var(--success);
+}
+.ai-bigdog-chat
+  .workspace-chat-work-steps
+  :is(.running, .waiting)
+  :is(.agent-step-icon, .workspace-chat-activity-mark, small) {
+  color: var(--agent-wait);
+}
+.ai-bigdog-chat
+  .workspace-chat-work-steps
+  :is(.failed, .unconfirmed, .denied)
+  :is(.agent-step-icon, .workspace-chat-activity-mark, small) {
+  color: var(--agent-alert);
+}
+.ai-bigdog-chat
+  .workspace-chat-work-steps
+  .skipped
+  :is(.agent-tool-name, .workspace-chat-activity-mark) {
+  color: var(--text-muted);
+}
+
+.ai-bigdog-chat .workspace-chat-permission.pending {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
+  gap: 10px;
+  padding: 13px 15px;
+}
+.ai-bigdog-chat .workspace-chat-permission-copy {
+  flex: 1;
+  min-width: 0;
+}
+.ai-bigdog-chat .workspace-chat-permission.pending .workspace-chat-permission-copy span {
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+.ai-bigdog-chat .workspace-chat-permission:not(.pending) {
+  padding: 4px 8px;
+  display: flex;
+  flex-wrap: nowrap;
+  border: 0;
+  background: transparent;
+  margin-block: 3px;
+}
+.ai-bigdog-chat .workspace-chat-permission:not(.pending) .workspace-chat-permission-copy {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 11px;
+  gap: 8px;
+}
+.ai-bigdog-chat .workspace-chat-permission:not(.pending) .workspace-chat-permission-copy strong {
+  flex: none;
+  font-weight: 500;
+}
+.ai-bigdog-chat .workspace-chat-permission:not(.pending) .workspace-chat-permission-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 40ch;
+  white-space: nowrap;
+}
+.ai-bigdog-chat .workspace-chat-permission-state {
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+.ai-bigdog-chat .workspace-chat-permission-actions button {
+  min-height: 30px;
+  border-radius: 8px;
+  padding-inline: 12px;
+}
+.ai-bigdog-chat .workspace-chat-permission-actions button:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.ai-bigdog-chat .workspace-chat-run-review[data-outcome='completed'] {
+  border-color: var(--success-border);
+  border-inline-start-width: 3px;
+  border-inline-start-color: var(--success);
+  background: color-mix(in srgb, var(--success-bg) 46%, var(--surface));
+}
+.ai-bigdog-chat .workspace-chat-run-review:is([data-outcome='failed'], [data-outcome='partial']) {
+  border-inline-start-color: var(--agent-alert);
+  background: var(--surface-subtle);
+}
+.ai-bigdog-chat .agent-task-action {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  align-items: center;
+  margin-block: 12px 5px;
+  border: 1px solid var(--danger-border);
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: var(--text);
+  background: color-mix(in srgb, var(--danger-bg) 52%, var(--surface));
+  box-sizing: border-box;
+  font-size: 13px;
+}
+.agent-task-action-icon {
+  color: var(--agent-alert);
+  align-self: flex-start;
+  margin-top: 2px;
+}
+.agent-task-action-body {
+  flex: 1 1 170px;
+  min-width: 0;
+  line-height: 1.5;
+}
+.agent-task-action-body > strong {
+  font-weight: 600;
+  color: var(--agent-alert);
+}
+.agent-task-action-body > span {
+  display: inline-block;
+  vertical-align: bottom;
+  margin-inline-start: 8px;
+  max-width: min(70%, 32ch);
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+.agent-task-action-body p {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+}
+.ai-bigdog-chat
+  .agent-task-action:is([data-task-state='waiting_user'], [data-task-state='paused']) {
+  --agent-alert: var(--agent-wait);
+  border-color: var(--border);
+  background: var(--surface-subtle);
+}
+.ai-bigdog-chat .agent-task-action button,
+.ai-bigdog-chat .agent-older-actions,
+.agent-jump-latest {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--text-primary);
+  padding: 6px 11px;
+  min-height: 30px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.ai-bigdog-chat .agent-task-action button {
+  margin-inline-start: auto;
+}
+.ai-bigdog-chat .agent-task-action button:hover,
+.ai-bigdog-chat .agent-older-actions:hover,
+.agent-jump-latest:hover {
+  border-color: var(--accent);
+  color: var(--agent-wait);
+}
+.ai-bigdog-chat .agent-task-action button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+.ai-bigdog-chat .workspace-chat-scroll > .agent-older-actions {
+  display: flex;
+  width: fit-content;
+  margin-block: 8px;
+}
+.agent-jump-anchor {
+  height: 0;
+  flex: none;
+  z-index: 2;
+  position: relative;
+}
+.agent-jump-latest {
+  position: absolute;
+  inset-inline-start: 50%;
+  transform: translateX(-50%);
+  bottom: 10px;
+  border-radius: 18px;
+  box-shadow: var(--shadow-btn-hover);
+}
+.ai-bigdog-chat .workspace-chat-progress[data-status] .workspace-chat-status-dot {
+  background: var(--text-tertiary);
+}
+.ai-bigdog-chat .workspace-chat-progress[data-status='completed'] .workspace-chat-status-dot {
+  background: var(--success);
+}
+.ai-bigdog-chat
+  .workspace-chat-progress:is([data-status='error'], [data-status='interrupted'])
+  :is(.workspace-chat-status-dot, [role='status']) {
+  color: var(--agent-alert);
+}
+.ai-bigdog-chat
+  .workspace-chat-progress:is([data-status='error'], [data-status='interrupted'])
+  .workspace-chat-status-dot {
+  background: var(--agent-alert);
+}
+.ai-bigdog-chat
+  .workspace-chat-progress:is([data-status='waiting'], [data-status='running'])
+  .workspace-chat-status-dot {
+  background: var(--accent);
+}
+.ai-bigdog-chat .workspace-chat-progress[data-status='running'] .workspace-chat-status-dot {
+  animation: agent-progress-pulse 1.35s ease-in-out infinite;
+}
+@keyframes agent-progress-pulse {
+  50% {
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-bigdog-chat .workspace-chat-progress[data-status='running'] .workspace-chat-status-dot {
+    animation: none;
+  }
+  .agent-step-chevron {
+    transition: none;
+  }
+}
+@container conversation (max-width: 480px) {
+  .ai-bigdog-chat .workspace-chat-work-summary {
+    gap: 5px 7px;
+    padding-inline: 8px;
+  }
+  .ai-bigdog-chat .workspace-chat-main-head {
+    gap: 5px;
+    padding-inline: 6px;
+  }
+  .ai-bigdog-chat .agent-task-action {
+    padding: 10px;
+  }
+  .ai-bigdog-chat .workspace-chat-run-head {
+    gap: 8px;
+  }
+  .ai-bigdog-chat .workspace-chat-permission:not(.pending) .workspace-chat-permission-copy span {
+    display: none;
+  }
+  .ai-bigdog-chat .workspace-chat-work-steps .agent-tool-step > summary {
+    gap: 5px;
+    padding-inline: 2px;
+  }
+  .ai-bigdog-chat .agent-tool-step pre {
+    margin-inline: 0;
+  }
+}
+
+.agent-current-step {
+  color: var(--text-secondary);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: 500;
+  min-width: 0;
+}
+.agent-plan-tally {
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 5px 6px;
+}
+.ai-bigdog-chat .workspace-chat-work-group[data-tone='active'] .agent-group-icon {
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+}
+.ai-bigdog-chat .workspace-chat-work-group[data-tone='active'] .agent-group-icon svg {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ai-bigdog-chat .workspace-chat-work-group[data-tone='active'] .agent-group-icon {
+    animation: agent-activity-spin 900ms linear infinite;
+  }
+}
+@keyframes agent-activity-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+details.agent-stream-note {
+  max-height: 15em;
+  overflow: auto;
+}
+.agent-stream-note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
+  padding: 5px 6px;
+}
+.agent-stream-note summary {
+  cursor: pointer;
+}
+.agent-file-saved {
+  color: var(--text-secondary);
+  flex: none;
+}
+.agent-reply > button {
+  margin-top: 4px;
+}
+.agent-reply button,
+.workspace-chat-run-head .agent-result-link {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 0;
+  text-align: start;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-reply button:hover,
+.workspace-chat-run-head .agent-result-link:hover {
+  text-decoration: underline;
+}
+.ai-bigdog-chat .workspace-chat-run-review[data-compact] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-block: 6px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+.ai-bigdog-chat .workspace-chat-run-review[data-compact] .workspace-chat-run-head {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+  gap: 10px;
+  flex-wrap: nowrap;
+  align-items: center;
+  padding: 6px 10px;
+  background: var(--surface-subtle);
+  border-radius: 9px;
+}
+.ai-bigdog-chat
+  .workspace-chat-run-review[data-compact]
+  .workspace-chat-run-head
+  > div:first-child {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  min-width: 0;
+}
+.ai-bigdog-chat .workspace-chat-run-review[data-compact] strong {
+  font-size: 12px;
+  flex: none;
+}
+.ai-bigdog-chat
+  .workspace-chat-run-review[data-compact]
+  .workspace-chat-run-head
+  .run-evidence-actions
+  button {
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  padding: 2px 4px;
+}
+.ai-bigdog-chat
+  .workspace-chat-run-review[data-compact]
+  .workspace-chat-run-head
+  .run-evidence-actions
+  button:hover {
+  color: var(--accent);
+}

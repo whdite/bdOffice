@@ -5,7 +5,7 @@
 从 **[GitHub 最新 Release](https://github.com/whdite/bdOffice/releases/latest)** 或国内镜像 **[大狗Office 官方网站下载中心](https://bdoffice.deepthink-x.com/updates#downloads)** 获取当前最新签名安装包：
 
 - **Windows 桌面版（x64 统一安装包）**：自 `v1.1.8` 起采用单一官方 Windows 安装包统一分发（内置桌面六合一工作台、CLI 与实验 Bot）。
-- **Android 协同轻客户端（APK）**：沿用一致的应用 ID 与签名密钥，支持直接覆盖升级（可从 [官网 Android 下载](https://bdoffice.deepthink-x.com/api/download/android) 或 [Android 0.2.0 APK](https://github.com/whdite/bdOffice/releases/download/v1.3.0/AI-BigDog-0.2.0-android.apk) 获取）。
+- **Android 协同轻客户端（APK）**：沿用一致的应用 ID 与签名密钥，支持直接覆盖升级（可从 [官网 Android 下载](https://bdoffice.deepthink-x.com/api/download/android) 或 [Android 0.2.0 APK](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) 获取）。
 - **macOS（Apple Silicon ARM64）与 Linux（x64）历史构建**：可从 [v0.9.3 历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3) 获取，或检出本仓库 `main` 分支按 [源码构建说明](docs/BUILD.md) 本地编译打包。
 
 ---

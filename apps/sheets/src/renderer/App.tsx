@@ -1308,9 +1308,15 @@ export function App({
           })),
           removals: removedSlicerPartsRef.current.map((removal) => ({ ...removal })),
           ...(timelinesDirtyRef.current
-            ? { timelines: timelines.map(({ id, sheetId, pivotPath, field, range }) => ({
-                id, sheetId, pivotPath, field, range,
-              })) }
+            ? {
+                timelines: timelines.map(({ id, sheetId, pivotPath, field, range }) => ({
+                  id,
+                  sheetId,
+                  pivotPath,
+                  field,
+                  range,
+                })),
+              }
             : {}),
         }
       },
@@ -2046,9 +2052,9 @@ export function App({
     lazyPreviewRef.current = null
     setMessage(t('appNewConversation'))
   }
-  function handleNewChat(): void {
+  function handleNewChat(): Promise<void> | undefined {
     clearManagedChat()
-    void agentLoopRef.current?.startNewConversation()
+    return agentLoopRef.current?.startNewConversation()
   }
   useManagedChatActivation({
     api: window.projectApi,
@@ -5552,7 +5558,8 @@ export function App({
     void definitionsReady
       .then(() => window.desktopApi.readSlicerState({ sessionId: selected.sessionId }))
       .then((entries) => {
-        if (lazyWorkbookRef.current !== state || slicersDirtyRef.current || entries.length === 0) return
+        if (lazyWorkbookRef.current !== state || slicersDirtyRef.current || entries.length === 0)
+          return
         const restored = restoreSlicerPanels(state, entries)
         setSlicers(restored)
       })
@@ -5900,7 +5907,10 @@ export function App({
       window.desktopApi.reportOpenOutcome?.('opened')
     } catch (error: unknown) {
       setMessage(error instanceof Error ? error.message : t('appOpenFailed'))
-      window.desktopApi?.reportOpenOutcome?.('failed', error instanceof Error ? error.message : t('appOpenFailed'))
+      window.desktopApi?.reportOpenOutcome?.(
+        'failed',
+        error instanceof Error ? error.message : t('appOpenFailed'),
+      )
       finishOpening()
     }
   }
@@ -6943,7 +6953,9 @@ export function App({
         zoomPercent={zoomPercent}
         statusBarFuncs={statusBarFuncs}
         onToggleStatusBarFunc={toggleStatusBarStat}
-        canSave={pendingEdits > 0 || workbookFile?.unsavedNew === true || !!workbookFile?.needsSaveAs}
+        canSave={
+          pendingEdits > 0 || workbookFile?.unsavedNew === true || !!workbookFile?.needsSaveAs
+        }
         onSave={() => void handleSave('save')}
         canSaveAs={workbookFile !== null}
         onSaveAs={() => void handleSave('save-as')}

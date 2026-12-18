@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import { ModelChecklist } from './settings/ModelChecklist'
 import { Dropdown } from '@genoffice/ui'
 import {
   MODEL_CATALOG_TTL_MS,
   chatModelOptions,
+  enabledModelIds,
   isModelId,
   modelCatalogBaseUrl,
   rememberManualModels,
@@ -32,6 +34,8 @@ export function ApiModelPicker({
   onChange(patch: Partial<AiProviderConfig>, userEdit?: boolean): void
 }) {
   const copy = aiModelCopy(lang)
+  const [opened, setOpened] = useState(0)
+  const auto = config.autoDiscoverModels !== false
   const [refresh, setRefresh] = useState(0)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<AiModelListErrorCode | null>(null)
@@ -72,6 +76,7 @@ export function ApiModelPicker({
     if (
       !window.aiOffice.listAiModels ||
       !ready ||
+      (!manual && !auto) ||
       (!manual && age >= 0 && age < MODEL_CATALOG_TTL_MS)
     ) {
       return cancel
@@ -103,13 +108,17 @@ export function ApiModelPicker({
             )
               return
             if (result.ok) {
+              if (manual) setOpened((v) => v + 1)
               const suggested =
                 image && !activeConfig.model.trim() && !editedModel.current
                   ? result.suggestedModel
                   : undefined
               latest.current.onChange(
                 { modelCatalog: result.catalog, ...(suggested ? { model: suggested } : {}) },
-                manual || !!suggested,
+                manual ||
+                  !!suggested ||
+                  JSON.stringify(activeConfig.modelCatalog?.reasoningCatalog) !==
+                    JSON.stringify(result.catalog.reasoningCatalog),
               )
             } else setError(result.errorCode)
           })
@@ -127,10 +136,12 @@ export function ApiModelPicker({
       cancel()
       cancelCurrent.current = null
     }
-  }, [provider, apiKey, baseUrl, defaultBaseUrl, refresh, settledRevision, image, prefix])
+  }, [provider, apiKey, baseUrl, defaultBaseUrl, refresh, settledRevision, image, prefix, auto])
 
   const cache = usableModelCatalog(config, defaultBaseUrl)
   const models = chatModelOptions(config, meta)
+  const enabled = enabledModelIds(config, models)
+  const zh = lang.startsWith('zh')
   const ready =
     !!modelCatalogBaseUrl(baseUrl.trim() || defaultBaseUrl) &&
     (!!apiKey.trim() || provider === 'custom')
@@ -167,6 +178,7 @@ export function ApiModelPicker({
             onBlur={() => {
               if (editedModel.current && isModelId(config.model)) {
                 onChange({
+                  ...(config.enabledModels ? { enabledModels: enabled } : {}),
                   customModels: rememberManualModels(
                     config,
                     meta,
@@ -179,7 +191,7 @@ export function ApiModelPicker({
           />
           {image ? (
             <datalist id="set-ai-image-model-options">
-              {models.map((model) => (
+              {(config.enabledModels ? enabled : models).map((model) => (
                 <option key={model} value={model} />
               ))}
             </datalist>
@@ -193,6 +205,7 @@ export function ApiModelPicker({
               onPick={(model) =>
                 onChange({
                   model,
+                  enabledModels: [...new Set([...enabled, model])],
                   customModels: rememberManualModels(config, meta, [config.model]),
                 })
               }
@@ -200,6 +213,14 @@ export function ApiModelPicker({
           )}
         </div>
       </div>
+      <label className="model-discovery-mode">
+        <input
+          type="checkbox"
+          checked={auto}
+          onChange={(e) => onChange({ autoDiscoverModels: e.target.checked })}
+        />
+        {zh ? '自动获取上游模型列表' : 'Fetch upstream models automatically'}
+      </label>
       <div className="set-model-discovery">
         <div className="set-field-desc" role="status" aria-live="polite">
           {loading ? (
@@ -223,8 +244,25 @@ export function ApiModelPicker({
           {loading ? copy.cancelModels : cache ? copy.refreshModels : copy.fetchModels}
         </button>
       </div>
+      <ModelChecklist
+        key={opened}
+        initiallyOpen={opened > 0}
+        lang={lang}
+        current={config.model}
+        models={models}
+        selected={enabled}
+        onChange={(enabledModels) => onChange({ enabledModels })}
+      />
       <p className="set-field-desc set-model-hint">
-        {cache ? (image ? copy.imageModelsSaved : copy.modelsSaved) : copy.autoModels}
+        {!auto
+          ? zh
+            ? '已关闭自动获取，仍可手动刷新并选择模型。'
+            : 'Automatic discovery is off. You can still refresh manually.'
+          : cache
+            ? image
+              ? copy.imageModelsSaved
+              : copy.modelsSaved
+            : copy.autoModels}
       </p>
       {cache && config.model && !cache.models.includes(config.model) && (
         <p className="set-field-desc set-model-hint">{copy.modelNotListed}</p>

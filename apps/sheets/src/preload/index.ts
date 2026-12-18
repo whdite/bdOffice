@@ -1126,6 +1126,11 @@ const projectApi: ProjectApi = {
   deleteChat: (args) => ipcRenderer.invoke('project:deleteChat', args),
 }
 contextBridge.exposeInMainWorld('projectApi', projectApi)
+contextBridge.exposeInMainWorld('officeModelRoutes', {
+  list: () => ipcRenderer.invoke('ai:quick-model'),
+  select: (provider: string, model: string) =>
+    ipcRenderer.invoke('ai:quick-model', { provider, model }),
+})
 
 // Off by default. e2e drivers launch the BUILT app with GENOFFICE_DEBUG_HOOKS=1
 // so the renderer exposes window.__genofficeDebug (see App.tsx) — the dev-only

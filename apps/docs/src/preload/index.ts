@@ -422,6 +422,11 @@ const aiNamingApi = {
 contextBridge.exposeInMainWorld('desktop', api)
 contextBridge.exposeInMainWorld('aiNamingApi', aiNamingApi)
 contextBridge.exposeInMainWorld('projectApi', projectApi)
+contextBridge.exposeInMainWorld('officeModelRoutes', {
+  list: () => ipcRenderer.invoke('ai:quick-model'),
+  select: (provider: string, model: string) =>
+    ipcRenderer.invoke('ai:quick-model', { provider, model }),
+})
 
 // open documents dragged from the OS onto this tab as a new shell tab
 installDropOpenBridge()

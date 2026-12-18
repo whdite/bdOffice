@@ -1,7 +1,9 @@
+import { ModelChecklist } from './settings/ModelChecklist'
+import {accountModelIds} from '../../shared/runtime-provider-api'
 import { ReasoningControl } from '@genoffice/ui'
 import {
   accountEfforts,
-  apiEfforts,
+  modelReasoning,
   effortFor,
   setModelEffort,
 } from '@genoffice/ai-provider/browser'
@@ -368,6 +370,9 @@ export function AccountConnections({ lang, page }: { lang: string; page: 'api' |
                 ))}
               </select>
             </label>
+            <ModelChecklist lang={lang} current={provider.selectedModel||provider.defaultModel||''}
+              selected={accountModelIds(provider)} models={provider.models} disabled={busy!==null}
+              onChange={models=>run('models:codex',()=>window.aiOffice.selectRuntimeModel('codex',provider.selectedModel??'',models))}/>
             <ReasoningControl
               lang={lang}
               model={provider.selectedModel || provider.defaultModel || ''}
@@ -516,7 +521,7 @@ function AiModelPane({ t, lang,openFileSearch }: { t: TFunc; lang: string; openF
       const original = previous.providers[editProvider]
       const changedEndpoint = (patch.apiKey !== undefined && patch.apiKey !== original.apiKey) ||
         (patch.baseUrl !== undefined && patch.baseUrl !== original.baseUrl)
-      const updated = { ...original, ...patch, ...(changedEndpoint ? { modelCatalog: undefined } : {}) }
+      const updated = { ...original, ...patch, ...(changedEndpoint ? { modelCatalog: undefined, enabledModels:undefined, reasoningEfforts:undefined } : {}) }
       const firstConnection = userEdit && updated.model && hasChatApiConnection(editProvider, updated) &&
         !catalog.some(meta => previous.providers[meta.id].model && hasChatApiConnection(meta.id, previous.providers[meta.id]))
       return { ...previous, ...(firstConnection ? { provider: editProvider } : {}),
@@ -551,7 +556,7 @@ function AiModelPane({ t, lang,openFileSearch }: { t: TFunc; lang: string; openF
                 patch.apiKey !== images.providers[images.provider].apiKey) ||
               (patch.baseUrl !== undefined &&
                 patch.baseUrl !== images.providers[images.provider].baseUrl)
-                ? { modelCatalog: undefined }
+                ? { modelCatalog: undefined, enabledModels:undefined }
                 : {}),
             },
           },
@@ -820,7 +825,7 @@ function AiModelPane({ t, lang,openFileSearch }: { t: TFunc; lang: string; openF
               lang={lang}
               model={config.model}
               value={effortFor(config)}
-              levels={apiEfforts(editProvider, config.model)}
+              {...modelReasoning(editProvider,config)}
               disabled={testing || saving}
               onChange={(value) =>
                 updateConfig({ reasoningEfforts: setModelEffort(config, value) })

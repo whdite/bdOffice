@@ -3,7 +3,7 @@ import { chatAnthropic } from './protocols/anthropic'
 import { chatGemini } from './protocols/gemini'
 import { chatOpenAiCompatible } from './protocols/openai-compatible'
 import { chatOpenAiResponses } from './protocols/openai-responses'
-import { getProviderAdapter } from './registry'
+import { bindModelEffort, getProviderAdapter } from './registry'
 import { resolveOutputCap, withOutputCapFallback } from './output-cap'
 import { recordModelUsage } from './model-usage'
 import type { AiChatResponse, AiProviderConfig, AiProviderId } from './types'
@@ -33,6 +33,7 @@ export async function chatForProvider(
       })
     }
     // Preferences are keyed by the UI model, before endpoint aliasing.
+    config = bindModelEffort(provider, config)
     const override = compatibleReasoning(provider, config)
     const bodyExtras = override ? { ...endpoint.bodyExtras, ...override } : endpoint.bodyExtras
     if (endpoint.model) config = { ...config, model: endpoint.model }

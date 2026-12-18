@@ -38,6 +38,7 @@ export { mergeAiSettingsDraft } from './settings-draft'
 export {
   MODEL_CATALOG_TTL_MS,
   chatModelOptions,
+  enabledModelIds,
   hasChatApiConnection,
   isModelId,
   normalizeModelIds,

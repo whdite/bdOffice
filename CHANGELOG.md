@@ -1,5 +1,34 @@
 # 更新日志
 
+## Windows 1.3.1 · 流式对话、模型选择与文件交付
+
+2026-12-19 · Windows x64
+
+[下载 Windows 1.3.1](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe) · [SHA-256 校验表](https://github.com/whdite/bdOffice/releases/download/v1.3.1/SHA256SUMS.txt) · [签名验证](https://github.com/whdite/bdOffice/blob/main/SIGNING-KEYS.md)
+
+### 流式对话随窗口调整
+
+生成时先显示一行进度，点击可展开完整过程。
+
+- 拖动窗口或收起历史侧栏时，回复、表格和输入框会随可用空间调整。窄窗口下操作按钮自动分行。
+- 短回复直接显示，长回复可展开全文。计划、工具调用和已处理的审批收进过程记录，需要你确认或回答的问题仍直接显示。
+
+### 选择常用模型
+
+在「设置 → AI 模型」里分别管理 API 和已连接的 ChatGPT 账号。
+
+- 可以关闭自动获取，手动刷新上游模型列表，按名称搜索和批量勾选。刷新不会自动启用新模型。
+- 聊天菜单按来源区分同名模型。思考强度优先使用当前模型公布的档位，已失效的偏好不会随请求发送。
+
+### 核对任务成果
+
+对话、工作记录和文件交付状态使用同一份任务结果。
+
+- 区分工具执行、内容变更和文件保存。缺少保存依据、输出截断或传输中断时，会保留已有进度并提示核对。
+- 已保存的单个文件可从对话直接打开。点击「查看详情」可检查保存记录、审阅 Word 修订或撤销支持回退的操作。
+
+本次更新适用于 Windows 桌面版。随附的 [Android 0.2.0](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) 沿用原签名安装包，已安装的用户无需重装。
+
 ## Windows 1.3.0 · Android 0.2.0 · 重要更新
 
 2026-12-14

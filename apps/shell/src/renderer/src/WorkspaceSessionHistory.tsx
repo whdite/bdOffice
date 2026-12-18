@@ -349,9 +349,13 @@ export function WorkspaceSessionHistory({
                           }}
                         >
                           <span className="workspace-chat-session-name">{title}</span>
-                          {s.status === 'running' && (
+                          {s.status === 'running' ? (
                             <span className="ai-nav-running">{zh ? '运行中' : 'Running'}</span>
-                          )}
+                          ) : s.phase === 'waiting_user' ? (
+                            <span className="ai-nav-running">{zh ? '待回复' : 'Reply needed'}</span>
+                          ) : s.phase === 'error' || s.phase === 'interrupted' ? (
+                            <span className="ai-nav-running agent-session-attention">{zh ? '需要处理' : 'Needs attention'}</span>
+                          ) : null}
                         </button>
                         <button
                           type="button"

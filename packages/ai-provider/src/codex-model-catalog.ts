@@ -1,4 +1,4 @@
-import { isReasoningLevel, type ReasoningCatalog } from './reasoning'
+import { advertisedReasoning, type ReasoningCatalog } from './reasoning'
 import type { CodexModelCatalog } from './types'
 
 function object(value: unknown): Record<string, unknown> | undefined {
@@ -26,22 +26,8 @@ export async function readCodexModelCatalog(
         typeof entry.id === 'string' ? entry.id : typeof entry.model === 'string' ? entry.model : ''
       if (!id || id.length > 256 || models.includes(id)) continue
       models.push(id)
-      if (Array.isArray(entry.supportedReasoningEfforts)) {
-        const levels = [
-          ...new Set(
-            entry.supportedReasoningEfforts
-              .map((row) => object(row)?.reasoningEffort ?? object(row)?.effort ?? row)
-              .filter(isReasoningLevel),
-          ),
-        ]
-        const defaultEffort = entry.defaultReasoningEffort
-        reasoningCatalog[id] = {
-          levels,
-          ...(isReasoningLevel(defaultEffort) && levels.includes(defaultEffort)
-            ? { defaultEffort }
-            : {}),
-        }
-      }
+      const capabilities = advertisedReasoning(entry)
+      if (capabilities) reasoningCatalog[id] = capabilities
       if (entry.isDefault === true) defaultModel = id
     }
     cursor = typeof result.nextCursor === 'string' ? result.nextCursor : null

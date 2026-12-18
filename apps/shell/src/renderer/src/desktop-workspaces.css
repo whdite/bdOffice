@@ -2,7 +2,6 @@
    do not inherit this stylesheet. */
 .app-frame .ai-bigdog-main,
 .app-frame .workspace-chat-panel.ai-bigdog-chat {
-  --conversation-width: 960px;
   --timeline-user-bg: var(--accent-soft);
   color: var(--text-primary);
   background: var(--surface);
@@ -167,7 +166,8 @@
 .app-frame .ai-bigdog-chat .workspace-chat-scroll {
   background: var(--surface);
   color: var(--text-primary);
-  padding-inline: clamp(16px, 3.8cqw, 42px);
+  /* Match the composer content box, including its 1px border. */
+  padding-inline: calc(var(--chat-edge) + var(--chat-inset) + 1px);
 }
 .app-frame .ai-bigdog-chat .workspace-chat-scroll:has(.desk-welcome) {
   background:
@@ -296,10 +296,9 @@
   box-shadow:
     0 2px 4px var(--desk-low-shadow),
     0 7px 28px color-mix(in srgb, var(--text-primary) 7%, transparent);
-  margin: 0 auto clamp(12px, 2cqw, 24px);
-  width: min(calc(100% - 32px), 990px);
+  margin: 0 var(--chat-edge) clamp(12px, 2cqi, 24px);
   min-width: 0;
-  padding: 6px 14px 11px;
+  padding: 6px var(--chat-inset) 11px;
   transition:
     box-shadow 0.16s ease,
     border-color 0.16s ease;
@@ -513,13 +512,14 @@
   button:not(.workspace-chat-primary-btn) {
   border-radius: 9px;
 }
-@container ai-chat (max-width:640px) {
+@container conversation (max-width: 640px) {
   .app-frame .ai-bigdog-chat .workspace-chat-composer {
-    width: calc(100% - 16px);
-    padding: 6px 9px 9px;
+    padding-bottom: 9px;
     margin-bottom: 8px;
     border-radius: 13px;
   }
+}
+@container ai-chat (max-width:640px) {
   .app-frame .ai-bigdog-chat .workspace-chat-header {
     padding: 10px 12px;
   }

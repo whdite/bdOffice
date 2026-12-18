@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/">Site</a> ·
-  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.0</b></a> ·
+  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.1</b></a> ·
   <a href="https://bdoffice.deepthink-x.com/api/download/android"><b>Android&nbsp;0.2.0</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">Demos</a> ·
   <a href="https://bdoffice.deepthink-x.com/guide">Guide</a> ·
@@ -33,7 +33,7 @@
 
 **BigDogOffice (大狗Office)** is an open-source, local-first office suite. Compare a PDF quote with an attendee list, calculate the budget in Excel and turn the result into editable PowerPoint slides, all in one window. You can edit files without a model account. When you use online AI, the app sends the content needed for the task to your chosen provider.
 
-> **[Release 1.3.0](https://github.com/whdite/bdOffice/releases/tag/v1.3.0)** · Revise an approved outline, resume an interrupted presentation and choose reasoning effort per model. Android 0.2.0 lets you add attachments, preview results and save original files. [Full changelog](CHANGELOG.md)
+> **[Release 1.3.1](https://github.com/whdite/bdOffice/releases/tag/v1.3.1)** · Resize chat, choose models by connection and open verified files from the conversation. [Full changelog](CHANGELOG.md)
 
 <table>
   <thead>
@@ -176,7 +176,7 @@ RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 ```sh
-minisign -Vm BigDogOffice-1.3.0-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.3.1-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 [Download verification](DOWNLOADS.md) · [Keys and rotation history](SIGNING-KEYS.md)

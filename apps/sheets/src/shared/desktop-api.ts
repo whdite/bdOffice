@@ -1,3 +1,4 @@
+import { REASONING_LEVELS } from '@genoffice/ai-provider/browser'
 import { z } from 'zod'
 import {
   timelinePaneStatesSchema,
@@ -3140,6 +3141,9 @@ export type WorkbookConditionalRule = z.infer<typeof conditionalRuleSchema>
 
 const aiProviderConfigSchema = z
   .object({
+    enabledModels: z.array(z.string().min(1).max(256)).max(2101).optional(),
+    autoDiscoverModels: z.boolean().optional(),
+    reasoningEfforts: z.record(z.string().max(256), z.enum(REASONING_LEVELS)).optional(),
     apiKey: z.string(),
     model: z.string(),
     imageModel: z.string().optional(),
@@ -3149,6 +3153,17 @@ const aiProviderConfigSchema = z
         baseUrl: z.string().min(1).max(8192),
         models: z.array(z.string().min(1).max(256)).min(1).max(2000),
         fetchedAt: z.number().finite().positive(),
+        reasoningCatalog: z
+          .record(
+            z.string().max(256),
+            z
+              .object({
+                levels: z.array(z.enum(REASONING_LEVELS)).max(REASONING_LEVELS.length),
+                defaultEffort: z.enum(REASONING_LEVELS).optional(),
+              })
+              .strict(),
+          )
+          .optional(),
         outputLimits: z.record(z.string().max(256), z.number().int().positive()).optional(),
       })
       .strict()
@@ -3169,6 +3184,8 @@ const aiMediaProviderConfigSchema = z
 
 export const aiSettingsInputSchema = z
   .object({
+    accountProvider: z.enum(['codex', 'claude']).optional(),
+    accountModel: z.string().max(256).optional(),
     provider: z.string().min(1),
     providers: z.record(z.string(), aiProviderConfigSchema),
     imageGeneration: z
@@ -3184,6 +3201,8 @@ export const aiSettingsInputSchema = z
                 baseUrl: true,
                 modelCatalog: true,
                 customModels: true,
+                enabledModels: true,
+                autoDiscoverModels: true,
               }).shape,
             })
             .strict(),

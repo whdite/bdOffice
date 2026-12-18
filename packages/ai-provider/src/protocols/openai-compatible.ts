@@ -358,6 +358,9 @@ async function openAiCompatibleTurn(
   }
   // No finish and no [DONE] with half-received arguments: the connection dropped
   if (!sawFinish && !sawDone) {
+    // A text-only EOF gives us no confirmation that the answer is complete.
+    // Keep fully decoded tool calls compatible with gateways that omit framing.
+    if (emitted && !pendingTools.size) stopReason = 'incomplete_stream'
     const broken = [...pendingTools.values()].filter((p) => p.name && parseToolInput(p.json).error)
     if (broken.length > 0) {
       const received = broken.reduce((n, p) => n + p.json.length, 0)

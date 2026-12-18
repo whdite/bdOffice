@@ -6,10 +6,15 @@ import type {
   WorkspaceAgentEvent,
 } from '../../shared/workspace-agent-api'
 import { dogVisualForEvent, type DogEvent } from './dog-assets'
-import { withoutCompactionPreamble } from '@genoffice/agent-core'
+import {
+  withoutCompactionPreamble,
+  COMPLETED_VIA_TOOLS_TEXT,
+  conversationRequest,
+} from '@genoffice/agent-core'
 import { advanceMemePolicy, type MemePolicyState } from './workspace-chat-memes'
 
 export interface TimelineMessage {
+  runId?: string
   kind: 'message'
   id: string
   role: 'user' | 'assistant'
@@ -17,6 +22,7 @@ export interface TimelineMessage {
 }
 
 export interface TimelineReasoning {
+  runId?: string
   kind: 'reasoning'
   id: string
   text: string
@@ -26,9 +32,11 @@ export interface TimelineToolActivity {
   kind: 'tool'
   id: string
   callId: string
+  stepId?: string
+  turnId?: string
   runId?: string
   name: string
-  state: 'running' | 'completed' | 'failed'
+  state: 'running' | 'completed' | 'failed' | 'denied' | 'skipped'
   summary?: string
   output?: string
   mutated?: boolean
@@ -51,6 +59,7 @@ export interface TimelinePlan {
 }
 
 export interface TimelinePermission {
+  runId?: string
   kind: 'permission'
   id: string
   requestId: string
@@ -94,6 +103,8 @@ export interface TimelineEventOptions {
 }
 
 export interface WorkspaceChatTimelineState {
+  lastStatus?: WorkspaceAgentEvent['status']
+  resolution?: WorkspaceAgentEvent['resolution']
   contextUsage?: WorkspaceAgentEvent['contextUsage']
   lastInputTokens?: number
   usage?: { inputTokens: number; outputTokens: number }
@@ -118,12 +129,13 @@ export function timelineStateFromHistory(
   for (let messageIndex = first; messageIndex < history.length; messageIndex += 1) {
     const message = history[messageIndex]!
     if (message.role === 'user' || message.role === 'assistant') {
-      if (message.text.trim()) {
+      const visibleText = message.role === 'user' ? conversationRequest(message.text) : message.text
+      if (visibleText.trim() && visibleText !== COMPLETED_VIA_TOOLS_TEXT) {
         items.push({
           kind: 'message',
           id: `history-message-${messageIndex}`,
           role: message.role,
-          text: message.text,
+          text: visibleText,
         })
       }
       if (message.role === 'assistant') {
@@ -193,6 +205,14 @@ function resetActiveStreams(state: WorkspaceChatTimelineState): WorkspaceChatTim
   return { ...state, activeAssistantId: null, activeReasoningId: null }
 }
 
+/** Provider call ids can be local to a single turn. Prefer the host's
+ * invocation id, retaining a fallback for older transcripts without ids. */
+function sameInvocation(item: TimelineToolActivity, event: WorkspaceAgentEvent, callId: string) {
+  if (item.runId && event.runId && item.runId !== event.runId) return false
+  if (item.turnId && event.turnId && item.turnId !== event.turnId) return false
+  return item.stepId && event.stepId ? item.stepId === event.stepId : item.callId === callId
+}
+
 function reduceTimelineEventBase(
   state: WorkspaceChatTimelineState,
   event: WorkspaceAgentEvent,
@@ -215,18 +235,30 @@ function reduceTimelineEventBase(
       if (index >= 0 && current?.kind === 'message' && current.role === 'assistant') {
         const items = [...state.items]
         if (event.replaceText && !event.text) {
-          items.splice(index,1)
-          return {items,activeAssistantId:null,activeReasoningId:null}
+          items.splice(index, 1)
+          return { items, activeAssistantId: null, activeReasoningId: null }
         }
-        items[index] = { ...current, text: event.replaceText ? event.text ?? '' : `${current.text}${event.text}` }
-        return { items, activeAssistantId: current.id, activeReasoningId: null }
+        items[index] = {
+          ...current,
+          text: event.replaceText ? (event.text ?? '') : `${current.text}${event.text}`,
+        }
+        return { items, activeAssistantId: current.id, activeReasoningId: state.activeReasoningId }
       }
     }
 
     if (!event.text) return state
     const id = `message-${event.id}`
     return {
-      items: [...state.items, { kind: 'message', id, role: 'assistant', text: event.text }],
+      items: [
+        ...state.items,
+        {
+          kind: 'message',
+          id,
+          role: 'assistant',
+          text: event.text,
+          ...(event.runId ? { runId: event.runId } : {}),
+        },
+      ],
       activeAssistantId: id,
       activeReasoningId: null,
     }
@@ -239,14 +271,22 @@ function reduceTimelineEventBase(
       if (index >= 0 && current?.kind === 'reasoning') {
         const items = [...state.items]
         items[index] = { ...current, text: `${current.text}${event.text}`.slice(-8_000) }
-        return { items, activeAssistantId: null, activeReasoningId: current.id }
+        return { items, activeAssistantId: state.activeAssistantId, activeReasoningId: current.id }
       }
     }
 
     const id = `reasoning-${event.id}`
     return {
-      items: [...state.items, { kind: 'reasoning', id, text: event.text.slice(-8_000) }],
-      activeAssistantId: null,
+      items: [
+        ...state.items,
+        {
+          kind: 'reasoning',
+          id,
+          text: event.text.slice(-8_000),
+          ...(event.runId ? { runId: event.runId } : {}),
+        },
+      ],
+      activeAssistantId: state.activeAssistantId,
       activeReasoningId: id,
     }
   }
@@ -261,7 +301,7 @@ function reduceTimelineEventBase(
     for (let index = 0; index < state.items.length; index += 1) {
       const item = state.items[index]
       if (item?.kind === 'message' && item.role === 'user') lastUserIndex = index
-      if (item?.kind === 'tool' && item.callId === callId) existingCallIndex = index
+      if (item?.kind === 'tool' && sameInvocation(item, event, callId)) existingCallIndex = index
     }
     if (existingCallIndex > lastUserIndex) return state
     return {
@@ -271,6 +311,8 @@ function reduceTimelineEventBase(
           kind: 'tool',
           id: `tool-${event.id}`,
           callId,
+          ...(event.stepId ? { stepId: event.stepId } : {}),
+          ...(event.turnId ? { turnId: event.turnId } : {}),
           ...(event.runId ? { runId: event.runId } : {}),
           name: event.tool.name,
           state: 'running',
@@ -287,7 +329,11 @@ function reduceTimelineEventBase(
     let index = -1
     for (let candidate = state.items.length - 1; candidate >= 0; candidate -= 1) {
       const item = state.items[candidate]
-      if (item?.kind === 'tool' && item.callId === callId && item.state === 'running') {
+      if (
+        item?.kind === 'tool' &&
+        sameInvocation(item, event, callId) &&
+        item.state === 'running'
+      ) {
         index = candidate
         break
       }
@@ -305,7 +351,7 @@ function reduceTimelineEventBase(
       const completed = state.items.find(
         (item) =>
           item.kind === 'tool' &&
-          item.callId === callId &&
+          sameInvocation(item, event, callId) &&
           item.state !== 'running' &&
           (event.tool!.output === undefined || item.output === event.tool!.output),
       )
@@ -316,14 +362,22 @@ function reduceTimelineEventBase(
       kind: 'tool',
       id: existing?.id ?? `tool-${event.id}`,
       callId: existing?.kind === 'tool' ? existing.callId : callId,
+      ...(event.stepId ? { stepId: event.stepId } : {}),
+      ...(event.turnId ? { turnId: event.turnId } : {}),
       ...(event.runId
         ? { runId: event.runId }
         : existing?.kind === 'tool' && existing.runId
           ? { runId: existing.runId }
           : {}),
       name: event.tool.name,
-      state: event.type === 'tool.failed' ? 'failed' : 'completed',
-      summary: event.tool.summary,
+      state: event.tool.skipped
+        ? 'skipped'
+        : event.tool.denied
+          ? 'denied'
+          : event.type === 'tool.failed'
+            ? 'failed'
+            : 'completed',
+      summary: event.tool.summary || (existing?.kind === 'tool' ? existing.summary : undefined),
       output: event.tool.output,
       mutated: event.tool.mutated,
       display: event.tool.display,
@@ -411,6 +465,7 @@ function reduceTimelineEventBase(
       kind: 'permission',
       id: index >= 0 ? state.items[index]!.id : `permission-${event.permission.id}`,
       requestId: event.permission.id,
+      ...(event.runId ? { runId: event.runId } : {}),
       level: event.permission.level,
       toolName: event.permission.toolName,
       title: event.permission.title,
@@ -460,7 +515,24 @@ function reduceTimelineEventBase(
   }
 
   if (event.type === 'error' || (event.type === 'agent.status' && event.status !== 'running')) {
-    return resetActiveStreams(state)
+    const next = resetActiveStreams(state)
+    for (let i = next.items.length - 1; i >= 0; i--) {
+      const plan = next.items[i]!
+      if (plan.kind === 'message' && plan.role === 'user') break
+      if (plan.kind !== 'plan' || (plan.runId && event.runId && plan.runId !== event.runId))
+        continue
+      const items = [...next.items]
+      items[i] = {
+        ...plan,
+        steps: plan.steps.map((step) =>
+          step.status === 'running' || step.status === 'pending'
+            ? { ...step, status: 'unconfirmed' as const }
+            : step,
+        ),
+      }
+      return { ...next, items }
+    }
+    return next
   }
 
   return state
@@ -511,13 +583,28 @@ export function reduceTimelineEvent(
   const next = {
     ...reduceTimelineEventBase(state, event),
     ...(state.usage ? { usage: state.usage } : {}),
+    lastStatus:
+      event.type === 'error' || event.type === 'agent.status'
+        ? (event.status ?? 'error')
+        : state.lastStatus,
+    resolution:
+      event.type === 'agent.status' ||
+      event.type === 'error' ||
+      (event.type === 'assistant.message' && event.role === 'user')
+        ? event.resolution
+        : state.resolution,
     contextUsage: state.contextUsage,
     lastInputTokens: state.lastInputTokens,
   }
-  if (event.contextUsage && event.contextUsage.throughSequence >= (state.contextUsage?.throughSequence ?? -1))
+  if (
+    event.contextUsage &&
+    event.contextUsage.throughSequence >= (state.contextUsage?.throughSequence ?? -1)
+  )
     next.contextUsage = event.contextUsage
   const activeRun =
-    (event.type === 'agent.status' && event.status !== 'running' && event.status !== 'waiting_user') ||
+    (event.type === 'agent.status' &&
+      event.status !== 'running' &&
+      event.status !== 'waiting_user') ||
     event.type === 'error'
       ? null
       : (event.runId ?? state.activeRunId)
@@ -533,47 +620,64 @@ export function reduceTimelineEvent(
   return options.includeDogMemes ? appendDogMeme(next, event, state.memePolicy) : next
 }
 
-export type TimelineWorkStep = TimelineToolActivity | TimelineFileActivity | TimelinePlan
+export type TimelineWorkStep =
+  | TimelineToolActivity
+  | TimelineFileActivity
+  | TimelinePlan
+  | TimelineReasoning
+  | TimelineMessage
+  | TimelinePermission
 
 export interface TimelineWorkGroup {
   kind: 'work'
   id: string
   steps: TimelineWorkStep[]
   running: boolean
+  awaitingApproval?: boolean
 }
 
+/** Group provisional text, tools and resolved decisions by execution. Keep
+ * unanswered approvals and the final visible answer outside the disclosure. */
 export function timelineForDisplay(state: WorkspaceChatTimelineState, running: boolean) {
-  const rows: (Exclude<WorkspaceChatTimelineItem, TimelineWorkStep> | TimelineWorkGroup)[] = []
+  const rows: (TimelineMessage | TimelinePermission | TimelineRunReview | TimelineWorkGroup)[] = []
   const groups = new Map<string, TimelineWorkGroup>()
-  const pending = new Set(
-    state.items.flatMap((item) =>
-      item.kind === 'permission' && item.state === 'pending' ? [item.requestId] : [],
-    ),
-  )
+  const lastStep = new Map<string, number>()
   let turn = 'history'
-  for (const item of state.items) {
+  const keys = state.items.map((item, index) => {
     if (item.kind === 'message' && item.role === 'user') turn = item.id
-    if (item.kind === 'meme' && item.event === 'approval' && !pending.has(item.permissionId ?? ''))
-      continue
-    if (item.kind !== 'tool' && item.kind !== 'file' && item.kind !== 'plan') {
+    const key = 'runId' in item && item.runId ? 'work-run-' + item.runId : 'work-turn-' + turn
+    if (item.kind === 'tool' || item.kind === 'file' || item.kind === 'plan')
+      lastStep.set(key, index)
+    return key
+  })
+  const active = state.activeRunId ? 'work-run-' + state.activeRunId : 'work-turn-' + turn
+  const waiting = state.items.some((item) => item.kind === 'permission' && item.state === 'pending')
+  state.items.forEach((item, index) => {
+    const id = keys[index]!
+    if (item.kind === 'meme') return
+    if (
+      item.kind === 'run' ||
+      (item.kind === 'permission' && item.state === 'pending') ||
+      (item.kind === 'message' &&
+        (item.role === 'user' || (!(running && id === active) && index > (lastStep.get(id) ?? -1))))
+    ) {
       rows.push(item)
-      continue
+      return
     }
-    const id = item.runId ? 'work-run-' + item.runId : 'work-turn-' + turn
     let group = groups.get(id)
     if (!group) {
-      group = { kind: 'work', id, steps: [], running: false }
+      group = {
+        kind: 'work',
+        id,
+        steps: [],
+        running: running && id === active,
+        awaitingApproval: waiting && id === active,
+      }
       groups.set(id, group)
       rows.push(group)
     }
     group.steps.push(item)
-  }
-  if (running) {
-    const group = groups.get(
-      state.activeRunId ? 'work-run-' + state.activeRunId : 'work-turn-' + turn,
-    )
-    if (group) group.running = true
-  }
+  })
   return rows
 }
 

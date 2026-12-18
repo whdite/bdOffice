@@ -277,7 +277,7 @@ interface ExcelShellProps {
     retryIndex?: number,
   ) => void
   readonly onStop: () => void
-  readonly onNewChat: () => void
+  readonly onNewChat: () => void | Promise<void>
   readonly onUndo: (steps?: number) => void
   /// A1 notation of the multi-cell selection the AI composer offers as this
   /// run's scope, or null when the resting single-cell selection carries none.

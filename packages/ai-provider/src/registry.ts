@@ -1,3 +1,5 @@
+import { usableModelCatalog } from './model-catalog'
+import {apiEfforts,effectiveReasoning,type ReasoningCatalog} from './reasoning'
 import { modelLacksVision as currentModelLacksVision } from './model-heuristics'
 import { ANTHROPIC_BASE_URL } from './protocols/anthropic'
 import { GEMINI_BASE_URL } from './protocols/gemini'
@@ -308,6 +310,30 @@ export function getProviderAdapter(provider: AiProviderId): ProviderAdapter {
   const adapter = AI_PROVIDER_ADAPTERS[provider]
   if (!adapter) throw new Error(`Unknown provider: ${provider}`)
   return adapter
+}
+
+export function providerDefaultBaseUrl(provider: AiProviderId): string {
+  return provider === 'custom'
+    ? ''
+    : getProviderAdapter(provider).resolveEndpoint({ apiKey: '', model: '' }).baseUrl
+}
+
+/** Resolve the exact UI model before translating it to a wire alias. */
+export function modelReasoning(
+  provider: AiProviderId,
+  config: AiProviderConfig,
+): ReasoningCatalog[string] & { source: 'catalog' | 'fallback' } {
+  if (provider === 'genspark' || provider === 'codex')
+    return { levels: [], source: 'fallback' }
+  const catalog = usableModelCatalog(config, providerDefaultBaseUrl(provider))
+  const entry = catalog?.reasoningCatalog
+  if (entry && Object.hasOwn(entry, config.model))
+    return { ...entry[config.model]!, source: 'catalog' }
+  return { levels: apiEfforts(provider, config.model), source: 'fallback' }
+}
+export function bindModelEffort(provider: AiProviderId, config: AiProviderConfig) {
+  const value = effectiveReasoning(config, modelReasoning(provider, config).levels)
+  return { ...config, resolvedEffort: value ?? null }
 }
 
 export function endpointSupportsVision(settings: import('./types').AiSettings): boolean {

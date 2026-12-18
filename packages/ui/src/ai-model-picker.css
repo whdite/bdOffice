@@ -78,6 +78,15 @@
   font-size: 12px;
 }
 
+.ai-quick-filter {
+  margin: 5px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  font: inherit;
+}
 .ai-model-pop-list {
   flex: 1;
   min-height: 0;
@@ -145,6 +154,10 @@
 
 .office-effort {
   min-width: 0;
+}
+.office-effort.set-field .set-field-text {
+  align-items: flex-start;
+  text-align: start;
 }
 .office-effort .set-field-text {
   display: flex;

@@ -61,12 +61,19 @@ export interface ProviderStatus {
   defaultModel?: string
   selectedModel?: string
   models?: string[]
+  enabledModels?: string[]
   reasoningCatalog?: ReasoningCatalog
   selectedEffort?: EffortPreference
   error?: string
   /** Human-readable vendor-policy boundary. Never contains credentials. */
   blockedReason?: string
   policyUrl?: string
+}
+/** Filter saved choices through the current account's advertised catalog. */
+export function accountModelIds(status: ProviderStatus) {
+  const enabled = new Set(status.enabledModels)
+  const current = status.selectedModel || status.defaultModel
+  return status.models?.filter((id) => id === current || enabled.has(id)) ?? []
 }
 export interface RuntimeUsageWindow {
   bucket?: string
@@ -97,7 +104,7 @@ export interface RuntimeProvider {
   detect(): Promise<boolean>
   install(): Promise<void>
   login(): Promise<void>
-  selectModel?(model: string): Promise<void>
+  selectModel?(model: string, enabledModels?: string[]): Promise<void>
   selectEffort?(model: string, effort: EffortPreference): Promise<void>
   status(includeLimits?: boolean): Promise<ProviderStatus>
   generate(prompt: string, options?: RuntimeGenerateOptions): AsyncIterable<ModelEvent>
@@ -129,4 +136,15 @@ export function isRuntimeProviderId(value: unknown): value is RuntimeProviderId 
 
 export function isAgentRuntimeSelection(value: unknown): value is AgentRuntimeSelection {
   return value === 'api' || isRuntimeProviderId(value)
+}
+
+export function isRuntimeModelSelection(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length <= 256 &&
+    [...value].every((char) => {
+      const code = char.charCodeAt(0)
+      return code >= 32 && code !== 127
+    })
+  )
 }

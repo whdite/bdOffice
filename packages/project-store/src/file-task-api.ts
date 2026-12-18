@@ -94,7 +94,7 @@ export interface FileTaskReplies {
   pendingWordParts: string[]
   checkDelivery: string[]
   checkSaved: boolean | undefined
-  finish: void
+  finish: void | import('@genoffice/agent-core').TaskResolution
 }
 export type FileTaskCall = <K extends keyof FileTaskRequests>(
   action: K,

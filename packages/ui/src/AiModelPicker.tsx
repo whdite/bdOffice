@@ -4,6 +4,7 @@ import type { Lang } from '@genoffice/i18n'
 import type { AiSettings } from '@genoffice/ai-provider/browser'
 import {
   aiModelPickerGroups,
+  configuredApiModelGroups,
   aiModelPickerSelection,
   withAiModelSelection,
   type AiModelPickerSelection,
@@ -11,6 +12,15 @@ import {
 import { ProviderLogo } from './provider-logos'
 import { useDismissablePopover } from './popover-dismiss'
 import { AI_MODEL_PICKER_STRINGS } from './strings-ai-model-picker'
+
+declare global {
+  interface Window {
+    officeModelRoutes?: {
+      list(): Promise<{ models: string[]; current?: string }>
+      select(provider: string, model: string): Promise<void>
+    }
+  }
+}
 
 /** Each app's preload exposes these under its own namespace; the panel adapts them. */
 export interface AiModelPickerBridge {
@@ -41,15 +51,28 @@ export function AiModelPicker({
   const [settings, setSettings] = useState<AiSettings | null>(null)
   const [loggedIn, setLoggedIn] = useState(false)
   const [open, setOpen] = useState(false)
+  const [account, setAccount] = useState<{ models: string[]; current?: string }>()
+  const [choosing, setChoosing] = useState(false)
+  const [pickError, setPickError] = useState(false)
+  const [query, setQuery] = useState('')
+  const revision = useRef(0)
+  const zh = lang.startsWith('zh')
+  const routes = typeof window === 'undefined' ? undefined : window.officeModelRoutes
   const [popStyle, setPopStyle] = useState<React.CSSProperties>({})
   const chipRef = useRef<HTMLButtonElement | null>(null)
   const popRef = useRef<HTMLDivElement | null>(null)
 
   // tests render panels without a preload bridge: a throwing getter must not take the panel down
   const refresh = useCallback(() => {
+    const seq = ++revision.current
     Promise.resolve()
       .then(() => bridge.getSettings())
-      .then(setSettings, () => {})
+      .then(
+        (value) => {
+          if (seq === revision.current) setSettings(value)
+        },
+        () => {},
+      )
     Promise.resolve()
       .then(() => bridge.gskLoggedIn?.() ?? false)
       .then(setLoggedIn, () => {})
@@ -75,30 +98,85 @@ export function AiModelPicker({
     inside: () => [chipRef.current, popRef.current],
   })
 
-  const groups = useMemo(
-    () => (settings ? aiModelPickerGroups(settings, loggedIn) : []),
-    [settings, loggedIn],
-  )
+  useEffect(() => {
+    let alive = true
+    if (!open || !routes) return
+    void routes.list().then(
+      (value) => {
+        if (alive) setAccount(value)
+      },
+      () => {
+        if (alive) setAccount(undefined)
+      },
+    )
+    return () => {
+      alive = false
+    }
+  }, [open, settings, routes])
+  const groups = useMemo(() => {
+    if (!settings) return []
+    const available =
+      settings.accountProvider && routes
+        ? configuredApiModelGroups(settings).filter((g) => settings.providers[g.id].model)
+        : aiModelPickerGroups(settings, loggedIn)
+    if (routes && account?.models.length)
+      available.push({
+        id: 'codex',
+        label: 'ChatGPT · ' + (zh ? '账号' : 'Account'),
+        models: account.models,
+      })
+    return available
+  }, [settings, loggedIn, routes, account, zh])
+  const filter = query.trim().toLowerCase()
+  const visible = groups
+    .map((group) => ({
+      ...group,
+      models: group.models.filter(
+        (model) => !filter || (group.label + ' ' + model).toLowerCase().includes(filter),
+      ),
+    }))
+    .filter((group) => group.models.length)
+
   const current = settings ? aiModelPickerSelection(settings) : null
   const sameGroup = (g: { id: string; endpoint?: string | undefined }) =>
-    g.id === current?.provider && (g.id !== 'custom' || g.endpoint === current?.endpoint)
+    settings?.accountProvider
+      ? settings.accountProvider === g.id
+      : g.id === current?.provider && (g.id !== 'custom' || g.endpoint === current?.endpoint)
   const currentUsable = groups.some(sameGroup)
 
   const toggle = () => {
     if (!open) {
+      setQuery('')
+      setPickError(false)
+      setAccount(undefined)
       const rect = chipRef.current?.getBoundingClientRect()
       // the composer sits at the panel bottom: open upwards, pinned to the chip
-      if (rect) setPopStyle({ left: rect.left, bottom: window.innerHeight - rect.top + 6 })
+      if (rect)
+        setPopStyle({
+          left: Math.max(8, Math.min(rect.left, window.innerWidth - 278)),
+          bottom: window.innerHeight - rect.top + 6,
+        })
     }
     setOpen((v) => !v)
   }
 
-  const pick = (sel: AiModelPickerSelection) => {
-    setOpen(false)
-    if (!settings) return
-    const next = withAiModelSelection(settings, sel)
-    setSettings(next)
-    void bridge.setSettings(next).catch(() => {})
+  const pick = async (sel: AiModelPickerSelection) => {
+    if (!settings || choosing) return
+    setChoosing(true)
+    setPickError(false)
+    try {
+      if (routes && (sel.provider === 'codex' || settings.accountProvider)) {
+        await routes.select(sel.provider, sel.model)
+      } else {
+        await bridge.setSettings(withAiModelSelection(settings, sel), settings)
+      }
+      refresh()
+      setOpen(false)
+    } catch {
+      setPickError(true)
+    } finally {
+      setChoosing(false)
+    }
   }
 
   const manage = () => {
@@ -107,13 +185,14 @@ export function AiModelPicker({
   }
 
   if (!settings) return null
+
   const chipText = settings.accountProvider
-    ? settings.accountProvider === 'codex'
-      ? 'ChatGPT'
-      : 'Claude'
-    : currentUsable && current
-      ? current.model || (groups.find(sameGroup)?.label ?? '')
-      : strings.choose
+      ? settings.accountProvider === 'codex'
+        ? ['ChatGPT', settings.accountModel || account?.current].filter(Boolean).join(' · ')
+        : 'Claude'
+      : currentUsable && current
+        ? current.model || (groups.find(sameGroup)?.label ?? '')
+        : strings.choose
 
   return (
     <>
@@ -137,7 +216,9 @@ export function AiModelPicker({
           data-tip={`${strings.title}: ${chipText}`}
           aria-label={`${strings.title}: ${chipText}`}
         >
-          {currentUsable && current && <ProviderLogo id={current.provider} />}
+          {!settings.accountProvider && currentUsable && current && (
+            <ProviderLogo id={current.provider} />
+          )}
           <span className="ai-model-chip-text">{chipText}</span>
           <svg
             className="ai-model-chip-caret"
@@ -164,19 +245,50 @@ export function AiModelPicker({
             aria-label={strings.title}
             style={popStyle}
           >
+            {(groups.reduce((n, g) => n + g.models.length, 0) > 10 || query) && (
+              <input
+                className="ai-quick-filter"
+                type="search"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={zh ? '搜索已选模型' : 'Search selected models'}
+                aria-label={zh ? '搜索已选模型' : 'Search selected models'}
+              />
+            )}
             <div className="ai-model-pop-list">
-              {groups.map((g) => (
+              {!visible.length && (
+                <div className="ai-model-group-head">
+                  {filter
+                    ? zh
+                      ? '没有匹配的模型'
+                      : 'No matches'
+                    : zh
+                      ? '请在设置中勾选模型'
+                      : 'Choose models in Settings'}
+                </div>
+              )}
+              {pickError && (
+                <div role="alert" className="office-effort-error">
+                  {zh ? '切换失败，请检查连接后重试。' : 'Could not switch. Check the connection.'}
+                </div>
+              )}
+              {visible.map((g) => (
                 <div key={g.endpoint ? `${g.id}:${g.endpoint}` : g.id} className="ai-model-group">
                   <div className="ai-model-group-head">
-                    <ProviderLogo id={g.id} />
+                    {g.id !== 'codex' && <ProviderLogo id={g.id} />}
                     <span>{g.label}</span>
                   </div>
                   {(g.models.length > 0 ? g.models : ['']).map((m) => {
-                    const selected = sameGroup(g) && current?.model === m
+                    const selected =
+                      sameGroup(g) &&
+                      (g.id === 'codex'
+                        ? settings.accountModel || account?.current
+                        : current?.model) === m
                     return (
                       <button
                         key={`${g.id}:${g.endpoint ?? ''}:${m}`}
                         type="button"
+                        disabled={choosing}
                         role="option"
                         aria-selected={selected}
                         className={`ai-model-item${selected ? ' selected' : ''}`}

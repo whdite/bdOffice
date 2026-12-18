@@ -133,6 +133,8 @@ export interface ToolExecution {
   imageAlreadyPlaced?: boolean
   /** Host approval denied/cancelled the call; stop tools for this run. */
   denied?: boolean
+  /** This call was never started because an earlier step stopped the batch. */
+  skipped?: boolean
   /** short human-readable label for activity UI */
   summary: string
   /**

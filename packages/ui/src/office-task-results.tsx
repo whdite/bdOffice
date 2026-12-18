@@ -35,6 +35,14 @@ export function officeTaskCopy(lang: string) {
       '操作确认已过期，这次操作未执行。可重试并重新确认。',
       'Approval expired before execution. Retry for a new confirmation.',
     ],
+    task_output_truncated: [
+      '回复达到输出上限。请从中断处继续，已保存的文件仍然保留。',
+      'Output limit reached. Continue from the interruption. Saved files are retained.',
+    ],
+    task_stream_incomplete: [
+      '连接结束时回复尚未确认完整。请核对后继续。',
+      'The connection ended before the response was confirmed. Review before continuing.',
+    ],
     operation_not_completed: [
       '请求中的操作未完成，请核对对话中的原因后重试。',
       'The requested operation did not complete. Review the conversation before retrying.',

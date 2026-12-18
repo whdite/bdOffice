@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { AssistantTaskService } from '../agent-tasks/service'
 import type { WorkspaceAgentRuntime } from '../workspace-agent/service'
 import type { AgentInput } from '../../shared/workspace-agent-api'
+import { taskHash } from '../agent-tasks/assistant-store'
 
 /** Both desktop IPC and the authenticated mobile adapter enter the existing M3 scheduler here. */
 export async function submitAssistantMessage(
@@ -12,13 +13,40 @@ export async function submitAssistantMessage(
   input: AgentInput,
   waitForCompletion: boolean | 'composer' = true,
 ): Promise<{ taskId: string; duplicate: boolean; executionError?: string }> {
-  const question =
-    input.images?.length || input.instructions
-      ? undefined
-      : tasks.store.forSession(sessionId).find(
-          (item) => item.state === 'waiting_user' && item.confirmation?.kind === 'clarification',
-        )
   const requestId = input.requestId ?? randomUUID()
+  const previous = tasks.store.replyReceipt(requestId)
+  if (previous) {
+    if (previous.task.sessionId !== sessionId || previous.digest !== taskHash(input))
+      throw new Error('request_conflict')
+    return { taskId: previous.task.id, duplicate: true }
+  }
+  const question = tasks.store
+    .forSession(sessionId)
+    .find(
+      (item) =>
+        item.entry === 'workspace' &&
+        item.state === 'waiting_user' &&
+        item.confirmation?.kind === 'clarification',
+    )
+  if (question) {
+    const submitted = tasks.store.receiptForRequest(requestId)
+    if (submitted) {
+      if (
+        submitted.task.sessionId !== sessionId ||
+        taskHash(submitted.request.input) !== taskHash(input)
+      )
+        throw new Error('request_conflict')
+      return { taskId: submitted.task.id, duplicate: true }
+    }
+  }
+  if (question && (input.contextId || input.references?.length))
+    await runtime.validateTaskReply(
+      sessionId,
+      input,
+      tasks.bootId,
+      tasks.store.request(question.id).document,
+      tasks.store.plan(question.id).lastTargets,
+    )
   const receipt = question?.confirmation
     ? tasks.answer(
         {
@@ -29,6 +57,7 @@ export async function submitAssistantMessage(
           answer: input.text,
         },
         false,
+        input,
       )
     : tasks.submit({
         requestId,
@@ -50,7 +79,11 @@ export async function submitAssistantMessage(
       }
     } else if (waitForCompletion) {
       const result = await tasks.wait(receipt.task.id)
-      if (result.state === 'failed' && !result.steps.length && result.reason)
+      if (
+        result.state === 'failed' &&
+        result.reason &&
+        (waitForCompletion === 'composer' || !result.steps.length)
+      )
         throw new Error(result.reason)
     }
   } catch (cause) {

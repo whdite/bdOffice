@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { DocumentCheckmark16Regular } from '@fluentui/react-icons'
 import type { AgentRunReview, RunReviewPage } from '../../shared/workspace-agent-api'
 import type {
   ChangeLocation,
@@ -304,6 +305,7 @@ export function RunReviewCard({
   const showSaveSummary = compact && !expanded && run.state === 'completed' && !!run.changes.length
   const allSaved = run.changes.every((change) => change.evidence?.saveState === 'saved')
   const allVerified =
+    (!run.outcome || run.outcome === 'completed') &&
     !run.delivery?.outstanding.length &&
     run.changes.every((change) => change.evidence?.verification === 'passed')
   const canReviewWord = (change: AgentRunReview['changes'][number]) =>
@@ -331,25 +333,59 @@ export function RunReviewCard({
     <div
       className={`workspace-chat-run-review ${run.state}`}
       data-outcome={run.outcome}
+      data-compact={showSaveSummary || undefined}
       data-result-origin={run.historical ? 'imported' : 'local'}
     >
       <div className="workspace-chat-run-head">
         <div>
-          <strong>{title}</strong>
-          <span title={run.changes.map((change) => change.path).join(', ')}>
-            {run.changes.map((change) => change.path.split(/[\\/]/).pop()).join(', ')}
-          </span>
-          {showSaveSummary && (
-            <small>
-              {[
-                allSaved ? copy.saved : copy.save_unknown,
-                allVerified ? (zh ? '已核验' : 'Verified') : copy.unverified,
-              ].join(' · ')}
-            </small>
+          {showSaveSummary ? (
+            <>
+              {run.outcome === 'completed' && allSaved && allVerified ? (
+                <DocumentCheckmark16Regular
+                  className="agent-file-saved"
+                  role="img"
+                  aria-label={zh ? '已保存并核对' : 'Saved and verified'}
+                />
+              ) : (
+                <strong>{title}</strong>
+              )}
+              {word &&
+              onOpen &&
+              word.operation !== 'deleted' &&
+              allSaved &&
+              (!run.historical || word.artifactId) ? (
+                <button
+                  type="button"
+                  className="agent-result-link"
+                  title={word.path}
+                  onClick={() => onOpen(word.path, word.artifactId)}
+                >
+                  {word.path.split(/[\\/]/).pop()}
+                </button>
+              ) : (
+                <span title={run.changes.map((change) => change.path).join('\n')}>
+                  {word
+                    ? word.path.split(/[\\/]/).pop()
+                    : zh
+                      ? run.changes.length + ' 个文件'
+                      : run.changes.length + ' files'}
+                </span>
+              )}
+              {run.outcome === 'completed' && (!allSaved || !allVerified) && (
+                <small>{allSaved ? copy.unverified : copy.save_unknown}</small>
+              )}
+            </>
+          ) : (
+            <>
+              <strong>{title}</strong>
+              <span title={run.changes.map((change) => change.path).join(', ')}>
+                {run.changes.map((change) => change.path.split(/[\\/]/).pop()).join(', ')}
+              </span>
+            </>
           )}
         </div>
         <div className="run-evidence-actions">
-          {compact && word && onWordReview && canReviewWord(word) && (
+          {compact && expanded && word && onWordReview && canReviewWord(word) && (
             <button type="button" onClick={() => onWordReview(run.id, word.path)}>
               {zh ? '审阅修订' : 'Review revisions'}
             </button>
@@ -359,13 +395,15 @@ export function RunReviewCard({
               {expanded ? (zh ? '收起详情' : 'Hide details') : zh ? '查看详情' : 'View details'}
             </button>
           )}
-          <button
-            type="button"
-            disabled={!run.undoable || undoDisabled || undoing}
-            onClick={() => onUndo(run.id)}
-          >
-            {undoing ? chat.undoing : chat.undoRun}
-          </button>
+          {showDetails && (
+            <button
+              type="button"
+              disabled={!run.undoable || undoDisabled || undoing}
+              onClick={() => onUndo(run.id)}
+            >
+              {undoing ? chat.undoing : chat.undoRun}
+            </button>
+          )}
         </div>
       </div>
       {run.undoConflict && <p className="run-evidence-issue">{copy.conflictHelp}</p>}

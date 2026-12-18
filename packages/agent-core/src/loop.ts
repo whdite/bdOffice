@@ -1,4 +1,5 @@
 import type { AgentSessionBudget, AgentSessionSnapshot, AgentSessionPersistence } from './session'
+import { sessionPhaseForTask, taskResultText, type TaskResolution } from './task-resolution'
 import { DEFAULT_MAX_TURNS, AGENT_RUN_TIMEOUT_MS, upgradeStoredSessionBudget } from './session'
 export { DEFAULT_MAX_TURNS, AGENT_RUN_TIMEOUT_MS } from './session'
 import {
@@ -11,6 +12,7 @@ import {
 } from './task-execution'
 import type { AgentSkill, ExecutedToolCall } from './skill'
 import { unverifiedWordParts } from './workspace-word'
+import { briefExcerpt, conversationRequest } from './document-delivery'
 import { withImageWitness } from './generated-image-receipt'
 import {
   editorHarnessPrompt,
@@ -43,6 +45,7 @@ export interface ToolExecutedEvent<TSnapshot> {
 }
 
 export interface AgentRunResult {
+  resolution?: TaskResolution
   waitingForUser?: boolean
   /** final assistant text of the run ('' when cut off) */
   text: string
@@ -70,7 +73,7 @@ export interface AgentLoopEvents<TSnapshot> {
   /** Tokens billed for a model call, including conversation summaries. */
   onUsage?(usage: AgentTokenUsage, source?: 'compaction'): void
   onDone?(result: AgentRunResult): void
-  onError?(error: string): void
+  onError?(error: string, resolution?: TaskResolution): void
 }
 
 /** Context compaction config (budget tracked in UTF-8 bytes rather than message count) */
@@ -179,10 +182,8 @@ const SUMMARIZE_OUTPUT_MAX_BYTES = 8 * 1024
 const STALE_TOOL_KEEP_RECENT = 2
 const STALE_TOOL_OUTPUT_MAX = 1_000
 
-
 /** Cap on consecutive turns whose tool input was all unusable (a turn that executes a call resets it); abort beyond it (keeps the model from burning turns on bad JSON) */
 const MAX_INPUT_PARSE_RETRIES = 3
-
 
 /** Three identical outcomes are enough evidence that the model is cycling rather than progressing. */
 const TOOL_LOOP_REPEAT_LIMIT = 3
@@ -590,7 +591,9 @@ const COMPACT_SUMMARY_HEADER = '[Summary of earlier conversation (auto-compacted
 const COMPACT_SUMMARY_ACK = 'Understood, continuing from the progress so far.'
 
 /** The model-only pair precedes restored history and is absent from live conversation events. */
-export function withoutCompactionPreamble<T extends AgentMessage>(messages: readonly T[]): readonly T[] {
+export function withoutCompactionPreamble<T extends AgentMessage>(
+  messages: readonly T[],
+): readonly T[] {
   const [summary, acknowledgement] = messages
   if (
     summary?.role === 'user' &&
@@ -598,7 +601,8 @@ export function withoutCompactionPreamble<T extends AgentMessage>(messages: read
     acknowledgement?.role === 'assistant' &&
     acknowledgement.text === COMPACT_SUMMARY_ACK &&
     !acknowledgement.toolCalls?.length
-  ) return messages.slice(2)
+  )
+    return messages.slice(2)
   return messages
 }
 
@@ -648,12 +652,13 @@ function mechanicalDigest(dropped: readonly AgentMessage[]): string {
       if (m.text.startsWith(COMPACT_SUMMARY_PREFIX)) {
         earlier.push(m.text.slice(m.text.indexOf('\n') + 1))
       } else {
-        lines.push(`- User: ${m.text.slice(0, 200)}`)
+        lines.push(`- User: ${briefExcerpt(conversationRequest(m.text), 1_000)}`)
       }
     } else if (
       m.role === 'assistant' &&
       m.text &&
       m.text !== COMPACT_SUMMARY_ACK &&
+      m.text !== COMPLETED_VIA_TOOLS_TEXT &&
       !m.toolCalls?.length
     ) {
       lines.push(`  Reply: ${m.text.slice(0, 200)}`)
@@ -661,8 +666,10 @@ function mechanicalDigest(dropped: readonly AgentMessage[]): string {
   }
   // Reserve room for both the existing summary and newly folded turns. Without
   // this, a second offline/failed compaction erases every earlier user goal.
-  const prior = earlier.join('\n').slice(0, lines.length ? 2_000 : 4_000)
-  const recent = lines.join('\n').slice(0, 4_000 - prior.length - (prior ? 1 : 0))
+  const prior = briefExcerpt(earlier.join('\n'), lines.length ? 2_000 : 4_000)
+  const recent = lines.length
+    ? briefExcerpt(lines.join('\n'), 4_000 - prior.length - (prior ? 1 : 0))
+    : ''
   return [prior, recent].filter(Boolean).join('\n') || '(earlier conversation omitted)'
 }
 
@@ -716,10 +723,7 @@ export class AgentLoop<TSnapshot = unknown> {
   /** user message of the in-flight run; a failed run rolls it (and everything after) back out of history */
   private runUserMsg: AgentMessage | null = null
   // Projection metadata belongs to this live Loop, never to persisted messages.
-  private readonly documentContexts = new WeakMap<
-    AgentMessage,
-    DocumentContextSnapshot
-  >()
+  private readonly documentContexts = new WeakMap<AgentMessage, DocumentContextSnapshot>()
   private lastProviderRequestAt = 0
   private isolatedRun = false
   /** usage the provider reported for the turn now streaming (null until it reports) */
@@ -740,7 +744,8 @@ export class AgentLoop<TSnapshot = unknown> {
   private optionalImageFailure = false
   private repeatedErrorCount = 0
   private activeTask: AgentTaskExecution | undefined
-  private taskFinishing = false
+  private resolution: TaskResolution | undefined
+  private taskFinishing: Promise<void | TaskResolution> | undefined
   private taskContinuation = false
   private taskMemoryContext = ''
   private taskTimeLimit: number | undefined
@@ -757,15 +762,20 @@ export class AgentLoop<TSnapshot = unknown> {
           events?.onTurnEnd?.()
         },
         onDone: (result) => {
+          const failure = result.truncated
+            ? this.turnStopReason === 'incomplete_stream'
+              ? 'task_stream_incomplete'
+              : 'task_output_truncated'
+            : this.completionError
           const taskFinish = this.finishTask({
             state: result.waitingForUser
               ? 'waiting_user'
               : result.cancelled
                 ? 'cancelled'
-                : this.completionError
+                : failure
                   ? 'failed'
                   : 'completed',
-            ...(this.completionError ? { error: this.completionError } : {}),
+            ...(failure ? { error: failure } : {}),
             text: result.text,
             ...(result.waitingForUser && this.taskQuestion ? { question: this.taskQuestion } : {}),
           })
@@ -775,7 +785,38 @@ export class AgentLoop<TSnapshot = unknown> {
           }
           const generation = this.generation
           void Promise.resolve(taskFinish)
-            .then(() => this.saveContext(result.cancelled ? 'cancelled' : 'idle'))
+            .then((resolution) => {
+              if (generation !== this.generation) return
+              if (resolution) {
+                this.resolution = resolution
+                const text = taskResultText(
+                  resolution,
+                  result.text,
+                  /[\u3400-\u9fff]/u.test(this.runInstruction),
+                  this.completionError === 'result_not_verified' &&
+                    resolution.reason === 'result_not_verified',
+                )
+                if (text !== result.text) {
+                  const last = this.history.at(-1)
+                  if (last?.role === 'assistant' && !last.toolCalls?.length) last.text = text
+                  events?.onText?.(text)
+                }
+                result = {
+                  ...result,
+                  resolution,
+                  text,
+                  cancelled: resolution.state === 'cancelled' || resolution.state === 'paused',
+                  waitingForUser: resolution.state === 'waiting_user',
+                }
+              }
+              return this.saveContext(
+                resolution
+                  ? sessionPhaseForTask(resolution)
+                  : result.cancelled
+                    ? 'cancelled'
+                    : 'idle',
+              )
+            })
             .then(
               () => {
                 if (generation === this.generation) events?.onDone?.(result)
@@ -795,10 +836,17 @@ export class AgentLoop<TSnapshot = unknown> {
           const generation = this.generation
           void Promise.resolve(taskFinish)
             .catch(() => {})
-            .then(() => this.saveContext('error'))
+            .then((resolution) => {
+              if (generation !== this.generation) return
+              if (resolution) this.resolution = resolution
+              return this.saveContext(resolution ? sessionPhaseForTask(resolution) : 'error')
+            })
             .catch(() => {})
             .finally(() => {
-              if (generation === this.generation) events?.onError?.(error)
+              if (generation === this.generation) {
+                if (this.resolution) events?.onError?.(error, this.resolution)
+                else events?.onError?.(error)
+              }
             })
         },
       },
@@ -812,6 +860,11 @@ export class AgentLoop<TSnapshot = unknown> {
 
   async startNewConversation(): Promise<void> {
     this.reset()
+    const generation = this.generation
+    // Do not let a new chat race the previous task's receipt or save its
+    // first message against the previous conversation owner.
+    if (this.taskFinishing) await this.taskFinishing.catch(() => {})
+    if (generation !== this.generation) return
     try {
       await this.options.persistence?.newConversation?.()
     } catch (error) {
@@ -850,6 +903,7 @@ export class AgentLoop<TSnapshot = unknown> {
       budget: this.budget,
       phase,
       updatedAt: new Date().toISOString(),
+      ...(this.resolution && phase !== 'running' ? { resolution: this.resolution } : {}),
       ...(phase !== 'idle' && this.runInstruction ? { pendingInput: this.runInstruction } : {}),
     }
   }
@@ -890,13 +944,12 @@ export class AgentLoop<TSnapshot = unknown> {
     return value
   }
 
-  private finishTask(result: TaskExecutionEnd): Promise<void> | undefined {
+  private finishTask(result: TaskExecutionEnd): Promise<void | TaskResolution> | undefined {
     const task = this.activeTask
     this.activeTask = undefined
     this.taskMemoryContext = ''
     if (!task) return
-    this.taskFinishing = true
-    return task
+    const pending = task
       .finish(
         result,
         this.taskSnapshot(
@@ -910,12 +963,14 @@ export class AgentLoop<TSnapshot = unknown> {
         ),
       )
       .finally(() => {
-        this.taskFinishing = false
+        if (this.taskFinishing === pending) this.taskFinishing = undefined
       })
+    this.taskFinishing = pending
+    return pending
   }
 
   get busy(): boolean {
-    return this.running || this.taskFinishing
+    return this.running || !!this.taskFinishing
   }
 
   get messages(): readonly AgentMessage[] {
@@ -1001,6 +1056,7 @@ export class AgentLoop<TSnapshot = unknown> {
   /** images: inline attachments for this user turn (vision input; see AgentImage) */
   run(instruction: string, images?: AgentImage[], options?: AgentRunOptions): void {
     if (this.busy || !instruction) return
+    this.resolution = undefined
     this.taskContinuation = false
     this.taskMemoryContext = ''
     this.taskTimeLimit = undefined
@@ -1078,14 +1134,15 @@ export class AgentLoop<TSnapshot = unknown> {
   private foldEarlierDocumentContexts(hasFreshSnapshot: boolean): void {
     const earlier = this.history
       .map((message) => this.documentContexts.get(message))
-      .filter((snapshot): snapshot is DocumentContextSnapshot =>
-        snapshot !== undefined && !snapshot.folded,
+      .filter(
+        (snapshot): snapshot is DocumentContextSnapshot =>
+          snapshot !== undefined && !snapshot.folded,
       )
     if (earlier.length === 0) return
-    const cacheCold = (this.options.now?.() ?? Date.now()) - this.lastProviderRequestAt >= CONTEXT_CACHE_WARM_MS
+    const cacheCold =
+      (this.options.now?.() ?? Date.now()) - this.lastProviderRequestAt >= CONTEXT_CACHE_WARM_MS
     const tooLarge =
-      earlier.reduce((size, snapshot) => size + snapshot.bytes, 0) >
-      STALE_DOCUMENT_CONTEXT_BYTES
+      earlier.reduce((size, snapshot) => size + snapshot.bytes, 0) > STALE_DOCUMENT_CONTEXT_BYTES
     const compacting =
       this.compactionEnabled() && historySize(this.history) > this.compactBudget().maxBytes
     if (!hasFreshSnapshot || cacheCold || tooLarge || compacting) {
@@ -1528,6 +1585,7 @@ export class AgentLoop<TSnapshot = unknown> {
     this.running = false
     this.cancelled = false
     this.history = []
+    this.resolution = undefined
     this.lastProviderRequestAt = 0
     this.runUserMsg = null
   }
@@ -1537,7 +1595,8 @@ export class AgentLoop<TSnapshot = unknown> {
     if (!this.running) return
     const sessionLimit = this.options.runTimeoutMs ?? AGENT_RUN_TIMEOUT_MS
     const taskLimit = this.taskTimeLimit ?? 0
-    const timeoutMs = sessionLimit && taskLimit ? Math.min(sessionLimit, taskLimit) : sessionLimit || taskLimit
+    const timeoutMs =
+      sessionLimit && taskLimit ? Math.min(sessionLimit, taskLimit) : sessionLimit || taskLimit
     if (timeoutMs <= 0) return
     const remaining = timeoutMs - (Date.now() - this.runStartedAt)
     if (remaining <= 0) {
@@ -1748,6 +1807,8 @@ export class AgentLoop<TSnapshot = unknown> {
   private startProviderTurn(retriesUsed = 0, modelCallId?: string): void {
     const generation = this.generation
     this.discardStreamingText()
+    // Retain the visible prefix while waiting, discard it only when a real retry starts.
+    if (retriesUsed && this.turnText) this.options.events?.onText?.('')
     // a tool turn is ending here: fold its usage into the run total before the new turn resets it
     this.mergeRunUsage()
     this.turnText = ''
@@ -1888,8 +1949,24 @@ export class AgentLoop<TSnapshot = unknown> {
               })
               this.turns++
               this.finalizing = this.observeToolOutcome(call, execution)
-              if (this.turns >= this.toolTurnLimit)
-                this.finalizing ??= 'turn-limit'
+              if (
+                !this.finalizing &&
+                !execution.isError &&
+                this.recordAndDetectTurnCycle(
+                  [call],
+                  [{ id: call.id, name: call.name, output: execution.output }],
+                  !!execution.mutated,
+                )
+              )
+                this.finalizing = 'repeated-tool'
+              this.allErrorTurns = execution.isError ? this.allErrorTurns + 1 : 0
+              if (this.allErrorTurns >= MAX_ALL_ERROR_TURNS) this.finalizing ??= 'repeated-error'
+              if (execution.mutated) this.resetReads()
+              else if (!execution.externalEffect && this.redundantRead(call, execution.output)) {
+                if (++this.redundantReadTurns >= MAX_REDUNDANT_READ_TURNS)
+                  this.finalizing ??= 'repeated-tool'
+              } else this.redundantReadTurns = 0
+              if (this.turns >= this.toolTurnLimit) this.finalizing ??= 'turn-limit'
               this.squashStaleToolOutputs()
               this.options.events?.onTurnEnd?.()
               if (this.taskQuestion) {
@@ -2062,11 +2139,7 @@ export class AgentLoop<TSnapshot = unknown> {
       if (generation !== this.generation || this.cancelled) return
       this.completionError = undefined
       if (missing.length && !this.executedCalls.some((call) => call.denied)) {
-        if (
-          !this.finalizing &&
-          !this.partRetryUsed &&
-          this.turns < this.toolTurnLimit
-        ) {
+        if (!this.finalizing && !this.partRetryUsed && this.turns < this.toolTurnLimit) {
           this.partRetryUsed = true
           this.appendResponseCheck(
             'Read back each changed Word part in the same document. Use get_document_context for headers, footers or sections, list_styles for style properties, and the named reader for notes, comments or revisions. Check these values: ' +
@@ -2115,6 +2188,7 @@ export class AgentLoop<TSnapshot = unknown> {
           return
         }
         saveUnconfirmed = true
+        if (this.activeTask) this.completionError = 'result_not_verified'
         this.turnText = /[\u3400-\u9fff]/u.test(this.runInstruction)
           ? '当前版本尚未取得保存回执。'
           : 'Saving the current version was not confirmed.'
@@ -2181,10 +2255,7 @@ export class AgentLoop<TSnapshot = unknown> {
           )
         : null
       if (issue) {
-        if (
-          this.editorVerifyRetries < 2 &&
-          this.turns < this.toolTurnLimit
-        ) {
+        if (this.editorVerifyRetries < 2 && this.turns < this.toolTurnLimit) {
           this.editorVerifyRetries++
           this.appendResponseCheck(issue.correction)
           this.startTurn()
@@ -2198,18 +2269,23 @@ export class AgentLoop<TSnapshot = unknown> {
       // snapshot copy: the live array keeps growing if the corrective turn
       // runs more tools, and the hook must see the state at check time
       const correction =
-        (!this.verifyRetryUsed || this.recheckVerifiedFallback) && this.turnText && skill.verifyResponse
+        (!this.verifyRetryUsed || this.recheckVerifiedFallback) &&
+        this.turnText &&
+        skill.verifyResponse
           ? skill.verifyResponse(this.turnText, [...this.executedCalls])
           : null
       // turns counts completed tool rounds; the text under review is the
       // current provider turn. A verified fallback can finish at the budget.
       if (
-        correction && !this.verifyRetryUsed &&
+        correction &&
+        !this.verifyRetryUsed &&
         (typeof correction === 'string' || this.turns + 1 < this.toolTurnLimit)
       ) {
         this.verifyRetryUsed = true
         this.recheckVerifiedFallback = typeof correction !== 'string'
-        this.appendResponseCheck(typeof correction === 'string' ? correction : correction.correction)
+        this.appendResponseCheck(
+          typeof correction === 'string' ? correction : correction.correction,
+        )
         // No onTurnEnd here: UIs use it to seal the current assistant bubble,
         // which would keep the rejected claim visible. Without it, the
         // corrective turn's cumulative onText overwrites the bubble in place.
@@ -2291,7 +2367,10 @@ export class AgentLoop<TSnapshot = unknown> {
         cancelled: this.cancelled,
         turnLimit: this.finalizing === 'turn-limit',
         // set only when true so exact-shape consumers/tests stay unaffected
-        ...(this.turnStopReason === 'max_tokens' && !this.cancelled ? { truncated: true } : {}),
+        ...((this.turnStopReason === 'max_tokens' || this.turnStopReason === 'incomplete_stream') &&
+        !this.cancelled
+          ? { truncated: true }
+          : {}),
         ...(this.runUsage ? { usage: this.runUsage } : {}),
       })
       return
@@ -2352,6 +2431,7 @@ export class AgentLoop<TSnapshot = unknown> {
         const execution: ToolExecution = {
           output,
           isError: true,
+          skipped: true,
           summary: call.name,
         }
         results.push({ id: call.id, name: call.name, output, isError: true })
@@ -2406,21 +2486,7 @@ export class AgentLoop<TSnapshot = unknown> {
         this.mutationSeen = true
         turnMutated = true
       } else if (!execution.externalEffect) {
-        const inSig = `${call.name}\0${JSON.stringify(call.input)}`
-        const outHash = hashString(execution.output)
-        const outSig = `${call.name}\0${outHash}`
-        const seen = this.readInputCounts.get(inSig) ?? 0
-        // the same query a third time is a loop even when the results keep
-        // shuffling (web search churn); one repeat stays free for poll-style tools
-        if (
-          this.readOutputs.get(inSig) === outHash ||
-          this.readOutputSigs.has(outSig) ||
-          seen >= REPEATED_INPUT_FREE_CALLS
-        )
-          redundantRead = true
-        this.readInputCounts.set(inSig, seen + 1)
-        this.readOutputs.set(inSig, outHash)
-        this.readOutputSigs.add(outSig)
+        if (this.redundantRead(call, execution.output)) redundantRead = true
       }
       results.push({
         id: call.id,
@@ -2446,7 +2512,9 @@ export class AgentLoop<TSnapshot = unknown> {
         loopBreak = {
           reason,
           toolName: call.name,
-          ...(reason === 'repeated-tool' ? { repeats: this.repeatedOutcomeCount, cycleLength: 1 } : {}),
+          ...(reason === 'repeated-tool'
+            ? { repeats: this.repeatedOutcomeCount, cycleLength: 1 }
+            : {}),
         }
       }
     }
@@ -2462,10 +2530,7 @@ export class AgentLoop<TSnapshot = unknown> {
       }
     }
     if (turnMutated) {
-      this.readOutputs.clear()
-      this.readOutputSigs.clear()
-      this.readInputCounts.clear()
-      this.redundantReadTurns = 0
+      this.resetReads()
     } else if (redundantRead) {
       if (++this.redundantReadTurns === REDUNDANT_READ_NUDGE_TURNS) {
         const last = results[results.length - 1]!
@@ -2655,7 +2720,9 @@ export class AgentLoop<TSnapshot = unknown> {
     this.executedCalls.push({
       name: call.name,
       ok: !execution.isError,
-      ...(!execution.isError && execution.webSourceUrls?.length ? { webSourceUrls: execution.webSourceUrls } : {}),
+      ...(!execution.isError && execution.webSourceUrls?.length
+        ? { webSourceUrls: execution.webSourceUrls }
+        : {}),
       ...(execution.mutated ? { mutated: true } : {}),
       ...(execution.externalEffect ? { externalEffect: execution.externalEffect } : {}),
       ...(execution.imageAlreadyPlaced ? { placedImage: true } : {}),
@@ -2824,6 +2891,28 @@ export class AgentLoop<TSnapshot = unknown> {
         permit,
       }
     }
+  }
+
+  private resetReads(): void {
+    this.readOutputs.clear()
+    this.readOutputSigs.clear()
+    this.readInputCounts.clear()
+    this.redundantReadTurns = 0
+  }
+
+  private redundantRead(call: AgentToolCall, output: string): boolean {
+    const input = `${call.name}\0${canonicalJson(call.input)}`
+    const hash = hashString(output)
+    const signature = `${call.name}\0${hash}`
+    const count = this.readInputCounts.get(input) ?? 0
+    const redundant =
+      this.readOutputs.get(input) === hash ||
+      this.readOutputSigs.has(signature) ||
+      count >= REPEATED_INPUT_FREE_CALLS
+    this.readInputCounts.set(input, count + 1)
+    this.readOutputs.set(input, hash)
+    this.readOutputSigs.add(signature)
+    return redundant
   }
 
   private observeToolOutcome(

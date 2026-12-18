@@ -34,6 +34,10 @@ import {
   sessionBudget,
   upgradeStoredSessionBudget,
   withoutCompactionPreamble,
+  briefExcerpt,
+  conversationRequest,
+  COMPLETED_VIA_TOOLS_TEXT,
+  type TaskResolution,
   type AgentMessage,
   type AgentSessionBudget,
   type AgentSessionSnapshot,
@@ -133,6 +137,48 @@ export function normalizeSessionBudget(
   }
   return stored && v.limitsVersion !== 2 ? upgradeStoredSessionBudget(budget) : { ...budget, limitsVersion: 2 }
 }
+const sessionPhases = [
+  'idle',
+  'running',
+  'cancelled',
+  'error',
+  'interrupted',
+  'waiting_user',
+  'paused',
+]
+
+/** A display-only history projection. Current artifacts always require fresh host evidence. */
+function normalizedResolution(value: unknown): TaskResolution | undefined {
+  if (!value || typeof value !== 'object') return
+  const row = record(value)
+  if (
+    typeof row.taskId !== 'string' ||
+    !/^[a-zA-Z0-9_-]{1,128}$/.test(row.taskId) ||
+    typeof row.revision !== 'number' ||
+    !Number.isSafeInteger(row.revision) ||
+    !['completed', 'failed', 'cancelled', 'waiting_user', 'paused', 'interrupted'].includes(
+      String(row.state),
+    )
+  )
+    return
+  const names = (raw: unknown) =>
+    Array.isArray(raw)
+      ? raw
+          .filter((s): s is string => typeof s === 'string')
+          .slice(0, 64)
+          .map((s) => s.replace(/[\r\n]/g, ' ').slice(0, 256))
+      : []
+  return {
+    taskId: row.taskId,
+    revision: row.revision,
+    state: row.state as TaskResolution['state'],
+    ...(typeof row.reason === 'string' ? { reason: row.reason.slice(0, 100) } : {}),
+    ...(typeof row.question === 'string' ? { question: row.question.slice(0, 1000) } : {}),
+    savedFiles: names(row.savedFiles),
+    pendingFiles: names(row.pendingFiles),
+  }
+}
+
 export function normalizeSessionContext(
   value: unknown,
   kind: ManagedSessionKind,
@@ -185,12 +231,14 @@ export function normalizeSessionContext(
         throw new Error('Invalid tool result history.')
     } else throw new Error('Unsupported conversation role.')
   }
-  const phase = ['idle', 'running', 'cancelled', 'error', 'interrupted'].includes(String(v.phase))
+  const phase = sessionPhases.includes(String(v.phase))
     ? (v.phase as AgentSessionSnapshot['phase'])
     : 'idle'
+  const resolution = normalizedResolution(v.resolution)
   return {
     version: 1,
     messages,
+    ...(resolution ? { resolution } : {}),
     budget: normalizeSessionBudget(v.budget, kind, stored),
     phase,
     updatedAt: now(),
@@ -252,21 +300,42 @@ function redacted(text: string): string {
     .replace(/\b(?:sk-[A-Za-z0-9_-]{12,}|Bearer\s+[A-Za-z0-9._-]{12,})\b/g, '[credential omitted]')
     .replace(/((?:api[_ -]?key|password|access[_ -]?token)\s*[:=]\s*)[^\s,;]+/gi, '$1[omitted]')
 }
+function noteText(m: Extract<AgentMessage, { role: 'user' | 'assistant' }>): string {
+  const text = stripMemoryContextEcho(m.text)
+  return m.role === 'user'
+    ? conversationRequest(text)
+    : text === COMPLETED_VIA_TOOLS_TEXT
+      ? ''
+      : text
+}
+
 function generatedSummary(meta: ManagedSessionMeta, ctx: AgentSessionSnapshot): string {
   ctx = {
     ...ctx,
     messages: withoutCompactionPreamble(ctx.messages).map((message) =>
       message.role === 'user' || message.role === 'assistant'
-        ? { ...message, text: stripMemoryContextEcho(message.text) }
+        ? { ...message, text: noteText(message) }
         : message,
     ),
   }
   const user = ctx.messages.filter(
     (m): m is Extract<AgentMessage, { role: 'user' }> => m.role === 'user',
   )
+  const receipt = ctx.resolution
   const answers = ctx.messages.filter(
-    (m): m is Extract<AgentMessage, { role: 'assistant' }> =>
-      m.role === 'assistant' && !m.toolCalls?.length,
+    (m, index): m is Extract<AgentMessage, { role: 'assistant' }> => {
+      if (m.role !== 'assistant' || m.toolCalls?.length || !m.text.trim()) return false
+      const previous = ctx.messages[index - 1]
+      if (
+        previous?.role === 'tool' &&
+        previous.results.some((r) => r.name === 'task.ask_user' && !r.isError)
+      )
+        return false
+      return !(
+        index === ctx.messages.length - 1 &&
+        (ctx.phase !== 'idle' || (receipt && receipt.state !== 'completed'))
+      )
+    },
   )
   const body = [
     `# ${meta.title}`,
@@ -282,8 +351,26 @@ function generatedSummary(meta: ManagedSessionMeta, ctx: AgentSessionSnapshot): 
     ...user
       .filter((m) => !m.text.startsWith('[Summary of earlier conversation'))
       .slice(-5)
-      .map((m) => `- ${m.text.slice(0, 1000)}`),
-    ...(ctx.pendingInput ? ['', '## Unfinished request', ctx.pendingInput.slice(0, 3000)] : []),
+      .map((m) => `- ${briefExcerpt(m.text, 1000)}`),
+    ...(receipt
+      ? [
+          '',
+          '## Last task',
+          [receipt.state, receipt.reason].filter(Boolean).join(' · '),
+          ...receipt.savedFiles
+            .slice(0, 12)
+            .map((name) => '- Saved and verified at the time · ' + name),
+          ...receipt.pendingFiles.slice(0, 12).map((name) => '- Delivery unconfirmed · ' + name),
+        ]
+      : []),
+    ...(ctx.pendingInput || receipt?.question
+      ? [
+          '',
+          '## Unfinished request',
+          ...(ctx.pendingInput ? [briefExcerpt(conversationRequest(ctx.pendingInput), 3000)] : []),
+          ...(receipt?.question ? [receipt.question] : []),
+        ]
+      : []),
     '',
     '## Reported outcomes',
     ...answers.slice(-3).map((m) => `- ${m.text.slice(0, 1500)}`),
@@ -428,7 +515,7 @@ export class ManagedSessionStore {
         !value.projects[id(meta.projectId)] ||
         !['workspace', 'file', 'home'].includes(meta.kind) ||
         !['active', 'archived', 'trashed'].includes(meta.state) ||
-        !['idle', 'running', 'cancelled', 'error', 'interrupted'].includes(meta.phase) ||
+        !sessionPhases.includes(meta.phase) ||
         typeof meta.title !== 'string' ||
         typeof meta.updatedAt !== 'string' ||
         !Number.isSafeInteger(meta.revision)
@@ -1034,7 +1121,7 @@ export class ManagedSessionStore {
     const recentMemory = redacted(
       withoutCompactionPreamble(context.messages)
         .filter((m) => m.role !== 'tool')
-        .map((m) => stripMemoryContextEcho(m.text))
+        .map(noteText)
         .join('\n'),
     ).slice(-1200)
     next.memoryPreview = manual

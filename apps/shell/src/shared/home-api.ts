@@ -569,7 +569,7 @@ export interface HomeApi {
     model: string,
     effort: import('@genoffice/ai-provider/browser').EffortPreference,
   ): Promise<RuntimeProvidersSnapshot>
-  selectRuntimeModel(id: RuntimeProviderId, model: string): Promise<RuntimeProvidersSnapshot>
+  selectRuntimeModel(id: RuntimeProviderId, model: string, enabledModels?: string[]): Promise<RuntimeProvidersSnapshot>
   getRuntimeProviders(includeLimits?: boolean): Promise<RuntimeProvidersSnapshot>
   /** Install when needed, open official OAuth, then select the ready runtime. */
   connectRuntimeProvider(id: RuntimeProviderId): Promise<RuntimeProvidersSnapshot>

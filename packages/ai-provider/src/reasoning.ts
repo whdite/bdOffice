@@ -1,7 +1,7 @@
 /**
  * The absence of a preference always preserves the provider's original wire
  * settings. In particular, "auto" and an explicit "none" are different.
- * Extra Codex levels are only valid when advertised by the local account.
+ * Nonstandard levels require an explicit capability from the selected model.
  */
 export const REASONING_LEVELS = [
   'none',
@@ -22,6 +22,7 @@ export type ReasoningCatalog = Record<
   { levels: ReasoningLevel[]; defaultEffort?: ReasoningLevel }
 >
 export interface ModelPreference {
+  resolvedEffort?: ReasoningLevel | null | undefined
   model: string
   reasoningEfforts?: EffortMap | undefined
 }
@@ -60,6 +61,101 @@ export function setModelEffort(
   if (effort !== 'auto') next[config.model] = effort
   return normalizeEfforts(next)
 }
+function fields(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+/** Empty lists explicitly disable the control. Missing metadata allows protocol fallback. */
+export function advertisedReasoning(
+  row: Record<string, unknown>,
+): ReasoningCatalog[string] | undefined {
+  const caps = fields(row.capabilities)
+  const reasoning = fields(row.reasoning ?? caps.reasoning)
+  const effort = fields(
+    row.reasoning_effort ??
+      caps.reasoning_effort ??
+      reasoning.effort ??
+      caps.effort ??
+      fields(row.supported_parameters).reasoning_effort,
+  )
+  const thinking = fields(row.thinking ?? caps.thinking)
+  if (
+    [
+      row.reasoning,
+      row.reasoning_effort,
+      row.supports_reasoning,
+      row.supportsReasoning,
+      caps.reasoning,
+      caps.reasoning_effort,
+      caps.effort,
+      effort.supported,
+      reasoning.supported,
+      thinking.supported,
+    ].includes(false)
+  )
+    return { levels: [] }
+  const values = [
+    row.supportedReasoningEfforts,
+    row.supported_reasoning_efforts,
+    row.reasoning_efforts,
+    row.reasoning_levels,
+    row.reasoningEfforts,
+    row.supportedThinkingLevels,
+    row.supported_thinking_levels,
+    row.thinking_levels,
+    caps.supportedReasoningEfforts,
+    caps.supported_reasoning_efforts,
+    caps.reasoning_efforts,
+    caps.reasoning_levels,
+    reasoning.levels,
+    reasoning.efforts,
+    reasoning.supported_efforts,
+    reasoning.supportedEfforts,
+    reasoning.supportedReasoningEfforts,
+    reasoning.supported_reasoning_efforts,
+    reasoning.effort,
+    effort.enum,
+    effort.levels,
+    effort.values,
+    thinking.levels,
+    thinking.thinkingLevels,
+    row.reasoning_effort,
+    caps.reasoning_effort,
+    caps.effort,
+    row.reasoning,
+    caps.reasoning,
+  ].find(Array.isArray)
+  const flags = REASONING_LEVELS.filter((key) => Object.hasOwn(effort, key))
+  if (!values && !flags.length) return
+  const read = (v: unknown) => {
+    const item = fields(v)
+    const id =
+      item.reasoningEffort ?? item.reasoning_effort ?? item.effort ?? item.value ?? item.level ?? v
+    return typeof id === 'string' ? id.trim().toLowerCase() : undefined
+  }
+  const levels = values
+    ? [...new Set(values.map(read).filter(isReasoningLevel))]
+    : flags.filter((key) => effort[key] === true || fields(effort[key]).supported === true)
+  const defaultEffort = read(
+    row.defaultReasoningEffort ??
+      row.default_reasoning_effort ??
+      row.defaultThinkingLevel ??
+      row.default_thinking_level ??
+      reasoning.defaultEffort ??
+      reasoning.default_effort ??
+      reasoning.default ??
+      caps.default_reasoning_effort ??
+      effort.default ??
+      thinking.default,
+  )
+  return {
+    levels,
+    ...(isReasoningLevel(defaultEffort) && levels.includes(defaultEffort) ? { defaultEffort } : {}),
+  }
+}
+
 const basic: ReasoningLevel[] = ['low', 'medium', 'high']
 /** Conservative protocol-specific fallback. Do not infer new capabilities
  * from an arbitrary model name or silently increase a chosen budget. */
@@ -111,7 +207,7 @@ export function apiEfforts(provider: string, model: string): ReasoningLevel[] {
 
 export function accountEfforts(model: string, catalog?: ReasoningCatalog): ReasoningLevel[] {
   const actual = catalog?.[model]
-  return actual?.levels ?? apiEfforts('codex', model)
+  return actual?.levels ?? []
 }
 export function effectiveReasoning(
   config: ModelPreference,
@@ -125,7 +221,10 @@ export function compatibleReasoning(
   provider: string,
   config: ModelPreference,
 ): Record<string, unknown> | undefined {
-  const effort = effectiveReasoning(config, apiEfforts(provider, config.model))
+  const effort =
+    config.resolvedEffort === undefined
+      ? effectiveReasoning(config, apiEfforts(provider, config.model))
+      : config.resolvedEffort
   if (!effort) return
   if (provider === 'deepseek')
     return effort === 'none'
@@ -137,10 +236,13 @@ export function protocolReasoning(
   protocol: 'responses' | 'anthropic' | 'gemini',
   config: ModelPreference,
 ) {
-  const effort = effectiveReasoning(
-    config,
-    apiEfforts(protocol === 'responses' ? 'openai' : protocol, config.model),
-  )
+  const effort =
+    config.resolvedEffort !== undefined
+      ? config.resolvedEffort
+      : effectiveReasoning(
+          config,
+          apiEfforts(protocol === 'responses' ? 'openai' : protocol, config.model),
+        )
   if (!effort) return {}
   if (protocol === 'responses') return { reasoning: { effort } }
   if (protocol === 'anthropic') return { output_config: { effort } }

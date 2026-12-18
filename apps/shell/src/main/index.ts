@@ -1,3 +1,4 @@
+import { quickModel } from './runtime-providers/quick-model'
 import { accountEfforts, isReasoningLevel } from '@genoffice/ai-provider/browser'
 import { desktopPresentation, rememberRelease, saveDesktopPalette } from './desktop-presentation'
 import { sessionStoreFor } from '@genoffice/project-store'
@@ -6206,11 +6207,38 @@ function registerHomeIpc(): void {
       return getRuntimeProviderManager().selectEffort(id, model, effort)
     },
   )
-  ipcMain.handle(RUNTIME_PROVIDER_CHANNELS.selectModel, (event, id: unknown, model: unknown) => {
-    assertWorkspaceAgentSender(event.sender)
-    if (id !== 'codex' || !validModel(model)) throw new Error('Invalid account model.')
-    return getRuntimeProviderManager().selectModel(id, model)
-  })
+  ipcMain.handle(
+    RUNTIME_PROVIDER_CHANNELS.selectModel,
+    (event, id: unknown, model: unknown, enabled?: unknown) => {
+      assertWorkspaceAgentSender(event.sender)
+      if (!isRuntimeProviderId(id) || !validModel(model))
+        throw new Error('Invalid Runtime model.')
+      if (
+        enabled !== undefined &&
+        (!Array.isArray(enabled) ||
+          enabled.length > 1000 ||
+          enabled.some((v) => !v || !validModel(v)))
+      )
+        throw new Error('Invalid account model selection.')
+      return getRuntimeProviderManager().selectModel(id, model, enabled as string[] | undefined)
+    },
+  )
+
+  ipcMain.handle('ai:quick-model', (event, pick?: unknown) =>
+    quickModel(
+      {
+        manager: getRuntimeProviderManager(),
+        readSettings: readWorkspaceAiSettings,
+        saveSettings: saveAiSettings,
+        checkSender() {
+          if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid model sender.')
+          if (!taskEditor(event.sender)) assertWorkspaceAgentSender(event.sender)
+        },
+      },
+      pick,
+    ),
+  )
+
   ipcMain.handle('ai:account-effort', async (event, update?: unknown) => {
     if (event.senderFrame !== event.sender.mainFrame) throw new Error('Invalid frame.')
     if (taskEditor(event.sender)?.kind !== 'slides') assertWorkspaceAgentSender(event.sender)

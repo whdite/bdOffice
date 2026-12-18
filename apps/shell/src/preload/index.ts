@@ -820,8 +820,8 @@ const homeApi: HomeApi = {
   accountEffort: (update) => ipcRenderer.invoke('ai:account-effort', update),
   selectRuntimeEffort: (id, model, effort) =>
     ipcRenderer.invoke(RUNTIME_PROVIDER_CHANNELS.selectEffort, id, model, effort),
-  selectRuntimeModel: (id, model) =>
-    ipcRenderer.invoke(RUNTIME_PROVIDER_CHANNELS.selectModel, id, model),
+  selectRuntimeModel: (id, model, enabledModels) =>
+    ipcRenderer.invoke(RUNTIME_PROVIDER_CHANNELS.selectModel, id, model, enabledModels),
   async getRuntimeProviders(includeLimits) {
     return (await ipcRenderer.invoke(
       RUNTIME_PROVIDER_CHANNELS.snapshot, includeLimits === true,
@@ -1247,6 +1247,11 @@ const projectApi: ProjectApi = {
 }
 
 contextBridge.exposeInMainWorld('projectApi', projectApi)
+contextBridge.exposeInMainWorld('officeModelRoutes', {
+  list: () => ipcRenderer.invoke('ai:quick-model'),
+  select: (provider: string, model: string) =>
+    ipcRenderer.invoke('ai:quick-model', { provider, model }),
+})
 
 const integrationsApi: IntegrationsApi = {
   installCli: () => ipcRenderer.invoke(INTEGRATIONS_CHANNELS.installCli),

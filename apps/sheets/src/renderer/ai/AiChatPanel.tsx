@@ -172,7 +172,7 @@ export function AiChatPanel({
   /** a queued message is ready to run: return false to keep it queued (panel busy some other way) */
   readonly onSendQueued?: (instruction: string, attachments: readonly AttachmentMeta[]) => boolean
   readonly onStop: () => void
-  readonly onNewChat: () => void
+  readonly onNewChat: () => void | Promise<void>
   readonly onUndo: (steps: number) => void
   /** A1 notation of the range this run is scoped to, or null when there is no
    *  scope — a resting single-cell selection carries no intent worth showing,
@@ -191,6 +191,7 @@ export function AiChatPanel({
   readonly onCollapse: () => void
 }): React.JSX.Element {
   const { t, lang } = useI18n()
+  const [switchingChat, setSwitchingChat] = useState(false)
   /** messages queued while a reply runs; the pump re-sends them through onSend on settle */
   const msgQueue = useChatRunQueue<readonly AttachmentMeta[]>({
     busy: aiBusy,
@@ -366,7 +367,7 @@ export function AiChatPanel({
     )
   }
 
-  const canSend = prompt.trim().length > 0 && !aiBusy
+  const canSend = prompt.trim().length > 0 && !aiBusy && !switchingChat
 
   /** [B12](sheetnav://B12) links in answers jump the grid to the cited range */
   const citationNav = { scheme: SHEET_NAV_SCHEME, onNavigate: onCitation }
@@ -457,9 +458,16 @@ export function AiChatPanel({
           {(chat.length > 0 || historicChat.length > 0) && (
             <button
               className="ai-header-btn"
-              onClick={() => {
+              disabled={switchingChat}
+              onClick={async () => {
+                if (switchingChat) return
                 msgQueue.clear()
-                onNewChat()
+                setSwitchingChat(true)
+                try {
+                  await onNewChat()
+                } finally {
+                  setSwitchingChat(false)
+                }
               }}
               data-tip={t('aiNewChat')}
               aria-label={t('aiNewChat')}
@@ -636,7 +644,12 @@ export function AiChatPanel({
         )}
       </div>
 
-      <div className="ai-composer">
+      <fieldset
+        className="ai-composer"
+        disabled={switchingChat}
+        aria-busy={switchingChat}
+        style={{ minWidth: 0, margin: 0, border: 0 }}
+      >
         {attachNotice && <div className="ai-attach-notice">{attachNotice}</div>}
         <EditorToolApproval />
         <AiComposer
@@ -799,7 +812,7 @@ export function AiChatPanel({
           }}
           onPasteFiles={onPasteFiles}
         />
-      </div>
+      </fieldset>
     </aside>
   )
 }

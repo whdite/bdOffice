@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  apiEfforts,
+  modelReasoning,
   effortFor,
   isReasoningLevel,
   setModelEffort,
@@ -28,7 +28,8 @@ export interface ReasoningControlProps {
   value: EffortPreference
   levels: ReasoningLevel[]
   model: string
-  defaultEffort?: ReasoningLevel
+  source?: 'catalog' | 'fallback'
+  defaultEffort?: ReasoningLevel | undefined
   disabled?: boolean
   compact?: boolean
   onChange: (value: EffortPreference) => void
@@ -39,6 +40,7 @@ export function ReasoningControl({
   levels,
   model,
   defaultEffort,
+  source,
   disabled,
   compact,
   onChange,
@@ -68,7 +70,13 @@ export function ReasoningControl({
       ) : (
         <span className="set-field-text">
           <span className="set-field-label">{title}</span>
-          <span className="set-field-desc">{help}</span>
+          <span className="set-field-desc">
+            {supported && source === 'fallback'
+              ? zh
+                ? '上游未列出档位，采用兼容设置。'
+                : 'Using compatible levels because the upstream list omitted them.'
+              : help}
+          </span>
         </span>
       )}
       <select
@@ -82,7 +90,7 @@ export function ReasoningControl({
       >
         <option value="auto">
           {label('auto')}
-          {!compact && defaultEffort ? ' · ' + label(defaultEffort) : ''}
+          {defaultEffort ? ' · ' + label(defaultEffort) : ''}
         </option>
         {levels.map((level) => (
           <option value={level} key={level}>
@@ -151,7 +159,8 @@ export function ComposerEffort({
   if ((settings.accountProvider && !codex) || (codex && !account) || (!codex && !config))
     return null
   const model = codex ? account!.model : config.model
-  const levels = codex ? account!.levels : apiEfforts(provider, model)
+  const info = codex ? account! : modelReasoning(provider, config)
+  const levels = info.levels
   const choose = async (effort: EffortPreference) => {
     if (busy) return
     setBusy(true)
@@ -197,6 +206,7 @@ export function ComposerEffort({
         model={model}
         value={codex ? account!.value : effortFor(config)}
         levels={levels}
+        defaultEffort={info.defaultEffort}
         disabled={busy}
         onChange={(v) => void choose(v)}
       />

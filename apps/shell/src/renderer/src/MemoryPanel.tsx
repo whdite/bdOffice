@@ -4,6 +4,7 @@ import { WorkspaceMarkdown } from './WorkspaceMarkdown'
 import { OutcomeMemoryList } from './OutcomeMemoryList'
 import { DogIllustration } from './DogIllustration'
 import { stripMemoryContextEcho } from '@genoffice/project-store/browser'
+import { officeTaskCopy } from '@genoffice/ui'
 import { SessionMutationDraft, sessionMutationError } from './session-mutations'
 import { FileBadge } from './file-badge'
 import chatIcon from './assets/chat-icon.svg'
@@ -17,12 +18,29 @@ export function readableMemory(view: SessionView, zh: boolean): string {
 }
 function readableGeneratedMemory(markdown: string, zh: boolean): string {
   // The generated note also stores recovery metadata, which belongs in advanced management.
+  const task = officeTaskCopy(zh ? 'zh' : 'en')
   return stripMemoryContextEcho(markdown)
     .split('## Budget')[0]!
     .split(/(?=^## )/m)
     .slice(1)
-    .filter((section) => !section.startsWith('## Earlier context'))
+    .filter(
+      (section) =>
+        !section.startsWith('## Earlier context') &&
+        !/^## (?:Recent requests|Reported outcomes)\s*$/u.test(section),
+    )
     .join('')
+    .replace(
+      /^## Last task\n([a-z_]+)(?: · ([a-z_]+))?$/mu,
+      (_line, state: string, reason?: string) =>
+        [zh ? '上次任务' : 'Last task', task.status(state), task.reason(reason)]
+          .filter(Boolean)
+          .join(' · '),
+    )
+    .replace(
+      /^- Saved and verified at the time · /gmu,
+      zh ? '- 当时已保存并核对 · ' : '- Saved and verified at the time · ',
+    )
+    .replace(/^- Delivery unconfirmed · /gmu, zh ? '- 交付待核对 · ' : '- Delivery unconfirmed · ')
     .replace('## Recent requests', zh ? '你提出的需求' : 'Your requests')
     .replace('## Unfinished request', zh ? '尚未完成的需求' : 'Unfinished request')
     .replace(

@@ -20,6 +20,8 @@ export { embeddingRaster } from './embedded-raster'
 export { finishImageTool, isGeneratedAssetUrl, IMAGE_VARIATION } from './generated-image-receipt'
 export {
   deliveryInstruction,
+  conversationRequest,
+  briefExcerpt,
   DOCUMENT_DELIVERY_GUIDE,
   wordBriefForFile,
   wordPageLimit,
@@ -135,6 +137,7 @@ export type {
   AgentSessionPersistence,
 } from './session'
 export { isTaskBudgetError, taskMessagePrefix } from './task-execution'
+export { sessionPhaseForTask, taskResultText, type TaskResolution } from './task-resolution'
 export type {
   AgentTaskExecution,
   TaskStartInput,

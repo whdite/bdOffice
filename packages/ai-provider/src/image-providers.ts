@@ -1,5 +1,5 @@
 import { invalidApiKey } from './api-key'
-import { normalizeModelCatalog, normalizeModelIds } from './model-catalog'
+import { normalizeModelCatalog, normalizeModelIds, modelListPreferences } from './model-catalog'
 import type {
   AiImageProviderConfig,
   AiImageProviderId,
@@ -114,6 +114,7 @@ export function resolveImageSettings(
       const modelCatalog = normalizeModelCatalog(config.modelCatalog)
       const customModels = normalizeModelIds(config.customModels, 100)
       result.providers[meta.id] = {
+        ...modelListPreferences(config),
         apiKey: string(config.apiKey),
         model: string(config.model, meta.defaultModel),
         baseUrl: string(config.baseUrl),

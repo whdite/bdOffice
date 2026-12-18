@@ -7,7 +7,7 @@ import { streamGemini } from './protocols/gemini'
 import { streamOpenAiCompatible } from './protocols/openai-compatible'
 import { streamOpenAiResponses } from './protocols/openai-responses'
 import type { StreamCallbacks } from './protocols/shared'
-import { getProviderAdapter, type AiProtocol } from './registry'
+import { bindModelEffort, getProviderAdapter, type AiProtocol } from './registry'
 import type { AiProviderConfig, AiProviderId } from './types'
 
 export { streamAnthropic } from './protocols/anthropic'
@@ -29,6 +29,7 @@ export async function streamForProvider(
   const endpoint = getProviderAdapter(provider).resolveEndpoint(config)
   const { baseUrl } = endpoint
   // Preferences are keyed by the UI model, before endpoint aliasing.
+  config = bindModelEffort(provider, config)
   const override = compatibleReasoning(provider, config)
   const bodyExtras = override ? { ...endpoint.bodyExtras, ...override } : endpoint.bodyExtras
   if (endpoint.model) config = { ...config, model: endpoint.model }

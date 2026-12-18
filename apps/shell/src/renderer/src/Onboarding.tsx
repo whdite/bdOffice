@@ -353,8 +353,8 @@ export function Onboarding({ onDone, connectionOnly = false, version = '' }: Onb
                   </b>
                   <span>
                     {zh
-                      ? 'PPT 动效、六引擎协作、一键集成和 Android 0.2.0。'
-                      : 'Motion, Office automation and Android 0.2.0.'}
+                      ? '流式对话、模型选择和文件交付核验。'
+                      : 'Responsive chat, model selection and file verification.'}
                   </span>
                 </button>
                 <BigDogWebsiteLink className="tour-site" />

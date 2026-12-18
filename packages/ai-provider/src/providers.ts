@@ -15,7 +15,7 @@ import {
   defaultImageSettings,
   resolveImageSettings,
 } from './image-providers'
-import { normalizeModelCatalog, normalizeModelIds } from './model-catalog'
+import { normalizeModelCatalog, normalizeModelIds, modelListPreferences } from './model-catalog'
 export { OPENAI_DEFAULT_BASE_URL, OPENAI_DEFAULT_IMAGE_MODEL } from './image-providers'
 
 /** Chinese fallback and visible-answer policy shared by every protocol. */
@@ -386,6 +386,7 @@ function normalizeConfig(
 
   const replacement = RETIRED_MODELS[id]?.[cleanString(raw.model)]
   const config: AiProviderConfig = {
+    ...modelListPreferences(raw),
     apiKey: storedString(raw.apiKey, fallback.apiKey) ?? '',
     model: replacement || storedString(raw.model, fallback.model) || '',
     imageModel: storedString(raw.imageModel, fallback.imageModel),

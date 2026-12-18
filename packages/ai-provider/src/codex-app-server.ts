@@ -864,7 +864,15 @@ async function runCodexAppServer(
     try {
       const imagePaths = await materializeImages(nextMessages, session.tempDir)
       const prompt = buildCodexAppServerPrompt(system, nextMessages, tools, maxTokens)
-      const effort = effectiveReasoning(config, accountEfforts(config.model))
+      const catalog = config.reasoningEfforts?.[config.model]
+        ? await readCodexModelCatalog((method, params) => client.request(method, params)).catch(
+            () => undefined,
+          )
+        : undefined
+      const effort = effectiveReasoning(
+        config,
+        accountEfforts(config.model, catalog?.reasoningCatalog),
+      )
       const raw = await waitForTurn(
         client,
         session.threadId,
