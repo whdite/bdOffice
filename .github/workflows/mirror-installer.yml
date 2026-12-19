@@ -1,0 +1,95 @@
+name: Mirror a verified installer to a draft
+run-name: Mirror ${{ inputs.filename }} to draft ${{ inputs.release_id }}
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Existing draft ID
+        required: true
+        type: string
+      tag:
+        description: Existing release tag
+        required: true
+        type: string
+      commit:
+        description: Expected release commit
+        required: true
+        type: string
+      file_id:
+        description: Official download UUID
+        required: true
+        type: string
+      filename:
+        description: Installer basename
+        required: true
+        type: string
+      sha256:
+        description: Digest of the signed installer
+        required: true
+        type: string
+      bytes:
+        description: Exact file size
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: mirror-${{ inputs.release_id }}-${{ inputs.filename }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main' && github.repository == 'whdite/bdOffice'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DRAFT: ${{ inputs.release_id }}
+      TAG: ${{ inputs.tag }}
+      COMMIT: ${{ inputs.commit }}
+      FILE_ID: ${{ inputs.file_id }}
+      NAME: ${{ inputs.filename }}
+      DIGEST: ${{ inputs.sha256 }}
+      SIZE: ${{ inputs.bytes }}
+    steps:
+      - name: Check the tag and the draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$DRAFT" =~ ^[1-9][0-9]*$ && "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$COMMIT" =~ ^[a-f0-9]{40}$ && "$GITHUB_SHA" == "$COMMIT" ]]
+          [[ "$FILE_ID" =~ ^[a-f0-9]{8}-([a-f0-9]{4}-){3}[a-f0-9]{12}$ ]]
+          [[ "$DIGEST" =~ ^[0-9a-f]{64}$ && "$SIZE" =~ ^[1-9][0-9]{0,9}$ ]]
+          (( SIZE <= 2147483648 ))
+          [[ "$NAME" == "BigDogOffice-${TAG#v}-windows-x64.exe" || "$NAME" =~ ^AI-BigDog-[0-9]+\.[0-9]+\.[0-9]+-android\.apk$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq .object.sha)" == "$COMMIT" ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT" |
+            jq -e --arg tag "$TAG" '.tag_name == $tag and .draft and (.prerelease | not)' >/dev/null
+      - name: Download without credentials and check exact bytes
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -q --fail --silent --show-error --proto '=https' --connect-timeout 15 \
+            --retry 3 --max-time 480 --max-filesize "$SIZE" \
+            "https://bdoffice.deepthink-x.com/api/files/$FILE_ID" --output "$NAME"
+          [[ "$(stat -c %s "$NAME")" == "$SIZE" ]]
+          printf '%s  %s\n' "$DIGEST" "$NAME" | sha256sum --check --strict
+      - name: Append a missing attachment and confirm GitHub digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          get_draft() {
+            gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT" |
+              jq -e --arg tag "$TAG" 'select(.draft and .tag_name == $tag and (.prerelease | not))'
+          }
+          draft=$(get_draft)
+          if jq -e --arg file "$NAME" 'all(.assets[]; .name != $file)' <<<"$draft" >/dev/null; then
+            gh release upload "$TAG" "$NAME" --repo "$GITHUB_REPOSITORY"
+          fi
+          get_draft | jq -e --arg file "$NAME" --arg hash "sha256:$DIGEST" --arg size "$SIZE" \
+            'any(.assets[]; .name == $file and .state == "uploaded" and .digest == $hash and (.size|tostring) == $size)' >/dev/null
