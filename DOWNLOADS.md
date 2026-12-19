@@ -1,44 +1,48 @@
 # 下载与完整性校验
 
-## 用户下载
+## Windows 1.3.1 · Android 0.2.0
 
-从 **[GitHub 最新 Release](https://github.com/whdite/bdOffice/releases/latest)** 或国内镜像 **[大狗Office 官方网站下载中心](https://bdoffice.deepthink-x.com/updates#downloads)** 获取当前最新签名安装包：
+| 平台 | 安装包 | 升级说明 |
+| --- | --- | --- |
+| Windows x64 | [下载 1.3.1](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe.minisig) | 已安装用户可在「设置 → 关于」检查更新，下载后保存正在编辑的文件，再按提示安装。 |
+| Android | [下载 0.2.0](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk.minisig) | 沿用 1.3.0 随附的同一份 APK。已安装 0.2.0 的用户无需重装。 |
 
-- **Windows 桌面版（x64 统一安装包）**：自 `v1.1.8` 起采用单一官方 Windows 安装包统一分发（内置桌面六合一工作台、CLI 与实验 Bot）。
-- **Android 协同轻客户端（APK）**：沿用一致的应用 ID 与签名密钥，支持直接覆盖升级（可从 [官网 Android 下载](https://bdoffice.deepthink-x.com/api/download/android) 或 [Android 0.2.0 APK](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) 获取）。
-- **macOS（Apple Silicon ARM64）与 Linux（x64）历史构建**：可从 [v0.9.3 历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3) 获取，或检出本仓库 `main` 分支按 [源码构建说明](docs/BUILD.md) 本地编译打包。
+[1.3.1 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.3.1) · [更新日志](CHANGELOG.md) · [GitHub 最新发行版](https://github.com/whdite/bdOffice/releases/latest) · [官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)
 
----
+官网和 GitHub 分别发布。校验时请选用与文件版本和下载渠道匹配的清单。macOS 和 Linux 可查阅[历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3)或[源码构建说明](docs/BUILD.md)。
 
-最新发行包括 [Windows 1.3.0](https://github.com/whdite/bdOffice/releases/tag/v1.3.0) 与 Android 0.2.0。桌面版 1.2.5 用户可在「设置 → 关于」检查更新。
+| 1.3.1 所附文件 | SHA-256 |
+| --- | --- |
+| `BigDogOffice-1.3.1-windows-x64.exe` | `478f52bbd9cb9571afcb1758890801452850ad8beec3a3959f7b8cf1042b6266` |
+| `AI-BigDog-0.2.0-android.apk` | `ee7a77ea012a3578d555285f49f2a679854fc7000323168ee2457b07a8387c3a` |
 
 ## Minisign 签名与 SHA-256 校验
 
-每个官方安装包均附带同名 `.minisig` 签名文件；`SHA256SUMS.txt` 和 `release-manifest.json` 亦分别附带各自签名。建议在安装前完成本地校验。
+把文件与同名的 `.minisig` 放在一起。GitHub 的 [SHA256SUMS.txt](https://github.com/whdite/bdOffice/releases/download/v1.3.1/SHA256SUMS.txt) 和 [release-manifest.json](https://github.com/whdite/bdOffice/releases/download/v1.3.1/release-manifest.json) 也提供独立签名。
 
-`0.9.2` 及之后发布的所有版本均使用以下固定 Minisign 公钥（历史密钥轮换说明见 [SIGNING-KEYS.md](SIGNING-KEYS.md)）：
+从 0.9.2 开始使用以下发布公钥。历史密钥轮换见 [SIGNING-KEYS.md](SIGNING-KEYS.md)。
 
 ```text
 RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
-使用 [Minisign 官方工具](https://jedisct1.github.io/minisign/) 验证安装包及清单（以 Windows 安装包为例）：
+使用 [Minisign 官方工具](https://jedisct1.github.io/minisign/) 验证 Windows 安装包和清单。
 
 ```sh
-minisign -Vm BigDogOffice-1.3.0-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.3.1-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 minisign -Vm release-manifest.json -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
-> **安全提示**：签名验证证明所下载二进制与官方发布密钥签发的摘要严格一致；切勿仅信任同一下载目录中可能被一并替换的未核对公钥文件。Minisign 文件签名不替代 Windows Authenticode 或 Apple Developer ID 公证，首次运行时操作系统仍可能显示未知发布者提示。
+> 请先核对[发布公钥](SIGNING-KEYS.md)。Minisign 签名和操作系统的发布者认证各自独立，Windows 首次运行时仍可能提示未知发布者。
 
----
+## 镜像节点与更新检查
 
-## 镜像节点与更新检查协议
+| 内容 | 入口 |
+| --- | --- |
+| GitHub 最新版本 | [发行元数据](https://api.github.com/repos/whdite/bdOffice/releases/latest) |
+| GitHub 最新签名清单 | [清单](https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json) · [清单签名](https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json.minisig) |
+| 官网当前版本 | [线上下载目录](https://bdoffice.deepthink-x.com/api/releases) |
 
-- **最新版本元数据**：`https://api.github.com/repos/whdite/bdOffice/releases/latest`
-- **最新签名安装包清单**：`https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json`
-- **最新清单签名**：`https://github.com/whdite/bdOffice/releases/latest/download/release-manifest.json.minisig`
+镜像同步时先用固定公钥验证清单签名，再核对 `artifacts` 和 `mobileArtifacts` 中每个文件的字节数、摘要与独立签名。Android 使用自身版本号。即使版本号相同，也要按文件核对摘要。GitHub 自动生成的源码压缩包用于源码查阅。
 
-下载镜像服务器同步时，必须**先使用固定公钥验证 `release-manifest.json.minisig`**，再读取 `version`、`artifacts`（桌面端）与 `mobileArtifacts`（Android 端），逐项比对文件字节长度、`sha256` 与独立 `.minisig` 签名，全部校验通过后方可登记或替换本地分发对象。切勿仅凭版本号相同而跳过 `sha256` 比对，也不要将 GitHub 自动生成的 `Source code` 压缩包当作用户安装包分发。
-
-桌面客户端在启动及运行期间只读检查更新清单，在顶部状态栏与「关于」页提示可用新版；**所有版本升级均由用户主动下载安装，绝不静默后台覆盖或强制重启**。
+客户端会在启动和运行期间检查更新。安装和重启由用户确认。

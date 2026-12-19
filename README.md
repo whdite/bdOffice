@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/">官网</a> ·
-  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.1</b></a> ·
-  <a href="https://bdoffice.deepthink-x.com/api/download/android"><b>Android&nbsp;0.2.0</b></a><br>
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe"><b>Windows&nbsp;1.3.1</b></a> ·
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk"><b>Android&nbsp;0.2.0</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">实机演示</a> ·
   <a href="https://bdoffice.deepthink-x.com/guide">上手指南</a> ·
   <a href="DOWNLOADS.md">签名校验</a> ·
@@ -53,7 +53,7 @@
     </tr>
     <tr>
       <td valign="top"><b>03 · 模型选择</b></td>
-      <td>连接 DeepSeek、OpenAI、Anthropic、Gemini 或兼容服务。在「对话 API」「账号登录」、首页 Agent 或 PPT 侧栏，按模型选择可用的思考强度。还可以把同一套办公工具接入 Codex、Claude Code 等助手。</td>
+      <td>连接 DeepSeek、OpenAI、Anthropic、Gemini 或兼容服务。按 API 或 ChatGPT 账号勾选聊天菜单中的常用模型。可关闭 API 自动获取，也能为支持的模型调整思考强度。还可以把同一套办公工具接入 Codex、Claude Code 等助手。</td>
     </tr>
     <tr>
       <td valign="top"><b>04 · 手机与 Bot</b></td>
@@ -165,7 +165,7 @@ bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头�
 
 ## 安装下载与签名校验
 
-1. **安装桌面版**　从[官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)或 [GitHub Releases](https://github.com/whdite/bdOffice/releases/latest) 获取 Windows x64 安装包。已安装用户可在「设置 → 关于」检查更新。
+1. **安装桌面版**　下载 [Windows 1.3.1 x64 安装包](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe)，或在[官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)核对可用版本。已安装用户可在「设置 → 关于」检查更新。
 2. **连接模型**　首次引导可以跳过。需要 AI 时，在「设置 → AI 模型」配置 API 或连接支持的账号。思考强度按接入方式和模型记忆，选择「默认」可恢复服务原有设置。[配置说明](docs/CONFIGURATION.md)
 3. **配对手机**　在桌面端「设置 → 手机协作」中生成配对码。跨网使用时，手机和电脑需能访问同一个 HTTPS Remote 服务。发送附件时电脑需在线。[Android 指南](docs/MOBILE.md) · [Remote 自部署](docs/REMOTE.md)
 

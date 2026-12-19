@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/">Site</a> ·
-  <a href="https://bdoffice.deepthink-x.com/api/download/windows"><b>Windows&nbsp;1.3.1</b></a> ·
-  <a href="https://bdoffice.deepthink-x.com/api/download/android"><b>Android&nbsp;0.2.0</b></a><br>
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe"><b>Windows&nbsp;1.3.1</b></a> ·
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk"><b>Android&nbsp;0.2.0</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">Demos</a> ·
   <a href="https://bdoffice.deepthink-x.com/guide">Guide</a> ·
   <a href="DOWNLOADS.md">Verify</a> ·
@@ -53,7 +53,7 @@
     </tr>
     <tr>
       <td valign="top"><b>03 · Models and tools</b></td>
-      <td>Connect DeepSeek, OpenAI, Anthropic, Gemini or a compatible endpoint. Set reasoning effort for supported models in API or account settings, the Agent composer or the presentation sidebar. Use the same office tools with Codex, Claude Code and other assistants.</td>
+      <td>Connect DeepSeek, OpenAI, Anthropic, Gemini or a compatible endpoint. Pick the models shown in chat for each API or ChatGPT connection. Turn off automatic API discovery or adjust reasoning effort for supported models. Use the same office tools with Codex, Claude Code and other assistants.</td>
     </tr>
     <tr>
       <td valign="top"><b>04 · Bot and phone</b></td>
@@ -165,7 +165,7 @@ bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头�
 
 ## Download and verification
 
-1. **Install the desktop app.** Download the Windows x64 installer from the [website](https://bdoffice.deepthink-x.com/updates#downloads) or [GitHub Releases](https://github.com/whdite/bdOffice/releases/latest). Existing users can check for updates in Settings → About.
+1. **Install the desktop app.** Get [Windows 1.3.1 for x64](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe) or check the version listed on the [website](https://bdoffice.deepthink-x.com/updates#downloads). Existing users can check for updates in Settings → About.
 2. **Connect a model when you need AI.** Skip setup or configure an API or supported account under Settings → AI Model. The app remembers effort for each connection and model. Choose Default to clear the override. [Configuration guide](docs/CONFIGURATION.md)
 3. **Pair your phone.** Open Settings → Phone collaboration on the desktop to generate a pairing code. Across networks, both devices need access to the same HTTPS Remote service. Keep the computer online while sending attachments. [Android guide](docs/MOBILE.md) · [Self-host Remote](docs/REMOTE.md)
 

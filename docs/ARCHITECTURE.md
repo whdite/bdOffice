@@ -25,6 +25,12 @@ flowchart LR
 - Session deletion goes through a recycle bin. Permanent destruction is a user action, and original user documents are not Session cache.
 - Screenshots for computer tools are bounded run context. An input action requires a subsequent observation before declaring its effect verified.
 
+## Task results in 1.3.1
+
+The task service records a single [task resolution](../packages/agent-core/src/task-resolution.ts) with a revision, state, reason and lists of saved and pending files. The conversation, task history and session context use this result. An interrupted response can still have a verified file. A tool completing by itself does not establish that the current version was saved.
+
+[Display history](../apps/shell/src/main/workspace-agent/display-transcript.ts) and the [reply preview](../apps/shell/src/renderer/src/WorkspaceReply.tsx) keep full content available while folding progress and long answers. Outstanding decisions remain visible. The [model catalog](../packages/ai-provider/src/model-catalog.ts) supplies available choices. The chat picker uses the enabled set for each connection.
+
 ## Source map
 
 | Module | Entry |
