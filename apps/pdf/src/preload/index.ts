@@ -119,6 +119,16 @@ const api: PdfApi = {
     ipcRenderer.on(PDF_CHANNELS.themeChanged, listener)
     return () => ipcRenderer.removeListener(PDF_CHANNELS.themeChanged, listener)
   },
+  getDocumentTheme: async () => {
+    const value: unknown = await ipcRenderer.invoke(PDF_CHANNELS.getDocumentTheme)
+    return value === 'dark' || value === 'light' ? value : 'follow'
+  },
+  onDocumentThemeChanged: (handler) => {
+    const listener = (_event: Electron.IpcRendererEvent, theme: unknown) =>
+      handler(theme === 'dark' || theme === 'light' ? theme : 'follow')
+    ipcRenderer.on(PDF_CHANNELS.documentThemeChanged, listener)
+    return () => ipcRenderer.removeListener(PDF_CHANNELS.documentThemeChanged, listener)
+  },
   getAiPanelPrefs: () => ipcRenderer.invoke(PDF_CHANNELS.getAiPanelPrefs),
   setAiPanelPrefs: (patch) => ipcRenderer.invoke('app:set-ai-panel-prefs', patch),
   onAiPanelPrefsChanged: (handler) => {

@@ -444,7 +444,7 @@ export function paraMixedDeclaredCjk(para: LayoutPara): boolean {
 
 /** .doc-ea-strut: inheriting paragraphs whose CJK stretches render through the
  *  --doc-east-asian-font spans, a primary face other than the strut's. Only
- *  documents whose EA face carries a Word metric alias style it (doc-style-css). */
+ *  documents with a separate EA face or a metric alias style it (doc-style-css). */
 export function eaStrutClass(para: LayoutPara): string | undefined {
   if (paraMixedDeclaredCjk(para)) return 'doc-grid-strut'
   return textHasCjk(para.text) ? 'doc-ea-strut' : undefined
@@ -1164,7 +1164,7 @@ export function fromRuns(
       lineRawTwips: fmt?.lineRawTwips ?? null,
       lineSpacing: fmt?.lineSpacing ?? null,
       tableStyleLine: eff?.source.line === 'tableStyle' ? (eff.spacing.line ?? null) : null,
-      snapToGrid: fmt?.snapToGrid ?? null,
+      snapToGrid: fmt?.snapToGrid ?? fmt?.inheritedSnapToGrid ?? null,
       indentLeft: fmt?.indentLeft ?? null,
       indentRight: fmt?.indentRight ?? null,
       indentFirstLine: fmt?.indentFirstLine ?? null,
@@ -1387,7 +1387,7 @@ export function fromPmNode(
       lineRawTwips: node.attrs.lineRawTwips != null ? Number(node.attrs.lineRawTwips) : null,
       lineSpacing: node.attrs.lineSpacing ? Number(node.attrs.lineSpacing) : null,
       tableStyleLine: tbl?.line ?? null,
-      snapToGrid: node.attrs.snapToGrid as boolean | null,
+      snapToGrid: (node.attrs.snapToGrid ?? node.attrs.inheritedSnapToGrid) as boolean | null,
       indentLeft: numOrNull(node.attrs.indentLeft),
       indentRight: numOrNull(node.attrs.indentRight),
       indentFirstLine: numOrNull(node.attrs.indentFirstLine),

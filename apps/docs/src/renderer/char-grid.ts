@@ -74,3 +74,45 @@ export function charSpaceInRange(charSpace: number, textWidthPt: number, basePt:
  */
 export const charCellSpacingCss = (pitchPt: number): string =>
   `calc(round(up, 1em - 0.01px, ${Math.round(pitchPt * 10000) / 10000}pt) - 1em)`
+
+/**
+ * Windows may use SimSun bitmap strikes at small sizes. At 125% DPI the
+ * 10.5pt glyph can advance 10.8pt while the canvas reports exactly 10.5pt.
+ * Probe the actual inline layout once per body size/DPI. Correct only the
+ * default full-width spans of a uniform character grid, never the document.
+ */
+export function hintedGridCss(face: string, sizePt: number): string {
+  if (
+    !/^(?:SimSun|宋体)$/i.test(face) ||
+    !Number.isFinite(sizePt) ||
+    sizePt <= 0 ||
+    typeof document === 'undefined' ||
+    !document.body
+  )
+    return ''
+  const probe = document.createElement('span')
+  probe.style.cssText =
+    'position:fixed;visibility:hidden;white-space:nowrap;letter-spacing:normal;' +
+    `font:normal ${sizePt}pt "${face}"`
+  probe.textContent = '永'.repeat(40)
+  document.body.appendChild(probe)
+  let measured: number
+  try {
+    measured = probe.getBoundingClientRect().width / probe.textContent.length
+  } finally {
+    probe.remove()
+  }
+  const delta = (sizePt * 4) / 3 - measured
+  // Only compensate a rounded device pixel. A larger deviation indicates
+  // font substitution or another scale, not a hinted full-width glyph.
+  if (Math.abs(delta) < 0.02 || Math.abs(delta) * window.devicePixelRatio > 0.51) return ''
+  const span =
+    '.doc-east-asian-font:not(.doc-east-asian-halfwidth, .page-gap-hf *, ' +
+    'p[data-style]:not([data-style="Normal"]) *, span[style*="font-size"] *, span[style*="--doc-run-ff"] *)'
+  const adjust = (spacing: string) =>
+    `letter-spacing:calc(var(--doc-run-tracking,${spacing}) + ${delta.toFixed(5)}px)`
+  return [
+    `.doc-page p ${span} { ${adjust('var(--doc-char-space)')} }`,
+    `.doc-page p .doc-off-grid ${span} { ${adjust('0px')} }`,
+  ].join('\n')
+}

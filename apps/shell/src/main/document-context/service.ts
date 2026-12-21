@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { realpathSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
+import { physicalUserPath } from './file-access-policy'
 import type { DocumentContextView } from '../../shared/document-context-api'
 import type { WorkspaceFileType } from '../../shared/workspace-agent-api'
 import type { DocumentSnapshot, LiveDocumentAdapter } from '../workspace-agent/service'
@@ -172,7 +173,19 @@ export class DocumentContextService {
     if (!source) return this.current()
     this.currentId = null
     this.failure = null
+    return this.captureSource(source, request)
+  }
+
+  /** A pet handoff must not move the Office composer's current document. */
+  captureForTask(source: DocumentContextSource) {
+    return this.captureSource(source)
+  }
+
+  private async captureSource(source: DocumentContextSource, request?: DocumentCaptureRequest) {
     const capturedPath = source.path ? physicalPath(source.path) : undefined
+    // Untitled tickets do not exist on disk. Normalize the existing ancestor
+    // exactly as the task verifier does (including Windows short profile names).
+    const liveRoot = capturedPath ? this.liveRoot : await physicalUserPath(this.liveRoot)
     const valid = () => {
       if (!source.available()) throw new Error('The current editor is no longer available.')
       if (source.captureCurrent?.() === false)
@@ -189,7 +202,7 @@ export class DocumentContextService {
     valid()
     if (before !== after)
       throw new Error('The document changed while its context was captured. Open AI BigDog again.')
-    if (!this.isCurrentCapture(request)) return null
+    if (request && !this.isCurrentCapture(request)) return null
     const identity = source.path ? pathKey(source.path) : 'editor:' + source.instanceId
     let fileId = this.fileIds.get(identity)
     if (!fileId) {
@@ -199,7 +212,7 @@ export class DocumentContextService {
     const view: DocumentContextView = {
       id: randomUUID(),
       fileId,
-      path: capturedPath ?? join(this.liveRoot, fileId + '.' + source.type),
+      path: capturedPath ?? join(liveRoot, fileId + '.' + source.type),
       name: source.name || (source.path ? basename(source.path) : 'Untitled'),
       type: source.type,
       instanceId: source.instanceId,
@@ -210,7 +223,7 @@ export class DocumentContextService {
       ...(editor ? { editor } : {}),
     }
     this.tickets.set(view.id, { view, source, savedPath: capturedPath })
-    this.currentId = view.id
+    if (request) this.currentId = view.id
     for (const [id, ticket] of this.tickets) {
       if (
         id !== this.currentId &&

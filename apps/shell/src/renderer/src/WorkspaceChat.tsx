@@ -1,16 +1,11 @@
-import {WorkspaceWelcome} from './DesktopIllustrations'
+import { WorkspaceWelcome } from './DesktopIllustrations'
 import { withAttachedSkills } from '@genoffice/agent-core'
-import {
-  fileCapability,
-  fileCapabilityLabel,
-  fileExtension,
-} from '@genoffice/file-parse/file-types'
 import type { SessionContextSelection } from '@genoffice/project-store'
 import { ConversationContextPanel } from './ConversationContextPanel'
 import { RunReviewCard } from './RunReviewCard'
 import { AssistantTaskShelf } from './AssistantTaskShelf'
 import { WorkspaceContextCounter } from './WorkspaceContextUsage'
-import { ConversationRecords } from './ConversationRecords'
+import { ConversationRecords, RecordBadge, recordDescription, useRecordActivity } from './ConversationRecords'
 import { WorkspaceToolSteps } from './WorkspaceToolSteps'
 import {
   AiModelPicker,
@@ -22,19 +17,33 @@ import {
   useEscapeToClose,
   type AiModelPickerBridge,
 } from '@genoffice/ui'
-import type { AgentContextPreview } from '../../shared/workspace-agent-api'
+import type { AgentContextPreview, HomeConversationRequest } from '../../shared/workspace-agent-api'
 import { ManagedSessionsPanel } from './ManagedSessionsPanel'
 import { MemoryPanel } from './MemoryPanel'
+import { useAssistantProfile } from './desktop-pet/useAssistantProfile'
+import { DEFAULT_ASSISTANT_NAME } from '../../shared/assistant-memory'
 import { SessionDrafts } from './session-drafts'
+import { canDropInChat, droppedPaths, hasPathDrag, relocateBrowserPath, browserName } from './workspace-drag'
+import { sessionProjectKey } from './navigation-disclosure'
+import type { BrowserFileResult } from '../../shared/workspace-agent-api'
 import { WorkspaceSessionHistory } from './WorkspaceSessionHistory'
+import { WorkspaceFilesPanel, workspaceFileLabel } from './WorkspaceFilesPanel'
 import { navigationKey, setNavigationOpen, useNavigationDisclosure } from './navigation-disclosure'
-import { Add16Regular, ArrowClockwise16Regular, BookOpen16Regular, ChevronRight16Regular, Dismiss16Regular, Folder16Regular, FolderOpen16Regular, PanelLeftContract16Regular, PanelLeftExpand16Regular } from '@fluentui/react-icons'
+import {
+  Add16Regular,
+  BookOpen16Regular,
+  Dismiss16Regular,
+  PanelLeftContract16Regular,
+  PanelLeftExpand16Regular,
+} from '@fluentui/react-icons'
+import type { RecentEntry } from '../../shared/home-api'
+export { workspaceFileLabel }
 import {
   appendFileMentions,
+  rewriteMentions,
   matchedFileMentions,
   mergeReferenceFiles,
   referencePathKey,
-  relativeWorkspacePath,
   workspaceNavigationFiles,
   removeFileMention,
   sessionReferenceFiles,
@@ -99,12 +108,12 @@ declare global {
 }
 
 interface WorkspaceChatProps {
-  guideDraft?: { text: string }
+  guideDraft?: { text: string; sessionId?:string }
   consumeGuideDraft?: () => void
   botChat?: { botId: string; session: AgentSessionSummary; workspace: WorkspaceDescriptor }
   onClose: () => void
   presentation?: 'docked' | 'window' | 'home'
-  requestedSession?: { id: string; nonce: number }
+  requestedSession?: HomeConversationRequest & { nonce: number }
   onOpenModelSettings?: () => void
   onPresentationChange?: () => void
   size?: WorkspaceChatSize
@@ -115,6 +124,25 @@ type ResizeAxis = 'chat-width' | 'sidebar'
 
 const DEFAULT_CHAT_SIZE: WorkspaceChatSize = { width: 560, height: 720 }
 const SIDEBAR_SIZE_KEY = 'workspace-chat-sidebar-width'
+const SIDEBAR_TAB_KEY = 'workspace-chat-sidebar-tab'
+type SidebarTab = 'sessions' | 'files' | 'records'
+
+function readStoredSidebarTab(): SidebarTab {
+  try {
+    const tab=window.localStorage.getItem(SIDEBAR_TAB_KEY)
+    return tab==='files'||tab==='records'?tab:'sessions'
+  } catch {
+    return 'sessions'
+  }
+}
+
+function persistSidebarTab(tab: SidebarTab): void {
+  try {
+    window.localStorage.setItem(SIDEBAR_TAB_KEY, tab)
+  } catch {
+    // Ignore storage failures; the current tab remains in memory.
+  }
+}
 
 function readStoredNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -136,27 +164,10 @@ function persistNumber(key: string, value: number): void {
   }
 }
 
-const FILE_ICON: Record<string, string> = {
-  docx: 'DOC',
-  pptx: 'PPT',
-  xlsx: 'XLS',
-  pdf: 'PDF',
-  md: 'MD',
-  txt: 'TXT',
-  csv: 'CSV',
-  json: 'JSON',
-}
-
-export function workspaceFileLabel(entry: ChatReferenceFile): string {
-  if (entry.type === 'unknown' || entry.type === 'text') {
-    const extension = fileExtension(entry.name || fileName(entry.path))
-    return extension && /^[a-z0-9]{1,4}$/i.test(extension) ? extension.toUpperCase() : 'FILE'
-  }
-  return FILE_ICON[entry.type] ?? entry.type.toUpperCase()
-}
-
-function fileName(path: string): string {
-  return path.split(/[\\/]/).pop() ?? path
+function resolveAbsoluteWorkspacePath(path: string, root: string): string {
+  if (/^(?:[a-z]:[\\/]|\/|\\\\)/i.test(path) || !root) return path
+  const sep = root.includes('\\') ? '\\' : '/'
+  return `${root.replace(/[\\/]+$/, '')}${sep}${path.replace(/^[\\/]+/, '')}`
 }
 
 interface MentionCandidate {
@@ -350,212 +361,6 @@ export function buildAgentReferences(
   return result.slice(0, 24)
 }
 
-interface FileTreeNode {
-  path: string
-  name: string
-  directory: boolean
-  entry?: WorkspaceFileEntry
-  children: FileTreeNode[]
-  lazy?: boolean
-}
-
-function buildFileTree(entries: WorkspaceFileEntry[]): FileTreeNode[] {
-  const root: FileTreeNode = { path: '', name: '', directory: true, children: [] }
-  const byPath = new Map<string, FileTreeNode>([['', root]])
-  const ensureDirectory = (path: string): FileTreeNode => {
-    const normalized = path.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/$/, '')
-    if (!normalized) return root
-    const existing = byPath.get(normalized)
-    if (existing) return existing
-    const parentPath = normalized.slice(0, Math.max(0, normalized.lastIndexOf('/')))
-    const parent = ensureDirectory(parentPath)
-    const node: FileTreeNode = {
-      path: normalized,
-      name: fileName(normalized),
-      directory: true,
-      children: [],
-    }
-    parent.children.push(node)
-    byPath.set(normalized, node)
-    return node
-  }
-  for (const entry of entries) {
-    const path = entry.path.replace(/\\/g, '/')
-    const parentPath = path.slice(0, Math.max(0, path.lastIndexOf('/')))
-    const parent = entry.directory ? ensureDirectory(path) : ensureDirectory(parentPath)
-    if (entry.directory) {
-      const node = byPath.get(path) ?? parent
-      node.entry = entry
-      continue
-    }
-    const node: FileTreeNode = {
-      path,
-      name: entry.name || fileName(path),
-      directory: false,
-      entry,
-      children: [],
-    }
-    parent.children.push(node)
-    byPath.set(path, node)
-  }
-  const sort = (nodes: FileTreeNode[]) => {
-    nodes.sort((a, b) => {
-      if (a.directory !== b.directory) return a.directory ? -1 : 1
-      return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
-    })
-    nodes.forEach((node) => sort(node.children))
-  }
-  sort(root.children)
-  return root.children
-}
-
-function FileTreeBranch({
-  node,
-  onOpen,
-  workspaceId,
-  generation,
-  disclosure,
-  zh,
-  depth = 0,
-}: {
-  node: FileTreeNode
-  onOpen(path: string): void
-  workspaceId: string
-  generation: number
-  disclosure: ReturnType<typeof useNavigationDisclosure>
-  zh: boolean
-  depth?: number
-}) {
-  const branch = navigationKey('workspace-dir', workspaceId, referencePathKey(node.path))
-  const open = disclosure(branch, !node.lazy && depth === 0)
-  const id = useId()
-  const [result, setResult] = useState<{
-    branch: string
-    generation: number
-    entries?: WorkspaceFileEntry[]
-    error?: string
-  } | null>(null)
-  const cached = result?.branch === branch && result.generation === generation ? result : null
-  useEffect(() => {
-    if (!node.lazy || !open || cached) return
-    let alive = true
-    workspaceAgentApi()
-      .listFiles({ path: node.path, recursive: false })
-      .then((entries) => {
-        if (alive) setResult({ branch, generation, entries })
-      })
-      .catch((error) => {
-        if (alive) setResult({ branch, generation, error: String(error) })
-      })
-    return () => {
-      alive = false
-    }
-  }, [branch, generation, node.lazy, node.path, open, cached])
-  if (node.directory) {
-    const children = node.lazy
-      ? (cached?.entries ?? []).map((entry): FileTreeNode => ({
-          path: entry.path,
-          name: entry.name,
-          directory: entry.directory,
-          entry,
-          children: [],
-          lazy: entry.directory,
-        }))
-      : node.children
-    return (
-      <details className="workspace-chat-tree-dir" open={open}>
-        <summary
-          title={node.path}
-          aria-expanded={open}
-          aria-controls={id}
-          style={{ paddingInlineStart: 8 + depth * 12 }}
-          onClick={(e) => {
-            e.preventDefault()
-            setNavigationOpen([branch], !open)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
-              e.preventDefault()
-              setNavigationOpen([branch], e.key === 'ArrowRight')
-            }
-          }}
-        >
-          <ChevronRight16Regular className="ai-nav-chevron" aria-hidden="true" />
-          {open ? (
-            <FolderOpen16Regular aria-hidden="true" />
-          ) : (
-            <Folder16Regular aria-hidden="true" />
-          )}
-          <span className="workspace-chat-tree-dir-name">{node.name}</span>
-        </summary>
-        <div id={id} className="workspace-chat-tree-children">
-          {open && (
-            <>
-              {cached?.error ? (
-                <div className="workspace-chat-muted" role="alert">
-                  {cached.error}{' '}
-                  <button type="button" onClick={() => setResult(null)}>
-                    {zh ? '重试' : 'Retry'}
-                  </button>
-                </div>
-              ) : node.lazy && !cached ? (
-                <small className="workspace-chat-muted">{zh ? '正在读取…' : 'Loading…'}</small>
-              ) : !children.length ? (
-                <small className="workspace-chat-muted ai-nav-empty-folder">
-                  {zh ? '空文件夹' : 'Empty folder'}
-                </small>
-              ) : null}
-              {children.map((child) => (
-                <FileTreeBranch
-                  key={child.path}
-                  node={child}
-                  onOpen={onOpen}
-                  workspaceId={workspaceId}
-                  generation={generation}
-                  disclosure={disclosure}
-                  zh={zh}
-                  depth={depth + 1}
-                />
-              ))}
-            </>
-          )}
-        </div>
-      </details>
-    )
-  }
-  const entry = node.entry
-  if (!entry) return null
-  return (
-    <button
-      type="button"
-      className="workspace-chat-file"
-      style={{ paddingInlineStart: 8 + depth * 12 }}
-      onClick={() => onOpen(entry.path)}
-      title={`${entry.path}\n${fileCapabilityLabel(fileCapability(entry.name || entry.path), zh)}`}
-      data-file-read={fileCapability(entry.name || entry.path).read}
-      data-file-open={fileCapability(entry.name || entry.path).open}
-    >
-      <span className={`workspace-chat-file-type ${entry.type}`}>{workspaceFileLabel(entry)}</span>
-      <span className="workspace-chat-file-name">{entry.name || fileName(entry.path)}</span>
-      {fileCapability(entry.name || entry.path).edit === 'none' && (
-        <small className="file-capability-tag">
-          {fileCapability(entry.name || entry.path).preview === 'metadata'
-            ? zh
-              ? '仅信息'
-              : 'Info'
-            : fileCapability(entry.name || entry.path).preview === 'image'
-              ? zh
-                ? '图像'
-                : 'Image'
-              : zh
-                ? '只读'
-                : 'Read-only'}
-        </small>
-      )}
-    </button>
-  )
-}
-
 function workspaceAgentApi(): import('../../shared/workspace-agent-api').WorkspaceAgentApi {
   const api = window.workspaceAgent ?? window.aiOfficeWorkspaceAgent
   if (!api) throw new Error('Workspace Agent is unavailable.')
@@ -610,18 +415,18 @@ export function WorkspaceChat({
   )
   const [workspace, setWorkspace] = useState<WorkspaceDescriptor | null>(botChat?.workspace ?? null)
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([])
+  const [recentFiles, setRecentFiles] = useState<RecentEntry[]>([])
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([])
   const [sessionManagerOpen, setSessionManagerOpen] = useState(false)
   const [advancedSessions, setAdvancedSessions] = useState(false)
-  const directHistoryManager = useRef(false)
+  const [managedFocusId, setManagedFocusId] = useState<string | null>(null)
+  const [sidebarTab, setSidebarTab] = useState<SidebarTab>(readStoredSidebarTab)
   const [creatingSession, setCreatingSession] = useState(false)
   const createLock = useRef(false)
   const sessionSwitchQueue = useRef<Promise<void> | null>(null)
   const [switchingSession, setSwitchingSession] = useState(false)
   const actionOpener = useRef<HTMLButtonElement | null>(null)
   const disclosure = useNavigationDisclosure()
-  const filesSection = navigationKey('workspace-files')
-  const filesRegion = useId()
   const [contextOpen, setContextOpen] = useState(false)
   const [contextPreview, setContextPreview] = useState<AgentContextPreview | null>(null)
   const [contextLoadingError, setContextLoadingError] = useState<string | null>(null)
@@ -631,7 +436,11 @@ export function WorkspaceChat({
   const contextLayerRef = useRef<HTMLDivElement>(null)
   const memoryOpenerRef = useRef<HTMLButtonElement | null>(null)
   const zh = isChineseWorkspaceLanguage(lang)
-  const agentLabel = botChat ? (zh ? '大狗 Bot' : 'BigDog Bot') : copy.agent
+  const profile = useAssistantProfile()
+  const assistantName = profile?.assistantName
+  const agentLabel = assistantName && assistantName !== DEFAULT_ASSISTANT_NAME
+    ? assistantName
+    : botChat ? (zh ? '大狗 Bot' : 'BigDog Bot') : copy.agent
   const contextLabel = botChat
     ? zh
       ? '本轮文件'
@@ -679,8 +488,14 @@ export function WorkspaceChat({
     () => mergeReferenceFiles(files, referenceFiles, workspace?.root),
     [files, referenceFiles, workspace?.root],
   )
-  const navigationFiles=useMemo(()=>workspaceNavigationFiles(files,referenceFiles,workspace?.root??''),[files,referenceFiles,workspace?.root])
-  const fileTree=useMemo(()=>buildFileTree(navigationFiles.local),[navigationFiles])
+  const navigationFiles = useMemo(
+    () => workspaceNavigationFiles(files, referenceFiles, workspace?.root ?? ''),
+    [files, referenceFiles, workspace?.root],
+  )
+  const selectSidebarTab = (tab: SidebarTab) => {
+    setSidebarTab(tab)
+    persistSidebarTab(tab)
+  }
   const [dragOver, setDragOver] = useState(false)
   const filePickerRef = useRef<HTMLInputElement>(null)
   const [timeline, setTimeline] = useState(emptyTimelineState)
@@ -747,11 +562,9 @@ export function WorkspaceChat({
   const [projectOptions, setProjectOptions] = useState<WorkspaceProjectOption[]>([])
   const [projectOptionsLoading, setProjectOptionsLoading] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(() =>
-    readStoredNumber(SIDEBAR_SIZE_KEY, 220, 180, 420),
+    readStoredNumber(SIDEBAR_SIZE_KEY, 264, 200, 420),
   )
-  // A standalone Agent is the full workspace, not a chat-only popout. Keep
-  // each presentation's explicit navigation choice across native reparenting.
-  const sidebarKey = navigationKey('ai-sidebar',presentation)
+  const sidebarKey = navigationKey('ai-sidebar', presentation)
   const [drawerOpen, setDrawerOpen] = useState(false)
   const bootstrapped = useRef(false)
   const stopResize = useRef<() => void>(() => {})
@@ -770,27 +583,57 @@ export function WorkspaceChat({
   const fileRefreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fileRefreshVersion = useRef(0)
   const workspaceLoadVersion = useRef(0)
-  const filesWorkspaceId=useRef<string|null>(null)
-  const workspaceTitle=workspace?.managedProjectId==='default'&&workspace.name==='Unassigned'?(zh?'默认工作区':'Default workspace'):workspace?.name
+  const filesWorkspaceId = useRef<string | null>(null)
+  const workspaceTitle =
+    workspace?.managedProjectId === 'default' && workspace.name === 'Unassigned'
+      ? zh
+        ? '默认工作区'
+        : 'Default workspace'
+      : workspace?.name
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const offered=useRef<{text:string}|undefined>(undefined)
-  const fillExample=useCallback((prompt:string)=>{
-    // Deliberate click only. Keep existing drafts and never send automatically.
-    setInput(input.trim()?input+'\n'+prompt:prompt)
-    window.requestAnimationFrame(()=>{
-      const node=inputRef.current
-      if(!node)return
-      node.focus()
-      node.setSelectionRange(node.value.length,node.value.length)
-      node.dispatchEvent(new Event('input',{bubbles:true}))
-    })
-  },[input,setInput])
-  useEffect(()=>{
-    if(!guideDraft||botChat||loading||switchingSession||running||!workspace||offered.current===guideDraft||input.trim())return
-    offered.current=guideDraft
+  const offered = useRef<{ text: string } | undefined>(undefined)
+  const fillExample = useCallback(
+    (prompt: string) => {
+      // Deliberate click only. Keep existing drafts and never send automatically.
+      setInput(input.trim() ? input + '\n' + prompt : prompt)
+      window.requestAnimationFrame(() => {
+        const node = inputRef.current
+        if (!node) return
+        node.focus()
+        node.setSelectionRange(node.value.length, node.value.length)
+        node.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    },
+    [input, setInput],
+  )
+  useEffect(() => {
+    if (
+      !guideDraft ||
+      (guideDraft.sessionId&&guideDraft.sessionId!==activeSessionId) ||
+      botChat ||
+      loading ||
+      switchingSession ||
+      running ||
+      !workspace ||
+      offered.current === guideDraft ||
+      input.trim()
+    )
+      return
+    offered.current = guideDraft
     fillExample(guideDraft.text)
     consumeGuideDraft?.()
-  },[guideDraft,consumeGuideDraft,botChat,loading,switchingSession,running,workspace,input,fillExample])
+  }, [
+    guideDraft,
+    consumeGuideDraft,
+    activeSessionId,
+    botChat,
+    loading,
+    switchingSession,
+    running,
+    workspace,
+    input,
+    fillExample,
+  ])
 
   const panelRef = useRef<HTMLElement>(null)
   const mainRef = useRef<HTMLElement>(null)
@@ -805,8 +648,27 @@ export function WorkspaceChat({
     height: size.height,
   })
   // The narrow drawer is transient. Resizing must not overwrite desktop preferences.
-  const compactPanel = layout.panelWidth > 0 && layout.panelWidth <= 680
+  // Leave 520px for the conversation beside the default 264px sidebar and 6px divider.
+  const compactPanel = layout.panelWidth > 0 && layout.panelWidth < 790
   const sidebarOpen = !botChat && (compactPanel ? drawerOpen : disclosure(sidebarKey, true))
+  const sidebarId = useId()
+  const recordsId = sidebarId + '-records'
+  const navigationToggle = useRef<HTMLButtonElement>(null)
+  const recordsTab = useRef<HTMLButtonElement>(null)
+  const [recordsRequest, setRecordsRequest] = useState(0)
+  const recordsVisible = sidebarOpen && sidebarTab === 'records' && !sessionManagerOpen
+  const { activity, update: updateActivity, announce } = useRecordActivity(recordsVisible)
+  const recordsLabel = recordDescription(activity, zh)
+  const showSidebar = (open: boolean) => {
+    if (compactPanel) setDrawerOpen(open)
+    else setNavigationOpen([sidebarKey], open)
+  }
+  const openRecords = () => {
+    selectSidebarTab('records')
+    setRecordsRequest((n) => n + 1)
+    showSidebar(true)
+    requestAnimationFrame(() => recordsTab.current?.focus({ preventScroll: true }))
+  }
   const [mentionPlacement, setMentionPlacement] = useState({ side: 'above', height: 280 })
   const initialDogVisual = dogVisualForEvent('idle')
   const [dogVisual, setDogVisual] = useState<DogVisual>(initialDogVisual)
@@ -1035,9 +897,20 @@ export function WorkspaceChat({
       list.scrollTop = row.offsetTop + row.offsetHeight - list.clientHeight
   }, [mentionIndex, visibleMentions, mentionPlacement.height])
 
+  const refreshRecentFiles = useCallback(async () => {
+    if (typeof window.aiOffice?.recents !== 'function') return
+    try {
+      const page = await window.aiOffice.recents({ limit: 16 })
+      setRecentFiles(Array.isArray(page?.entries) ? page.entries : [])
+    } catch {
+      // Recent history is optional supplemental context; ignore lookup failures.
+    }
+  }, [])
+
   const refreshFiles = useCallback(
     async (showError = true) => {
       const version = ++fileRefreshVersion.current
+      void refreshRecentFiles()
       try {
         const nextFiles = await workspaceAgentApi().listFiles({ recursive: true })
         if (version === fileRefreshVersion.current) setFiles(nextFiles)
@@ -1045,7 +918,7 @@ export function WorkspaceChat({
         if (showError && version === fileRefreshVersion.current) setError(displayError(cause))
       }
     },
-    [displayError],
+    [displayError, refreshRecentFiles],
   )
 
   const scheduleFilesRefresh = useCallback(() => {
@@ -1215,22 +1088,109 @@ export function WorkspaceChat({
     }
   }
   const openMemoryManager = (opener: HTMLButtonElement | null) => {
-    directHistoryManager.current = false
     memoryOpenerRef.current = opener
+    setManagedFocusId(null)
     setContextOpen(false)
     setAdvancedSessions(false)
     setSessionManagerOpen(true)
   }
-  const openHistoryManager = (opener: HTMLButtonElement) => {
+  const openHistoryManager = (opener: HTMLButtonElement, sessionId?: string) => {
     memoryOpenerRef.current = opener
-    directHistoryManager.current = true
+    setManagedFocusId(sessionId ?? activeSessionId ?? null)
     setContextOpen(false)
     setAdvancedSessions(true)
     setSessionManagerOpen(true)
   }
   const closeMemoryManager = () => {
     setSessionManagerOpen(false)
+    setManagedFocusId(null)
     requestAnimationFrame(() => memoryOpenerRef.current?.focus({ preventScroll: true }))
+  }
+  const attachPathsToSession = async (rawPaths: string[]) => {
+    if (running || contextMutationLock.current || !rawPaths.length) return
+    const epoch = sendEpoch.current
+    contextMutationLock.current = true
+    setAttachingFiles(true)
+    try {
+      setError(null)
+      const paths = rawPaths.map((p) => resolveAbsoluteWorkspacePath(p, workspace?.root ?? ''))
+      const id = await ensureCurrentSession(),
+        api = workspaceAgentApi()
+      const previous = await api.getContextSelection(id)
+      if (epoch !== sendEpoch.current || activeSessionRef.current !== id) return
+      const selection = await api.attachContextFiles(id, paths)
+      const nextFiles = mergeReferenceFiles(
+        mergeReferenceFiles(mentionFiles, selection.addedPaths ?? [], workspace?.root),
+        sessionReferenceFiles(selection.filePaths),
+        workspace?.root,
+      )
+      const attached =
+        selection.addedPaths?.map((entry) => entry.path) ??
+        selection.filePaths.filter(
+          (path) =>
+            !previous.filePaths.includes(path) ||
+            paths.some(
+              (source) =>
+                referencePathKey(source, workspace?.root) ===
+                referencePathKey(path, workspace?.root),
+            ),
+        )
+      drafts.write(
+        id,
+        appendFileMentions(
+          drafts.read(id),
+          attached,
+          mentionCandidates(mentionFiles, agentContext, lang),
+          mentionCandidates(nextFiles, agentContext, lang),
+          workspace?.root,
+        ),
+      )
+      if (epoch === sendEpoch.current && activeSessionRef.current === id) {
+        ++referenceLoadVersion.current
+        refreshDraft((revision) => revision + 1)
+        setContextSelection({ sessionId: id, value: selection })
+        setContextLoadingError(null)
+        if (selection.addedPaths) {
+          const keys = new Set(
+            selection.addedPaths.map((entry) => referencePathKey(entry.path, workspace?.root)),
+          )
+          setFiles((current) => [
+            ...current.filter((entry) => !keys.has(referencePathKey(entry.path, workspace?.root))),
+            ...selection.addedPaths!,
+          ])
+        }
+        setContextOpen(false)
+        setMentionRange(null)
+        requestAnimationFrame(() => {
+          if (activeSessionRef.current !== id) return
+          inputRef.current?.focus()
+          const length = inputRef.current?.value.length ?? 0
+          inputRef.current?.setSelectionRange(length, length)
+        })
+      }
+    } catch (cause) {
+      if (epoch === sendEpoch.current) setError(displayError(cause))
+    } finally {
+      contextMutationLock.current = false
+      setAttachingFiles(false)
+    }
+  }
+  const insertFileMentionFromSidebar = (file: ChatReferenceFile) => {
+    const id = activeSessionId
+    const next = appendFileMentions(
+      drafts.read(id),
+      [file.path],
+      mentionCandidates(mentionFiles, agentContext, lang),
+      mentionCandidates(mentionFiles, agentContext, lang),
+      workspace?.root,
+    )
+    drafts.write(id, next)
+    refreshDraft((revision) => revision + 1)
+    requestAnimationFrame(() => {
+      inputRef.current?.focus()
+      const length = inputRef.current?.value.length ?? 0
+      inputRef.current?.setSelectionRange(length, length)
+    })
   }
   const attachFiles = async (files: File[]) => {
     if (running || contextMutationLock.current || !files.length) return
@@ -1279,7 +1239,11 @@ export function WorkspaceChat({
         selection.filePaths.filter(
           (path) =>
             !previous.filePaths.includes(path) ||
-            paths.some((source) => referencePathKey(source) === referencePathKey(path)),
+            paths.some(
+              (source) =>
+                referencePathKey(source, workspace?.root) ===
+                referencePathKey(path, workspace?.root),
+            ),
         )
       drafts.write(
         id,
@@ -1382,6 +1346,175 @@ export function WorkspaceChat({
       path,
     )
 
+  const afterFileAction = async (result: BrowserFileResult) => {
+    const current = activeSessionRef.current
+    const changed = result.changed
+    if (changed && current && workspace) {
+      const revision = ++referenceLoadVersion.current
+      const value = await workspaceAgentApi().getContextSelection(current)
+      if (revision === referenceLoadVersion.current && current === activeSessionRef.current) {
+        const before = mentionCandidates(mentionFiles, agentContext, lang)
+        const mapped = mentionFiles.flatMap((file) => {
+          const path = relocateBrowserPath(file.path, workspace.root, changed.from, changed.to)
+          return path ? [{ ...file, path, name: browserName(path) }] : []
+        })
+        const after = mentionCandidates(
+          mergeReferenceFiles(mapped, sessionReferenceFiles(value.filePaths), workspace.root),
+          agentContext,
+          lang,
+        )
+        const edits = new Map<string, string>()
+        for (const old of before) {
+          if (old.kind !== 'file' || !old.path) continue
+          const path = relocateBrowserPath(old.path, workspace.root, changed.from, changed.to)
+          const next =
+            path &&
+            after.find(
+              (c) =>
+                c.kind === 'file' &&
+                c.path &&
+                referencePathKey(c.path, workspace.root) === referencePathKey(path, workspace.root),
+            )
+          if (!next || next.label !== old.label) edits.set(old.label, next ? '@' + next.label : '')
+          if (old.path !== path) edits.set(old.path, path ? '@' + path : '')
+        }
+        const text = drafts.read(current)
+        const next = rewriteMentions(text, before, edits)
+        if (text !== next) {
+          drafts.write(current, next)
+          refreshDraft((n) => n + 1)
+        }
+        setContextSelection({ sessionId: current, value })
+        setContextPreview(null)
+      }
+    }
+    await refreshFiles()
+  }
+
+  const fileActionRef = useRef(afterFileAction)
+  fileActionRef.current = afterFileAction
+
+  // A folder owns a workspace. File drops change only the destination conversation.
+  const dropInChat = async (paths: string[], target?: AgentSessionSummary) => {
+    if (
+      !paths.length ||
+      contextMutationLock.current ||
+      createLock.current ||
+      sessionSwitchQueue.current
+    )
+      return
+    if (botChat) {
+      await attachPathsToSession(paths)
+      return
+    }
+    if (paths.length > 16) {
+      setError(zh ? '一次最多拖入 16 项。' : 'Drop up to 16 items at a time.')
+      return
+    }
+    if (target?.status === 'running') {
+      setError(zh ? '目标会话正在运行。' : 'This conversation is busy.')
+      return
+    }
+    const api = workspaceAgentApi()
+    const epoch = sendEpoch.current
+    contextMutationLock.current = true
+    setAttachingFiles(true)
+    setError(null)
+    try {
+      // Older embedded clients only support attaching paths to the active chat.
+      const created = await api.folderConversation?.(paths)
+      if (epoch !== sendEpoch.current) return
+      if (created) {
+        ++sendEpoch.current
+        setAttachedSkills([])
+        setDrawerOpen(false)
+        setNavigationOpen(
+          [
+            navigationKey('history'),
+            sessionProjectKey(created.project?.id ?? 'workspace:' + created.workspaceId),
+          ],
+          true,
+        )
+        await loadWorkspace(await api.getWorkspace(), created.id)
+        selectSidebarTab('sessions')
+        setActivationEpoch((v) => v + 1)
+        return
+      }
+      if (target && target.id !== activeSessionRef.current) {
+        const previous = await api.getContextSelection(target.id)
+        const next = await api.attachContextFiles(target.id, paths)
+        const oldFiles = sessionReferenceFiles(previous.filePaths)
+        const added = next.addedPaths?.map((file) => file.path) ?? paths
+        drafts.write(
+          target.id,
+          appendFileMentions(
+            drafts.read(target.id),
+            added,
+            mentionCandidates(oldFiles, null, lang),
+            mentionCandidates(sessionReferenceFiles(next.filePaths), null, lang),
+            target.folderPath ?? '',
+          ),
+        )
+        if (epoch === sendEpoch.current) selectSession(target)
+        return
+      }
+      if (running) {
+        setError(
+          zh
+            ? '当前会话正在执行，请拖到其他会话。'
+            : 'Drop on a different conversation while this one is running.',
+        )
+        return
+      }
+    } catch (cause) {
+      setError(
+        String(cause).includes('workspace_ambiguous_drop')
+          ? zh
+            ? '多个文件夹请与单独文件分开拖入。'
+            : 'Drop folders separately from loose files.'
+          : displayError(cause),
+      )
+      return
+    } finally {
+      contextMutationLock.current = false
+      setAttachingFiles(false)
+    }
+    await attachPathsToSession(paths)
+  }
+  const tabHover = useRef<number | undefined>(undefined)
+  useEffect(() => {
+    const finish = () => {
+      window.clearTimeout(tabHover.current)
+      tabHover.current = undefined
+      setDragOver(false)
+    }
+    window.addEventListener('dragend', finish, true)
+    window.addEventListener('drop', finish, true)
+    return () => {
+      window.clearTimeout(tabHover.current)
+      window.removeEventListener('dragend', finish, true)
+      window.removeEventListener('drop', finish, true)
+    }
+  }, [])
+  const hoverTab = (tab: SidebarTab) => ({
+    onDragOver: (event: React.DragEvent) => {
+      if (!canDropInChat(event.dataTransfer) || sidebarTab === tab) return
+      event.preventDefault()
+      event.stopPropagation()
+      setDragOver(false)
+      if (tabHover.current === undefined)
+        tabHover.current = window.setTimeout(() => {
+          selectSidebarTab(tab)
+          tabHover.current = undefined
+        }, 380)
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
+      window.clearTimeout(tabHover.current)
+      tabHover.current = undefined
+    },
+  })
+
   const applyEventSideEffects = useCallback(
     (event: WorkspaceAgentEvent) => {
       applyDogEvent(event)
@@ -1440,7 +1573,8 @@ export function WorkspaceChat({
     if (bootstrapped.current) return
     bootstrapped.current = true
     void refresh()
-  }, [refresh])
+    void refreshRecentFiles()
+  }, [refresh, refreshRecentFiles])
 
   useEffect(() => {
     let alive = true
@@ -1636,7 +1770,33 @@ export function WorkspaceChat({
     if (!workspace) return
     const unsubscribe =
       workspaceAgentApi().subscribeFiles?.(workspace.id, scheduleFilesRefresh) ?? (() => {})
-    const unsubscribeLocations = window.aiOffice.onFolderChanged?.(() => scheduleFilesRefresh())
+    const unsubscribeLocations = window.aiOffice.onFolderChanged?.((_dirs, change) => {
+      if (!change || botChat) {
+        scheduleFilesRefresh()
+        return
+      }
+      for (const { id, paths } of change.affected) {
+        if (id === activeSessionRef.current) continue
+        const text = drafts.read(id)
+        if (!text) continue
+        const original = mentionCandidates(sessionReferenceFiles(paths), null, lang)
+        const edits = new Map<string, string>()
+        for (const file of original) {
+          if (file.kind !== 'file' || !file.path) continue
+          const updated = relocateBrowserPath(file.path, workspace.root, change.from, change.to)
+          if (updated === file.path) continue
+          edits.set(
+            file.label,
+            updated ? '@' + (file.label === file.path ? updated : browserName(updated)) : '',
+          )
+          edits.set(file.path, updated ? '@' + updated : '')
+        }
+        const next = rewriteMentions(text, original, edits)
+        if (next !== text) drafts.write(id, next)
+      }
+      void fileActionRef.current({ changed: change }).catch(() => scheduleFilesRefresh())
+    })
+
     const handleFocus = () => {
       scheduleFilesRefresh()
       void refreshAgentContext()
@@ -1647,7 +1807,7 @@ export function WorkspaceChat({
       unsubscribeLocations?.()
       window.removeEventListener('focus', handleFocus)
     }
-  }, [refreshAgentContext, refreshFiles, scheduleFilesRefresh, workspace])
+  }, [refreshAgentContext, refreshFiles, scheduleFilesRefresh, workspace,botChat,drafts,lang])
 
   useLayoutEffect(followLatest, [timeline, followLatest])
 
@@ -1905,6 +2065,11 @@ export function WorkspaceChat({
     }
   }
 
+  const inlineRenameSession = async (session: AgentSessionSummary, title: string) => {
+    const next = await workspaceAgentApi().renameSession(session.id, title)
+    setSessions((current) => current.map((item) => (item.id === next.id ? next : item)))
+  }
+
   const beginSessionAction = (
     kind: 'rename' | 'delete',
     session: AgentSessionSummary,
@@ -2054,9 +2219,20 @@ export function WorkspaceChat({
         ? '新对话'
         : 'New conversation'
       : workspaceSessionTitle(activeSession.title || copy.activeSessionFallback, lang)
-  const pendingPermission = timeline.items.find(
-    (item) => item.kind === 'permission' && item.state === 'pending',
+  const pendingPermissions = timeline.items.filter(
+    (item): item is Extract<(typeof timeline.items)[number], { kind: 'permission' }> =>
+      item.kind === 'permission' && item.state === 'pending',
   )
+  const pendingPermission = pendingPermissions[0]
+  const displayRows = timelineForDisplay(timeline, running || !!pendingPermission)
+  const lastNonMemeRow = [...displayRows].reverse().find((row) => row.kind !== 'meme')
+  const streamingMessageId =
+    running &&
+    !pendingPermission &&
+    lastNonMemeRow?.kind === 'message' &&
+    lastNonMemeRow.role === 'assistant'
+      ? lastNonMemeRow.id
+      : undefined
   const activeTool = running
     ? timeline.items
         .slice()
@@ -2073,52 +2249,76 @@ export function WorkspaceChat({
     ? timeline.items.filter((row) => row.kind === 'message').at(-1)
     : undefined
   const verdict = timeline.resolution
+  const revealReply =
+    !running &&
+    requestedSession?.id === activeSessionId &&
+    verdict?.state === 'completed' &&
+    requestedSession?.reveal?.taskId === verdict.taskId &&
+    requestedSession.reveal.revision === verdict.revision
+      ? timeline.items.filter((row) => row.kind === 'message' && row.role === 'assistant').at(-1)
+      : undefined
   const needsAttention = !running && ['error', 'interrupted'].includes(timeline.lastStatus ?? '')
-  const statusLabel = stopping
+  const hasComposerAttachments = Boolean(
+    agentContext?.documentContext ||
+      agentContext?.documentContextError ||
+      referenceFiles.length > 0 ||
+      attachedSkills.length > 0,
+  )
+  const workStatus =
+    pendingPermission || waitingReply
+      ? 'waiting'
+      : running
+        ? 'running'
+        : (timeline.lastStatus ?? 'idle')
+  const backgroundWork = workStatus === 'idle' && activity.running > 0
+  const statusLabel = backgroundWork
     ? zh
-      ? '正在停止'
-      : 'Stopping'
-    : waitingReply
+      ? '后台运行 · ' + activity.running
+      : activity.running + ' running'
+    : stopping
       ? zh
-        ? '等待你补充信息'
-        : 'Waiting for your reply'
-      : needsAttention
-        ? verdict?.savedFiles.length
+        ? '正在停止'
+        : 'Stopping'
+      : pendingPermission
+        ? dogEventLabel('approval', lang)
+        : waitingReply
           ? zh
-            ? '部分完成'
-            : 'Partially completed'
-          : copy.needsAttention
-        : !running && timeline.lastStatus === 'paused'
-          ? zh
-            ? '已暂停'
-            : 'Paused'
-          : !running && timeline.lastStatus === 'cancelled'
-            ? copy.workStopped
-            : !running && timeline.lastStatus === 'completed'
-              ? verdict?.savedFiles.length
-                ? zh
-                  ? '已保存并核对'
-                  : 'Saved and verified'
-                : copy.complete
-              : pendingPermission
-                ? dogEventLabel('approval', lang)
-                : activeTool?.kind === 'tool'
-                  ? workspaceToolLabel(activeTool.name, lang)
-                  : running
-                    ? dogEventLabel(
-                        dogVisual.mood === 'reading'
-                          ? 'read'
-                          : dogVisual.mood === 'writing'
-                            ? 'write'
-                            : 'thinking',
-                        lang,
-                      )
-                    : dogVisual.mood === 'complete'
-                      ? copy.complete
-                      : dogVisual.mood === 'error'
-                        ? copy.needsAttention
-                        : copy.ready
-
+            ? '等待你补充信息'
+            : 'Waiting for your reply'
+          : needsAttention
+            ? verdict?.savedFiles.length
+              ? zh
+                ? '部分完成'
+                : 'Partially completed'
+              : copy.needsAttention
+            : !running && timeline.lastStatus === 'paused'
+              ? zh
+                ? '已暂停'
+                : 'Paused'
+              : !running && timeline.lastStatus === 'cancelled'
+                ? copy.workStopped
+                : !running && timeline.lastStatus === 'completed'
+                  ? verdict?.savedFiles.length
+                    ? zh
+                      ? '已保存并核对'
+                      : 'Saved and verified'
+                    : copy.complete
+                  : activeTool?.kind === 'tool'
+                    ? workspaceToolLabel(activeTool.name, lang)
+                    : running
+                      ? dogEventLabel(
+                          dogVisual.mood === 'reading'
+                            ? 'read'
+                            : dogVisual.mood === 'writing'
+                              ? 'write'
+                              : 'thinking',
+                          lang,
+                        )
+                      : dogVisual.mood === 'complete'
+                        ? copy.complete
+                        : dogVisual.mood === 'error'
+                          ? copy.needsAttention
+                          : copy.ready
   return (
     <aside
       ref={panelRef}
@@ -2126,29 +2326,31 @@ export function WorkspaceChat({
       aria-label={botChat ? agentLabel : copy.panelTitle}
       style={panelStyle}
       onDragEnter={(event) => {
-        if (event.dataTransfer.types.includes('Files')) {
+        if (canDropInChat(event.dataTransfer)) {
           event.preventDefault()
           event.stopPropagation()
-          if (!running && !contextMutationLock.current) setDragOver(true)
+          setDragOver(!(event.target as Element).closest('.workspace-chat-sidebar,.ai-sidebar-tabs,.ai-nav-section')&&!contextMutationLock.current)
         }
       }}
       onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('Files')) {
+        if (canDropInChat(event.dataTransfer)) {
           event.preventDefault()
           event.stopPropagation()
-          event.dataTransfer.dropEffect = running || contextMutationLock.current ? 'none' : 'copy'
+          event.dataTransfer.dropEffect = contextMutationLock.current ? 'none' : 'copy'
         }
       }}
       onDragLeave={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false)
       }}
       onDrop={(event) => {
-        if (event.dataTransfer.types.includes('Files')) {
-          event.preventDefault()
-          event.stopPropagation()
-          setDragOver(false)
-          void attachFiles(Array.from(event.dataTransfer.files))
-        }
+        if (!canDropInChat(event.dataTransfer)) return
+        event.preventDefault()
+        event.stopPropagation()
+        setDragOver(false)
+        if(hasPathDrag(event.dataTransfer) && sidebarRef.current?.contains(event.target as Node))return
+        const paths=droppedPaths(event.dataTransfer)
+        if(paths.length)void dropInChat(paths)
+        else void attachFiles(Array.from(event.dataTransfer.files))
       }}
       onKeyDownCapture={(event) => {
         const modifier = /mac/i.test(navigator.platform) ? event.metaKey : event.ctrlKey
@@ -2167,8 +2369,8 @@ export function WorkspaceChat({
       {dragOver && (
         <div className="workspace-chat-file-drop" aria-hidden="true">
           {isChineseWorkspaceLanguage(lang)
-            ? '松开以添加 @文件引用'
-            : 'Drop to add @file references'}
+            ? '松开引用文件，拖入文件夹新建会话'
+            : 'Drop files to reference or a folder to start a chat'}
         </div>
       )}
       <input
@@ -2199,9 +2401,9 @@ export function WorkspaceChat({
           onPointerDown={(event) => resizePanel('chat-width', event)}
         />
       )}
-      {!botChat && <header className="workspace-chat-header" inert={sessionManagerOpen}>
-        <div className="workspace-chat-title-wrap">
-          <div className="workspace-chat-title-line">
+      {!botChat && (
+        <header className="workspace-chat-header ai-conversation-bar" inert={sessionManagerOpen}>
+          <div className="ai-assistant-brand">
             <DogMascot
               mood={dogVisual.mood}
               frame={dogVisual.frame}
@@ -2209,102 +2411,183 @@ export function WorkspaceChat({
               label={false}
               className="ai-bigdog-avatar"
             />
-            <div className="workspace-chat-title">{copy.panelTitle}</div>
+            <span className="workspace-chat-title" title={agentLabel}>
+              {agentLabel}
+            </span>
           </div>
-          {presentation !== 'home' && (
-            <div className="workspace-chat-workspace-name">
-              <button
-                type="button"
-                className="workspace-chat-workspace-switch"
-                onClick={() => void openWorkspacePicker()}
-                aria-label={copy.changeWorkspace}
-                aria-haspopup="dialog"
-                aria-expanded={workspacePickerOpen}
-                aria-controls="agent-workspace-picker"
-                title={
-                  workspace ? `${copy.changeWorkspace}: ${workspaceTitle}` : copy.chooseWorkspace
-                }
-              >
-                <img src={workspaceFolderIcon} alt="" aria-hidden="true" />
-                <span className="workspace-chat-workspace-label">{copy.workspacePanel}</span>
-                <span className="workspace-chat-workspace-current">
-                  {workspaceTitle ?? copy.workspaceFallback}
-                </span>
-                {workspace && (
-                  <span className="workspace-chat-workspace-source">
-                    {workspace.managedProjectId || workspace.source === 'project'
-                      ? copy.projectSpace
-                      : copy.customFolder}
-                  </span>
-                )}
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  aria-hidden="true"
-                >
-                  <path d="m4 6 4 4 4-4" />
-                </svg>
-              </button>
-            </div>
-          )}
-        </div>
-        <div className="workspace-chat-header-actions">
-          {window.managedSessions && (
+          {workspace && (
             <button
+              ref={navigationToggle}
               type="button"
-              className="workspace-chat-icon-btn ai-bigdog-memory-button"
-              onClick={(event) => openMemoryManager(event.currentTarget)}
-              aria-label={isChineseWorkspaceLanguage(lang) ? '记忆管理' : 'Memory'}
+              className="workspace-chat-icon-btn workspace-chat-navigation-toggle"
+              aria-label={
+                sidebarOpen ? copy.toggleSidebar : copy.toggleSidebar + ' · ' + recordsLabel
+              }
+              title={
+                sidebarOpen
+                  ? zh
+                    ? '收起侧栏'
+                    : 'Collapse sidebar'
+                  : copy.toggleSidebar + ' · ' + recordsLabel
+              }
+              aria-expanded={sidebarOpen}
+              aria-controls={sidebarId}
+              onClick={(event) => {
+                if (
+                  !sidebarOpen &&
+                  (event.target as Element).closest('.ai-record-badge,.ai-record-signal')
+                )
+                  openRecords()
+                else showSidebar(!sidebarOpen)
+              }}
             >
-              <BookOpen16Regular aria-hidden="true"/><span>{zh ? '记忆管理' : 'Memory'}</span>
+              {sidebarOpen ? (
+                <PanelLeftContract16Regular aria-hidden="true" />
+              ) : (
+                <PanelLeftExpand16Regular aria-hidden="true" />
+              )}
+              {!sidebarOpen && <RecordBadge activity={activity} />}
             </button>
           )}
-          {onPresentationChange && (
+          <div className="ai-conversation-location">
             <button
               type="button"
-              className="workspace-chat-icon-btn"
-              onClick={onPresentationChange}
-              aria-label={presentation === 'window' ? copy.dockWindow : copy.openWindow}
-              data-tip={presentation === 'window' ? copy.dockWindow : copy.openWindow}
+              className="workspace-chat-workspace-switch"
+              onClick={() => void openWorkspacePicker()}
+              aria-label={copy.changeWorkspace}
+              aria-haspopup="dialog"
+              aria-expanded={workspacePickerOpen}
+              aria-controls="agent-workspace-picker"
+              title={
+                workspace
+                  ? [
+                      copy.changeWorkspace,
+                      workspace.root,
+                      zh
+                        ? '会话按项目或文件夹分组，文件树和相对路径从这里开始。'
+                        : 'Groups conversations and sets the starting point for files and relative paths.',
+                    ].join('\n')
+                  : copy.chooseWorkspace
+              }
             >
+              <img src={workspaceFolderIcon} alt="" aria-hidden="true" />
+              <span className="workspace-chat-workspace-current">
+                {workspaceTitle ?? copy.workspaceFallback}
+              </span>
               <svg
-                width="17"
-                height="17"
-                viewBox="0 0 24 24"
+                width="12"
+                height="12"
+                viewBox="0 0 16 16"
                 fill="none"
                 stroke="currentColor"
-                strokeWidth="1.6"
+                strokeWidth="1.5"
                 aria-hidden="true"
               >
-                {presentation === 'window' ? (
-                  <>
-                    <rect x="3" y="4" width="18" height="16" rx="2" />
-                    <path d="M14 4v16M6 12h5m-2-2 2 2-2 2" />
-                  </>
-                ) : (
-                  <>
-                    <path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14" />
-                  </>
-                )}
+                <path d="m4 6 4 4 4-4" />
               </svg>
             </button>
-          )}
-          {presentation !== 'home' && (
-            <button
-              className="workspace-chat-icon-btn"
-              onClick={onClose}
-              aria-label={copy.hideChat}
-              data-tip={copy.hideKeepsRunning}
-            >
-                <Dismiss16Regular aria-hidden="true"/>
-            </button>
-          )}
-        </div>
-      </header>}
+            {workspace && (
+              <span className="workspace-chat-active-title" title={activeTitle}>
+                {activeTitle}
+              </span>
+            )}
+          </div>
+          <div className="workspace-chat-header-actions">
+            {workspace && (
+              <button
+                type="button"
+                className="workspace-chat-progress ai-work-status"
+                data-status={backgroundWork ? 'running' : workStatus}
+                aria-label={
+                  (zh ? '大狗工作状态' : 'Assistant status') +
+                  ' · ' +
+                  statusLabel +
+                  ' · ' +
+                  recordsLabel
+                }
+                title={[
+                  statusLabel,
+                  zh ? '查看工作记录' : 'Show work records',
+                  copy.hideKeepsRunning,
+                ].join('\n')}
+                onClick={openRecords}
+                aria-controls={recordsId}
+              >
+                <span className="workspace-chat-status-dot" aria-hidden="true" />
+                <span role="status">{statusLabel}</span>
+              </button>
+            )}
+            {workspace && !sidebarOpen && (
+              <button
+                type="button"
+                className="workspace-chat-icon-btn ai-new-chat-shortcut"
+                disabled={creatingSession || switchingSession}
+                onClick={() => void createSession()}
+                aria-label={copy.newSession}
+                title={copy.newSession}
+              >
+                <Add16Regular aria-hidden="true" />
+              </button>
+            )}
+            {window.managedSessions && (
+              <button
+                type="button"
+                className="workspace-chat-icon-btn ai-bigdog-memory-button"
+                onClick={(event) => openMemoryManager(event.currentTarget)}
+                aria-label={
+                  isChineseWorkspaceLanguage(lang) ? '记忆与会话管理' : 'Memory & sessions'
+                }
+              >
+                <BookOpen16Regular aria-hidden="true" />
+                <span>{zh ? '记忆与会话' : 'Memory'}</span>
+              </button>
+            )}
+            {onPresentationChange && (
+              <button
+                type="button"
+                className="workspace-chat-icon-btn"
+                onClick={onPresentationChange}
+                aria-label={presentation === 'window' ? copy.dockWindow : copy.openWindow}
+                data-tip={presentation === 'window' ? copy.dockWindow : copy.openWindow}
+              >
+                <svg
+                  width="17"
+                  height="17"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.6"
+                  aria-hidden="true"
+                >
+                  {presentation === 'window' ? (
+                    <>
+                      <rect x="3" y="4" width="18" height="16" rx="2" />
+                      <path d="M14 4v16M6 12h5m-2-2 2 2-2 2" />
+                    </>
+                  ) : (
+                    <>
+                      <path d="M10 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5M14 3h7v7M21 3 10 14" />
+                    </>
+                  )}
+                </svg>
+              </button>
+            )}
+            {presentation !== 'home' && (
+              <button
+                className="workspace-chat-icon-btn"
+                onClick={onClose}
+                aria-label={copy.hideChat}
+                data-tip={copy.hideKeepsRunning}
+              >
+                <Dismiss16Regular aria-hidden="true" />
+              </button>
+            )}
+          </div>
+          <span className="ai-work-update" role="status" aria-live="polite" aria-atomic="true">
+            {announce && <span>{zh ? '有新的任务更新' : 'New task update'}</span>}
+          </span>
+        </header>
+      )}
 
       {sessionManagerOpen && !advancedSessions && window.managedSessions && (
         <MemoryPanel
@@ -2317,16 +2600,20 @@ export function WorkspaceChat({
       {sessionManagerOpen && advancedSessions && window.managedSessions && (
         <ManagedSessionsPanel
           currentSessionId={activeSessionId}
+          initialSessionId={managedFocusId}
+          onSwitchToMemory={() => setAdvancedSessions(false)}
           onLoadMemory={async (id) => {
             await loadSessionMemory(id)
             setSessionManagerOpen(false)
             setAdvancedSessions(false)
+            setManagedFocusId(null)
           }}
           lang={lang}
-          onClose={() => directHistoryManager.current ? closeMemoryManager() : setAdvancedSessions(false)}
+          onClose={closeMemoryManager}
           onFolder={() => {
             setSessionManagerOpen(false)
             setAdvancedSessions(false)
+            setManagedFocusId(null)
             void openWorkspacePicker('folder')
           }}
           onResume={async (id) => {
@@ -2335,6 +2622,7 @@ export function WorkspaceChat({
             setActivationEpoch((value) => value + 1)
             setSessionManagerOpen(false)
             setAdvancedSessions(false)
+            setManagedFocusId(null)
           }}
         />
       )}
@@ -2498,104 +2786,187 @@ export function WorkspaceChat({
       ) : (
         <div
           inert={sessionManagerOpen}
+          data-sidebar-tab={sidebarTab}
           className={`workspace-chat-grid ${sidebarOpen ? 'sidebar-open' : 'sidebar-closed'}`}
         >
           <aside
             className="workspace-chat-sidebar"
             ref={sidebarRef}
-            id="agent-workspace-sidebar"
+            id={sidebarId}
+            onKeyDown={event=>{
+              if(event.key==='Escape'&&!event.defaultPrevented&&!event.nativeEvent.isComposing && sidebarTab==='records'){
+                event.preventDefault()
+                event.stopPropagation()
+                showSidebar(false)
+                navigationToggle.current?.focus()
+              }
+            }}
             hidden={!sidebarOpen}
           >
+            <div
+              className="ai-sidebar-tabs"
+              role="tablist"
+              aria-label={zh ? '侧栏切换' : 'Sidebar view'}
+              onKeyDown={(event) => {
+                if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
+                const tabs = Array.from(
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+                )
+                const index = tabs.indexOf(event.target as HTMLButtonElement)
+                if (index < 0) return
+                event.preventDefault()
+                const next =
+                  event.key === 'Home'
+                    ? 0
+                    : event.key === 'End'
+                      ? tabs.length - 1
+                      : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length
+                tabs[next]?.focus()
+                tabs[next]?.click()
+              }}
+            >
+              <button
+                type="button"
+                role="tab"
+                {...hoverTab('sessions')}
+                tabIndex={sidebarTab === 'sessions' ? 0 : -1}
+                aria-controls={sidebarId + '-sessions'}
+                aria-selected={sidebarTab === 'sessions'}
+                className={sidebarTab === 'sessions' ? 'active' : ''}
+                onClick={() => selectSidebarTab('sessions')}
+              >
+                <span>{zh ? '会话' : 'Chats'}</span>
+                <small>{sessions.length}</small>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                {...hoverTab('files')}
+                tabIndex={sidebarTab === 'files' ? 0 : -1}
+                aria-controls={sidebarId + '-files'}
+                aria-selected={sidebarTab === 'files'}
+                className={sidebarTab === 'files' ? 'active' : ''}
+                onClick={() => selectSidebarTab('files')}
+              >
+                <span>{zh ? '文件' : 'Files'}</span>
+                <small>
+                  {referenceFiles.filter(
+                    (f) =>
+                      !navigationFiles.local.some(
+                        (local) =>
+                          referencePathKey(local.path, workspace.root) ===
+                          referencePathKey(f.path, workspace.root),
+                      ),
+                  ).length +
+                    navigationFiles.local.length +
+                    navigationFiles.external.length}
+                </small>
+                {referenceFiles.length > 0 && (
+                  <span
+                    className="ai-sidebar-tab-dot"
+                    title={
+                      zh
+                        ? `已引用 ${referenceFiles.length} 个文件`
+                        : `${referenceFiles.length} referenced`
+                    }
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                ref={recordsTab}
+                aria-controls={recordsId}
+                aria-label={recordsLabel}
+                title={recordsLabel}
+                tabIndex={sidebarTab === 'records' ? 0 : -1}
+                aria-selected={sidebarTab === 'records'}
+                className={sidebarTab === 'records' ? 'active' : ''}
+                onClick={() => {
+                  if (!recordsVisible && activity.unread) setRecordsRequest((n) => n + 1)
+                  selectSidebarTab('records')
+                }}
+              >
+                <span>{zh ? '工作记录' : 'Records'}</span>
+                <RecordBadge activity={activity} />
+              </button>
+            </div>
             <WorkspaceSessionHistory
+              panelId={sidebarId+'-sessions'}
               sessions={sessions}
               activeId={activeSessionId}
               lang={lang}
               creating={creatingSession || switchingSession}
               busy={sessionSaving}
-              showing={sidebarOpen && !sessionManagerOpen}
+              showing={sidebarOpen && sidebarTab==='sessions' && !sessionManagerOpen}
+              hidden={sidebarTab !== 'sessions'}
+              onDropPaths={(paths,target)=>void dropInChat(paths,target)}
+              onStartFolder={(path)=>void dropInChat([path])}
               onSelect={selectSession}
               onCreate={createSession}
               onAction={beginSessionAction}
+              onInlineRename={inlineRenameSession}
               onManage={window.managedSessions ? openHistoryManager : undefined}
             />
-            <section className="ai-nav-section ai-nav-files">
-              <div className="workspace-chat-section-head workspace-chat-files-head ai-nav-head">
-                <button
-                  type="button"
-                  className="ai-nav-disclosure"
-                  aria-expanded={disclosure(filesSection)}
-                  aria-controls={filesRegion}
-                  onClick={() => setNavigationOpen([filesSection], !disclosure(filesSection))}
-                >
-                  <ChevronRight16Regular className="ai-nav-chevron" />
-                  <span>{zh ? '工作区文件' : 'Workspace files'}</span>
-                </button>
-                <button
-                  type="button"
-                  className="ai-nav-icon"
-                  onClick={() => void refreshFiles()}
-                  aria-label={copy.refreshFiles}
-                  data-tip={copy.refreshFiles}
-                >
-                  <ArrowClockwise16Regular aria-hidden="true" />
-                </button>
-              </div>
-              <div className="workspace-chat-file-list" id={filesRegion} hidden={!disclosure(filesSection)}>
-                {referenceFiles.length > 0 && (
-                  <div className="workspace-chat-reference-list">
-                    <div className="workspace-chat-muted">
-                      {isChineseWorkspaceLanguage(lang) ? '本会话引用' : 'Conversation references'}
-                    </div>
-                    {referenceFiles.map((file) => (
-                      <button
-                        type="button"
-                        className="workspace-chat-file"
-                        key={file.path}
-                        title={relativeWorkspacePath(file.path, workspace.root) ?? file.path}
-                        onClick={() => void openFile(file.path)}
-                      >
-                        <span className={`workspace-chat-file-type ${file.type}`}>
-                          {workspaceFileLabel(file)}
-                        </span>
-                        <span className="workspace-chat-file-name">{file.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {files.length === 0 && referenceFiles.length === 0 && (
-                  <div className="workspace-chat-muted">{copy.noFiles}</div>
-                )}
-                {fileTree.map((node) => (
-                  <FileTreeBranch
-                    key={navigationKey(workspace.id, node.path)}
-                    node={node}
-                    workspaceId={workspace.id}
-                    generation={fileRefreshVersion.current}
-                    disclosure={disclosure}
-                    zh={zh}
-                    onOpen={(path) => void openFile(path)}
-                  />
-                ))}
-                {navigationFiles.external.map((entry) => (
-                  <FileTreeBranch
-                    key={navigationKey(workspace.id, 'registered', entry.path)}
-                    workspaceId={workspace.id}
-                    generation={fileRefreshVersion.current}
-                    disclosure={disclosure}
-                    zh={zh}
-                    node={{
-                      path: entry.path,
-                      name: entry.name,
-                      directory: entry.directory,
-                      entry,
-                      children: [],
-                      lazy: entry.directory,
-                    }}
-                    onOpen={(path) => void openFile(path)}
-                  />
-                ))}
-              </div>
-            </section>
+            <WorkspaceFilesPanel
+              panelId={sidebarId+'-files'}
+              workspace={workspace}
+              referenceFiles={referenceFiles}
+              localFiles={navigationFiles.local}
+              externalFiles={navigationFiles.external}
+              recentFiles={recentFiles}
+              lang={lang}
+              busy={running || attachingFiles || contextSaving}
+              hidden={sidebarTab !== 'files'}
+              refreshGeneration={fileRefreshVersion.current}
+              noFilesLabel={copy.noFiles}
+              refreshLabel={copy.refreshFiles}
+              listDirectory={(dirPath) =>
+                workspaceAgentApi().listFiles({ path: dirPath, recursive: false })
+              }
+              onOpenFile={(path) => void openFile(path)}
+              onStartFolder={(paths)=>void dropInChat(paths)}
+              onFileChanged={async(result)=>{if(!result.changed||!window.aiOffice.onFolderChanged)await afterFileAction(result)}}
+              onAttachPath={(path) => void attachPathsToSession([path])}
+              onInsertMention={insertFileMentionFromSidebar}
+              onRemoveReference={(path) =>
+                void removeReference(path).catch((cause) => setError(displayError(cause)))
+              }
+              onAddFiles={() => {
+                if (!running && !contextMutationLock.current) filePickerRef.current?.click()
+              }}
+              onChangeWorkspace={() => void openWorkspacePicker('folder')}
+              onRefresh={() => void refreshFiles()}
+            />
+            {!botChat && (
+              <ConversationRecords
+                lang={lang}
+                panelId={recordsId}
+                visible={recordsVisible}
+                requestTasks={recordsRequest}
+                onActivityChange={updateActivity}
+                onNavigate={() => {
+                  selectSidebarTab('sessions')
+                  setDrawerOpen(false)
+                }}
+                sessionId={activeSessionId}
+                revision={timeline.items
+                  .filter((item) => item.kind === 'run')
+                  .map((item) => (item.kind === 'run' ? `${item.run.id}:${item.run.state}` : ''))
+                  .join('|')}
+                undoingRunId={undoingRunId}
+                onUndo={(runId) => void undoRun(runId)}
+                onWordReview={(runId, path) => void openWordReview(runId, path)}
+                onOpen={(path, artifactId) =>
+                  artifactId && activeSessionId && window.aiOfficeTasks
+                    ? void window.aiOfficeTasks
+                        .openArtifact(activeSessionId, artifactId)
+                        .catch((cause) => setError(displayError(cause)))
+                    : void openFile(path)
+                }
+              />
+            )}
           </aside>
           <div
             className="workspace-chat-inner-resize workspace-chat-sidebar-resize"
@@ -2607,78 +2978,6 @@ export function WorkspaceChat({
           />
 
           <section className="workspace-chat-main" ref={mainRef}>
-            {!botChat && (
-              <div className="workspace-chat-main-head">
-                <button
-                  type="button"
-                  className="workspace-chat-icon-btn workspace-chat-navigation-toggle"
-                  aria-label={copy.toggleSidebar}
-                  data-tip={copy.toggleSidebar}
-                  aria-expanded={sidebarOpen}
-                  aria-controls="agent-workspace-sidebar"
-                  onClick={() =>
-                    compactPanel
-                      ? setDrawerOpen(!sidebarOpen)
-                      : setNavigationOpen([sidebarKey], !sidebarOpen)
-                  }
-                >
-                  {sidebarOpen ? (
-                    <PanelLeftContract16Regular aria-hidden="true" />
-                  ) : (
-                    <PanelLeftExpand16Regular aria-hidden="true" />
-                  )}
-                  <span>
-                    {presentation === 'home'
-                      ? isChineseWorkspaceLanguage(lang)
-                        ? '历史与文件'
-                        : 'History & files'
-                      : copy.workspacePanel}
-                  </span>
-                </button>
-                <div className="workspace-chat-active-title" title={activeTitle}>
-                  {activeTitle}
-                </div>
-                <div
-                  className="workspace-chat-activity"
-                  role="group"
-                  aria-label={isChineseWorkspaceLanguage(lang) ? '任务与记录' : 'Tasks and records'}
-                >
-                  <ConversationRecords
-                    lang={lang}
-                    sessionId={activeSessionId}
-                    revision={timeline.items
-                      .filter((item) => item.kind === 'run')
-                      .map((item) =>
-                        item.kind === 'run' ? `${item.run.id}:${item.run.state}` : '',
-                      )
-                      .join('|')}
-                    undoingRunId={undoingRunId}
-                    onUndo={(runId) => void undoRun(runId)}
-                    onWordReview={(runId, path) => void openWordReview(runId, path)}
-                    onOpen={(path, artifactId) =>
-                      artifactId && activeSessionId && window.aiOfficeTasks
-                        ? void window.aiOfficeTasks
-                            .openArtifact(activeSessionId, artifactId)
-                            .catch((cause) => setError(displayError(cause)))
-                        : void openFile(path)
-                    }
-                  />
-                </div>
-                {!sidebarOpen && (
-                  <button
-                    type="button"
-                    className="workspace-chat-icon-btn ai-nav-new-session"
-                    disabled={creatingSession || switchingSession}
-                    onClick={() => void createSession()}
-                    aria-label={copy.newSession}
-                    data-tip={copy.newSession}
-                  >
-                    <Add16Regular aria-hidden="true" />
-                    <span>{copy.newSession}</span>
-                  </button>
-                )}
-              </div>
-            )}
             <div
               className="workspace-chat-scroll"
               ref={scrollRef}
@@ -2698,12 +2997,15 @@ export function WorkspaceChat({
                   insert={fillExample}
                 />
               )}
-              {timelineForDisplay(timeline, running || !!pendingPermission).map((item) => {
+              {displayRows.map((item) => {
                 if (item.kind === 'work')
                   return <WorkspaceToolSteps key={item.id} group={item} lang={lang} />
                 if (item.kind === 'message') {
                   return (
-                    <div className={`workspace-chat-message ${item.role}`} key={item.id}>
+                    <div
+                      className={`workspace-chat-message ${item.role}${item.id === streamingMessageId ? ' is-streaming' : ''}`}
+                      key={item.id}
+                    >
                       <div className="workspace-chat-message-role">
                         {item.role === 'assistant' && (
                           <img
@@ -2713,7 +3015,7 @@ export function WorkspaceChat({
                             aria-hidden="true"
                           />
                         )}
-                        {item.role === 'user' ? copy.you : agentLabel}
+                        {item.role === 'user' ? profile?.userName || copy.you : agentLabel}
                       </div>
                       <div className="workspace-chat-message-text">
                         {item.role === 'assistant' ? (
@@ -2721,6 +3023,8 @@ export function WorkspaceChat({
                             value={item.text}
                             zh={zh}
                             showFull={item === pendingQuestion}
+                            expandRequest={item === revealReply ? requestedSession?.nonce : undefined}
+                            streaming={item.id === streamingMessageId}
                           />
                         ) : (
                           item.text
@@ -2729,59 +3033,61 @@ export function WorkspaceChat({
                     </div>
                   )
                 }
+                if (item.kind === 'meme') {
+                  return (
+                    <div
+                      className={`workspace-chat-dog-meme workspace-chat-dog-meme-${item.mood}`}
+                      key={item.id}
+                      role="status"
+                      aria-label={dogEventLabel(item.event, lang)}
+                    >
+                      <img
+                        src={item.frame}
+                        className="workspace-chat-dog-meme-image"
+                        alt={dogEventLabel(item.event, lang)}
+                        loading="lazy"
+                      />
+                      <div className="workspace-chat-dog-meme-copy">
+                        <span className="workspace-chat-dog-meme-role">
+                          <img src={chatIcon} alt="" aria-hidden="true" />
+                          {agentLabel}
+                        </span>
+                        <span className="workspace-chat-dog-meme-label">
+                          {dogEventLabel(item.event, lang)}
+                        </span>
+                      </div>
+                    </div>
+                  )
+                }
                 if (item.kind === 'permission') {
+                  if (item.state === 'pending') {
+                    return (
+                      <div className="workspace-chat-permission pending-inline" key={item.id}>
+                        <span className="workspace-chat-permission-dot" aria-hidden="true" />
+                        <strong>{workspacePermissionText(item.title, lang)}</strong>
+                        <span className="workspace-chat-permission-state">
+                          {zh ? '请在下方停靠栏确认' : 'Confirm in dock below'}
+                        </span>
+                      </div>
+                    )
+                  }
                   return (
                     <div className={`workspace-chat-permission ${item.state}`} key={item.id}>
                       <div className="workspace-chat-permission-copy">
                         <strong>{workspacePermissionText(item.title, lang)}</strong>
                         <span>{workspacePermissionText(item.description, lang)}</span>
-                        {item.state === 'pending' && item.round && (
-                          <small title={item.round.baseVersion}>
-                            {copy.roundApprovalScope} · {item.round.baseVersion.slice(0, 12)}
-                          </small>
-                        )}
                       </div>
-                      {item.state === 'pending' ? (
-                        <div className="workspace-chat-permission-actions">
-                          <button
-                            type="button"
-                            disabled={resolving === item.requestId}
-                            onClick={() => void resolvePermission(item.requestId, 'deny')}
-                          >
-                            {copy.deny}
-                          </button>
-                          <button
-                            type="button"
-                            className={item.round ? undefined : 'primary'}
-                            disabled={resolving === item.requestId}
-                            onClick={() => void resolvePermission(item.requestId, 'allow-once')}
-                          >
-                            {copy.allowOnce}
-                          </button>
-                          {item.round && (
-                            <button
-                              type="button"
-                              className="primary"
-                              disabled={resolving === item.requestId}
-                              onClick={() => void resolvePermission(item.requestId, 'allow-round')}
-                            >
-                              {copy.allowRound}
-                            </button>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="workspace-chat-permission-state">
-                          {item.reason === 'expired'
-                            ? copy.expired
-                            : item.reason === 'cancelled'
-                              ? copy.workStopped
-                              : item.state === 'allowed'
-                                ? item.round?.approved
-                                  ? copy.allowedRound
-                                  : copy.allowedOnce
-                                : copy.denied}
-                        </span>
-                      )}
+                      <span className="workspace-chat-permission-state">
+                        {item.reason === 'expired'
+                          ? copy.expired
+                          : item.reason === 'cancelled'
+                            ? copy.workStopped
+                            : item.state === 'allowed'
+                              ? item.round?.approved
+                                ? copy.allowedRound
+                                : copy.allowedOnce
+                              : copy.denied}
+                      </span>
                     </div>
                   )
                 }
@@ -2835,6 +3141,62 @@ export function WorkspaceChat({
                 {error}
               </div>
             )}
+            {pendingPermissions.length > 0 && (
+              <div
+                className="workspace-chat-approval-dock"
+                role="region"
+                aria-label={zh ? '待确认操作' : 'Pending approvals'}
+              >
+                {pendingPermissions.map((item) => (
+                  <div className="workspace-chat-permission pending" key={item.id}>
+                    <div className="workspace-chat-permission-copy">
+                      <div className="workspace-chat-permission-head">
+                        <span className="workspace-chat-permission-badge">
+                          {zh ? '需要确认' : 'Approval needed'}
+                        </span>
+                        <strong>{workspacePermissionText(item.title, lang)}</strong>
+                      </div>
+                      <span>{workspacePermissionText(item.description, lang)}</span>
+                      {item.round && (
+                        <details className="workspace-chat-tech-detail">
+                          <summary>{zh ? '技术详情' : 'Technical details'}</summary>
+                          <small title={item.round.baseVersion}>
+                            {copy.roundApprovalScope} · {item.round.baseVersion.slice(0, 12)}
+                          </small>
+                        </details>
+                      )}
+                    </div>
+                    <div className="workspace-chat-permission-actions">
+                      <button
+                        type="button"
+                        disabled={resolving === item.requestId}
+                        onClick={() => void resolvePermission(item.requestId, 'deny')}
+                      >
+                        {copy.deny}
+                      </button>
+                      <button
+                        type="button"
+                        className={item.round ? undefined : 'primary'}
+                        disabled={resolving === item.requestId}
+                        onClick={() => void resolvePermission(item.requestId, 'allow-once')}
+                      >
+                        {copy.allowOnce}
+                      </button>
+                      {item.round && (
+                        <button
+                          type="button"
+                          className="primary"
+                          disabled={resolving === item.requestId}
+                          onClick={() => void resolvePermission(item.requestId, 'allow-round')}
+                        >
+                          {copy.allowRound}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             <form
               ref={composerRef}
               className="workspace-chat-composer"
@@ -2843,40 +3205,34 @@ export function WorkspaceChat({
                 void send(running)
               }}
             >
-              <details
-                className={`workspace-chat-progress ${running ? 'running' : ''} ${pendingPermission ? 'waiting' : ''}`}
-                data-status={
-                  pendingPermission || waitingReply
-                    ? 'waiting'
-                    : running
-                      ? 'running'
-                      : (timeline.lastStatus ?? 'idle')
-                }
-              >
-                <summary>
-                  <span className="workspace-chat-status-dot" aria-hidden="true" />
-                  <span role="status">{statusLabel}</span>
-                  <span className="workspace-chat-progress-hint">{copy.statusDetails}</span>
-                </summary>
-                <div className="workspace-chat-progress-detail">
-                  <DogMascot mood={dogVisual.mood} frame={dogVisual.frame} compact label={false} />
-                  <span>{copy.hideKeepsRunning}</span>
-                  {pendingPermission && (
-                    <button
-                      type="button"
-                      className="workspace-chat-secondary-btn"
-                      onClick={() => {
-                        scrollRef.current
-                          ?.querySelector('.workspace-chat-permission.pending')
-                          ?.scrollIntoView({ block: 'center' })
-                      }}
-                    >
-                      {copy.viewApproval}
-                    </button>
-                  )}
-                </div>
-              </details>
-              {guideDraft && input.trim() && (
+              {botChat && (
+                <details
+                  className={`workspace-chat-progress ${running ? 'running' : ''} ${pendingPermission ? 'waiting' : ''}`}
+                  data-status={
+                    pendingPermission || waitingReply
+                      ? 'waiting'
+                      : running
+                        ? 'running'
+                        : (timeline.lastStatus ?? 'idle')
+                  }
+                >
+                  <summary>
+                    <span className="workspace-chat-status-dot" aria-hidden="true" />
+                    <span role="status">{statusLabel}</span>
+                    <span className="workspace-chat-progress-hint">{copy.statusDetails}</span>
+                  </summary>
+                  <div className="workspace-chat-progress-detail">
+                    <DogMascot
+                      mood={dogVisual.mood}
+                      frame={dogVisual.frame}
+                      compact
+                      label={false}
+                    />
+                    <span>{copy.hideKeepsRunning}</span>
+                  </div>
+                </details>
+              )}
+              {guideDraft && (!guideDraft.sessionId||guideDraft.sessionId===activeSessionId) && input.trim() && (
                 <div className="desk-draft-offer">
                   <span>{zh ? '已保留当前草稿' : 'Current draft kept'}</span>
                   <button
@@ -2892,6 +3248,84 @@ export function WorkspaceChat({
                   <button type="button" onClick={consumeGuideDraft}>
                     {zh ? '忽略' : 'Dismiss'}
                   </button>
+                </div>
+              )}
+              {hasComposerAttachments && (
+                <div className="workspace-chat-composer-attachments">
+                  {(agentContext?.documentContext || agentContext?.documentContextError) && (
+                    <div className="workspace-chat-current-document">
+                      <span>
+                        {agentContext.documentContext?.name ??
+                          displayError(agentContext.documentContextError)}
+                      </span>
+                      {agentContext.documentContext?.dirty && (
+                        <span className="workspace-chat-doc-dirty">
+                          {isChineseWorkspaceLanguage(lang) ? '未保存' : 'Unsaved'}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={running}
+                        aria-label={
+                          isChineseWorkspaceLanguage(lang)
+                            ? '移除当前文档上下文'
+                            : 'Remove current document context'
+                        }
+                        onClick={() => {
+                          void workspaceAgentApi()
+                            .clearDocumentContext()
+                            .then(refreshAgentContext)
+                            .catch((cause) => setError(displayError(cause)))
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  )}
+                  {referenceFiles.length > 0 && (
+                    <div
+                      className="workspace-chat-reference-chips"
+                      aria-label={
+                        isChineseWorkspaceLanguage(lang)
+                          ? '会话参考文件'
+                          : 'Conversation reference files'
+                      }
+                    >
+                      {referenceFiles.map((file) => (
+                        <div className="workspace-chat-reference-chip" key={file.path}>
+                          <button
+                            type="button"
+                            title={file.path}
+                            onClick={() => void openFile(file.path)}
+                          >
+                            @{file.name}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={running || attachingFiles || contextSaving}
+                            aria-label={`${isChineseWorkspaceLanguage(lang) ? '移除引用' : 'Remove reference'} ${file.name}`}
+                            onClick={() =>
+                              void removeReference(file.path).catch((cause) =>
+                                setError(displayError(cause)),
+                              )
+                            }
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {attachedSkills.length > 0 && (
+                    <AiSkillChips
+                      listSkills={() => window.aiOffice.skillsList()}
+                      names={attachedSkills}
+                      lang={lang}
+                      onRemove={(name) =>
+                        setAttachedSkills((previous) => previous.filter((n) => n !== name))
+                      }
+                    />
+                  )}
                 </div>
               )}
               <div className="workspace-chat-input-anchor">
@@ -3015,40 +3449,6 @@ export function WorkspaceChat({
                   </div>
                 )}
               </div>
-              {referenceFiles.length > 0 && (
-                <div
-                  className="workspace-chat-reference-chips"
-                  aria-label={
-                    isChineseWorkspaceLanguage(lang)
-                      ? '会话参考文件'
-                      : 'Conversation reference files'
-                  }
-                >
-                  {referenceFiles.map((file) => (
-                    <div className="workspace-chat-reference-chip" key={file.path}>
-                      <button
-                        type="button"
-                        title={file.path}
-                        onClick={() => void openFile(file.path)}
-                      >
-                        @{file.name}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={running || attachingFiles || contextSaving}
-                        aria-label={`${isChineseWorkspaceLanguage(lang) ? '移除引用' : 'Remove reference'} ${file.name}`}
-                        onClick={() =>
-                          void removeReference(file.path).catch((cause) =>
-                            setError(displayError(cause)),
-                          )
-                        }
-                      >
-                        ×
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
               {attachingFiles && (
                 <div className="workspace-chat-muted" role="status">
                   {isChineseWorkspaceLanguage(lang)
@@ -3057,99 +3457,7 @@ export function WorkspaceChat({
                 </div>
               )}
               <div className="workspace-chat-composer-actions">
-                {(agentContext?.documentContext || agentContext?.documentContextError) && (
-                  <div className="workspace-chat-current-document">
-                    <span>
-                      {agentContext.documentContext?.name ??
-                        displayError(agentContext.documentContextError)}
-                    </span>
-                    {agentContext.documentContext?.dirty && (
-                      <span>
-                        {isChineseWorkspaceLanguage(lang)
-                          ? '含未保存内容'
-                          : 'Includes unsaved changes'}
-                      </span>
-                    )}
-                    <button
-                      type="button"
-                      disabled={running}
-                      aria-label={
-                        isChineseWorkspaceLanguage(lang)
-                          ? '移除当前文档上下文'
-                          : 'Remove current document context'
-                      }
-                      onClick={() => {
-                        void workspaceAgentApi()
-                          .clearDocumentContext()
-                          .then(refreshAgentContext)
-                          .catch((cause) => setError(displayError(cause)))
-                      }}
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-                <div className="workspace-chat-context-summary">
-                  <button
-                    ref={contextTriggerRef}
-                    type="button"
-                    className="workspace-chat-context-trigger"
-                    aria-label={contextLabel}
-                    aria-expanded={contextOpen}
-                    aria-controls={contextOpen ? contextPanelId : undefined}
-                    onClick={() => void showContext()}
-                  >
-                    {contextLabel}
-                    {referenceFiles.length > 0 && (
-                      <span data-file-count="">
-                        {referenceFiles.length}{' '}
-                        {zh ? '个文件' : referenceFiles.length === 1 ? 'file' : 'files'}
-                      </span>
-                    )}
-                    <svg
-                      viewBox="0 0 16 16"
-                      width="13"
-                      height="13"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="1.5"
-                      aria-hidden="true"
-                    >
-                      <path d="m4 10 4-4 4 4" />
-                    </svg>
-                  </button>
-                  {!botChat && !contextLoadingError && (!activeSessionId || selectedContext) && (
-                    <span
-                      className="workspace-chat-context-status"
-                      data-enabled={selectedContext?.workspaceMemory ?? true}
-                    >
-                      {selectedContext?.workspaceMemory === false
-                        ? zh
-                          ? '自动记忆已关'
-                          : 'Auto memory off'
-                        : zh
-                          ? '自动记忆已开'
-                          : 'Auto memory on'}
-                    </span>
-                  )}
-                </div>
-                <div className="ai-bigdog-model-actions">
-                  {presentation === 'home' && <AiModelPicker bridge={modelBridge} lang={lang} />}
-                  {timeline.usage && <AiUsageChip usage={timeline.usage} session lang={lang} />}
-                  {!activeSessionId ? (
-                    <WorkspaceContextCounter
-                      usage={{ historyBytes: 0, messageCount: 0 }}
-                      lang={lang}
-                    />
-                  ) : (
-                    timeline.contextUsage?.sessionId === activeSessionId && (
-                      <WorkspaceContextCounter
-                        usage={timeline.contextUsage}
-                        lastInputTokens={timeline.lastInputTokens}
-                        lang={lang}
-                      />
-                    )
-                  )}
+                <div className="workspace-chat-composer-tools">
                   {presentation === 'home' && (
                     <AiSkillsMenu
                       lang={lang}
@@ -3167,17 +3475,61 @@ export function WorkspaceChat({
                       }}
                     />
                   )}
-                </div>
-                {attachedSkills.length > 0 && (
-                  <AiSkillChips
-                    listSkills={() => window.aiOffice.skillsList()}
-                    names={attachedSkills}
-                    lang={lang}
-                    onRemove={(name) =>
-                      setAttachedSkills((previous) => previous.filter((n) => n !== name))
+                  {presentation === 'home' && <AiModelPicker bridge={modelBridge} lang={lang} />}
+                  <button
+                    ref={contextTriggerRef}
+                    type="button"
+                    className="workspace-chat-context-trigger"
+                    aria-label={contextLabel}
+                    aria-expanded={contextOpen}
+                    aria-controls={contextOpen ? contextPanelId : undefined}
+                    title={
+                      !botChat && !contextLoadingError && (!activeSessionId || selectedContext)
+                        ? selectedContext?.workspaceMemory === false
+                          ? zh
+                            ? '自动记忆已关 · 点击管理上下文'
+                            : 'Auto memory off · Manage context'
+                          : zh
+                            ? '自动记忆已开 · 点击管理上下文'
+                            : 'Auto memory on · Manage context'
+                        : contextLabel
                     }
-                  />
-                )}
+                    onClick={() => void showContext()}
+                  >
+                    {contextLabel}
+                    {referenceFiles.length > 0 && (
+                      <span data-file-count="">{referenceFiles.length}</span>
+                    )}
+                    <svg
+                      viewBox="0 0 16 16"
+                      width="12"
+                      height="12"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.5"
+                      aria-hidden="true"
+                    >
+                      <path d="m4 10 4-4 4 4" />
+                    </svg>
+                  </button>
+                  <div className="workspace-chat-composer-meta">
+                    {timeline.usage && <AiUsageChip usage={timeline.usage} session lang={lang} />}
+                    {!activeSessionId ? (
+                      <WorkspaceContextCounter
+                        usage={{ historyBytes: 0, messageCount: 0 }}
+                        lang={lang}
+                      />
+                    ) : (
+                      timeline.contextUsage?.sessionId === activeSessionId && (
+                        <WorkspaceContextCounter
+                          usage={timeline.contextUsage}
+                          lastInputTokens={timeline.lastInputTokens}
+                          lang={lang}
+                        />
+                      )
+                    )}
+                  </div>
+                </div>
 
                 <AgentApprovalControl
                   mode={approvalMode}

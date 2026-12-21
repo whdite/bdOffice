@@ -37,3 +37,14 @@ html[data-ai-panel-side='right'] .app-shell.copilot-collapsed .sheet-body {
 html[data-ai-panel-side='right'] .ai-panel-collapse svg {
   transform: scaleX(-1);
 }
+
+/* The disabled Enter artwork has a baked-in pale tile. Match the dark
+   composer while keeping stop and active send actions distinct. */
+:root[data-theme='dark'] .ai-send-btn:disabled:not(.ai-stop-btn) img {
+  filter: invert(0.84);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) .ai-send-btn:disabled:not(.ai-stop-btn) img {
+    filter: invert(0.84);
+  }
+}

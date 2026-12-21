@@ -1,0 +1,122 @@
+.pet-settings {
+  border: 1px solid var(--bot-edge);
+  border-radius: 19px;
+  background: var(--surface);
+  box-shadow: var(--bot-shadow);
+  margin-bottom: 15px;
+  overflow: hidden;
+}
+.pet-settings-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(105px, 28%, 180px);
+  align-items: center;
+  gap: 14px;
+  padding: 17px 22px;
+  background:
+    radial-gradient(ellipse at 86% 108%, var(--bot-tint) 0 23%, transparent 23.4%),
+    linear-gradient(119deg, var(--surface), var(--bot-tint));
+}
+.pet-settings-copy h4 {
+  margin: 0;
+  font-size: clamp(22px, 5cqw, 29px);
+  letter-spacing: -0.04em;
+  line-height: 1.2;
+}
+.pet-settings-copy p {
+  margin: 7px 0 15px;
+  font-size: 13px;
+  color: var(--text-secondary);
+  line-height: 1.65;
+}
+.pet-settings-actions,
+.pet-settings-controls,
+.pet-size-picker,
+.pet-locate {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.pet-settings-actions,
+.pet-settings-controls {
+  flex-wrap: wrap;
+}
+.pet-settings-controls {
+  justify-content: space-between;
+  padding: 12px 22px;
+  border-top: 1px solid var(--bot-edge);
+  gap: 14px;
+}
+.pet-settings .pet-locate,
+.pet-settings .pet-guide-replay,
+.pet-size-picker button,
+.pet-settings .pet-preview {
+  cursor: pointer;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+}
+.pet-settings .pet-locate,
+.pet-settings .pet-guide-replay {
+  gap: 4px;
+  margin-inline-start: 5px;
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--bot-ink);
+  border: 1px solid var(--bot-edge);
+}
+.pet-settings .pet-locate:hover,
+.pet-settings .pet-guide-replay:hover {
+  background: var(--bot-tint);
+}
+.pet-settings .pet-preview {
+  width: min(100%, 148px);
+  padding: 0;
+  justify-self: center;
+  aspect-ratio: 196/190;
+  position: relative;
+  transition: transform 0.3s ease;
+}
+.pet-settings .pet-preview:hover {
+  transform: translateY(-2px) rotate(-3deg);
+}
+.pet-settings .pet-preview .pet-dog-art {
+  filter: drop-shadow(0 4px 6px color-mix(in srgb, var(--text-primary) 8%, transparent));
+}
+.pet-size-picker {
+  padding: 3px;
+  gap: 2px;
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  border-radius: 10px;
+}
+.pet-size-picker button {
+  min-width: 34px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  color: var(--text-secondary);
+}
+.pet-size-picker button[aria-pressed='true'] {
+  color: var(--text-primary);
+  font-weight: 650;
+  background: var(--surface);
+  box-shadow: var(--shadow-btn-hover);
+}
+@container (max-width: 400px) {
+  .pet-settings-hero {
+    grid-template-columns: minmax(0, 1fr) 90px;
+    padding: 16px;
+    gap: 6px;
+  }
+  .pet-settings-controls {
+    padding: 10px 16px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pet-settings .pet-preview {
+    transition: none;
+  }
+}

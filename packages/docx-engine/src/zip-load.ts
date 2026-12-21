@@ -1,9 +1,9 @@
 import JSZip from 'jszip'
+import { documentGraph, relationshipPart, resolveRelationshipTargetPath } from './word-parts'
 import { assertDeclaredSizesWithinLimits, assertZipInflatesWithinLimits } from '@genoffice/zip-gate'
 import {
   dedupeStyleRefs,
   hasDuplicateStyleRefs,
-  hasUniversalMeasures,
   needsOoxmlNormalization,
   normalizeOoxmlXml,
 } from './ooxml-normalize'
@@ -93,33 +93,60 @@ const WORD_PART_RE = /^word\/[^/]+\.xml$/i
 const STORY_PART_RE =
   /^word\/(?:document|header\d*|footer\d*|footnotes|endnotes|comments\w*|glossary\/document)\.xml$/i
 
-// The gate parts carry the strict / non-canonical-prefix markers whenever the
-// package needs normalizing (strict packages are strict in document.xml and
-// their rels; prefix oddities live in document.xml).
-const NORMALIZE_GATE_PARTS = ['word/document.xml', 'word/_rels/document.xml.rels', '_rels/.rels']
-
 /**
  * ISO Strict OOXML and non-canonical namespace prefixes are normalized here,
  * at the single zip entry point, so parseDocx offsets and saveDocx patches
  * operate on identical part text (and saved packages come out transitional).
  */
 async function normalizeOoxmlParts(zip: JSZip): Promise<void> {
-  let needed = false
-  for (const path of NORMALIZE_GATE_PARTS) {
-    const file = zip.file(path)
-    if (file && needsOoxmlNormalization(await file.async('string'))) {
-      needed = true
+  // The main document and its stories may live outside word/. Limit the
+  // additional work to linked XML parts, leaving unrelated vendor XML alone.
+  const { owner, rels } = await documentGraph(zip)
+  const linked = new Set([owner, relationshipPart(owner), '_rels/.rels', '[Content_Types].xml'])
+  const stories = new Set([owner])
+  let settings: string | undefined
+  for (const rel of rels.values()) {
+    if (rel.targetMode?.toLowerCase() === 'external') continue
+    const path = resolveRelationshipTargetPath(owner, rel.target)
+    if (!path || !/\.xml$/i.test(path)) continue
+    const kind = rel.type.slice(rel.type.lastIndexOf('/') + 1)
+    if (
+      !/^(?:styles|numbering|fontTable|settings|header|footer|comments|footnotes|endnotes|theme|chart)$/.test(
+        kind,
+      )
+    )
+      continue
+    linked.add(path)
+    linked.add(relationshipPart(path))
+    if (kind === 'settings') settings = path
+    if (/^(?:header|footer|comments|footnotes|endnotes)$/.test(kind)) stories.add(path)
+  }
+  let strict = false
+  for (const path of [owner, relationshipPart(owner), '_rels/.rels']) {
+    if ((await zip.file(path)?.async('string'))?.includes('http://purl.oclc.org/ooxml/')) {
+      strict = true
       break
     }
   }
   for (const file of Object.values(zip.files)) {
     if (file.dir) continue
-    const story = STORY_PART_RE.test(file.name)
-    const wordPart = WORD_PART_RE.test(file.name)
-    if (!story && !wordPart && (!needed || !/\.(xml|rels)$/i.test(file.name))) continue
+    const story = stories.has(file.name) || STORY_PART_RE.test(file.name)
+    if (
+      !story &&
+      !WORD_PART_RE.test(file.name) &&
+      !linked.has(file.name) &&
+      (!strict || !/\.(xml|rels)$/i.test(file.name))
+    )
+      continue
+    const opc = file.name.endsWith('.rels') || file.name === '[Content_Types].xml'
     let xml = await file.async('string')
     const original = xml
-    if ((needed || hasUniversalMeasures(xml)) && needsOoxmlNormalization(xml)) {
+    // Settings get their own normalized read view. Keep the original XML
+    // unchanged unless converting a Strict package or editing the part.
+    if (
+      (file.name !== settings || xml.includes('http://purl.oclc.org/ooxml/')) &&
+      (needsOoxmlNormalization(xml) || (opc && /=\s*'/.test(xml)))
+    ) {
       xml = normalizeOoxmlXml(xml)
     }
     if (story && hasDuplicateStyleRefs(xml)) xml = dedupeStyleRefs(xml)

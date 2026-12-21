@@ -1,3 +1,4 @@
+import { pairingServer } from './pairing'
 import { deviceTokenPairSchema } from '@dsh-remote/protocol'
 import type { RtcIceServer } from '@dsh-remote/webrtc'
 import type { HostIdentity } from './host-ports'
@@ -40,21 +41,16 @@ export class HostServerApi {
     readonly role: 'host' | 'client',
     private readonly signal?: AbortSignal,
   ) {
-    const parsed = new URL(url)
-    if (
-      parsed.username ||
-      parsed.password ||
-      parsed.search ||
-      parsed.hash ||
-      parsed.pathname !== '/' ||
-      (parsed.protocol !== 'https:' &&
-        !(
-          parsed.protocol === 'http:' &&
-          ['localhost', '127.0.0.1', '10.0.2.2'].includes(parsed.hostname)
-        ))
-    )
+    try {
+      this.baseUrl = pairingServer(url)
+    } catch {
       throw new ServerApiError('INVALID_SERVER', 'HTTPS is required for a remote server.')
-    this.baseUrl = parsed.origin
+    }
+  }
+  async enrollHost(identity: HostIdentity, tokens: unknown) {
+    if (this.role !== 'host') throw new ServerApiError('INVALID_DEVICE', 'Host required')
+    this.identity = identity
+    await this.save(tokens)
   }
   private get storageKey() {
     return `remote-tokens:${this.baseUrl}:${this.role}:${this.identity?.deviceId}`

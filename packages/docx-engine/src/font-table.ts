@@ -1,3 +1,4 @@
+import { relationshipPart, wordPart } from './word-parts'
 import type JSZip from 'jszip'
 import { parseRels, resolveRelationshipTargetPath } from './parse-package'
 import type {
@@ -123,7 +124,8 @@ export async function readEmbeddedFonts(
   fontTable: readonly FontTableEntry[],
 ): Promise<EmbeddedFont[]> {
   if (!fontTable.some((e) => e.embedded)) return []
-  const rels = await parseRels(zip, FONT_TABLE_RELS_PATH)
+  const part = await wordPart(zip, 'fontTable')
+  const rels = await parseRels(zip, relationshipPart(part.path))
   const out: EmbeddedFont[] = []
   for (const entry of fontTable) {
     for (const [slot, ref] of Object.entries(entry.embedded ?? {}) as Array<
@@ -131,7 +133,7 @@ export async function readEmbeddedFonts(
     >) {
       const rel = rels.get(ref.rId)
       if (!rel || rel.targetMode === 'External') continue
-      const path = resolveRelationshipTargetPath(FONT_TABLE_PART_PATH, rel.target)
+      const path = resolveRelationshipTargetPath(part.path, rel.target)
       if (!path) continue
       const file = zip.file(path)
       if (!file) continue

@@ -90,7 +90,8 @@ export class DeepSeekHarnessAdapter implements HarnessAgentAdapter {
     const harnessSkill: AgentSkill = {
       ...options.skill,
       get tools() {
-        return exposedTools
+        const enabled = options.toolEnabled
+        return enabled ? exposedTools.filter((tool) => enabled(tool.name)) : exposedTools
       },
       executeTool: (call, signal) =>
         registry.execute(call, {

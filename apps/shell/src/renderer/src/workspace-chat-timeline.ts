@@ -636,12 +636,24 @@ export interface TimelineWorkGroup {
   awaitingApproval?: boolean
 }
 
-/** Group provisional text, tools and resolved decisions by execution. Keep
- * unanswered approvals and the final visible answer outside the disclosure. */
+/** Group intermediate pre-tool notes, tools, reasoning and resolved decisions by
+ * execution. Keep unanswered approvals, active BigDog event stickers and the
+ * current/final assistant answer streaming directly outside the disclosure. */
 export function timelineForDisplay(state: WorkspaceChatTimelineState, running: boolean) {
-  const rows: (TimelineMessage | TimelinePermission | TimelineRunReview | TimelineWorkGroup)[] = []
+  const rows: (
+    | TimelineMessage
+    | TimelineDogMeme
+    | TimelinePermission
+    | TimelineRunReview
+    | TimelineWorkGroup
+  )[] = []
   const groups = new Map<string, TimelineWorkGroup>()
   const lastStep = new Map<string, number>()
+  const pending = new Set(
+    state.items.flatMap((item) =>
+      item.kind === 'permission' && item.state === 'pending' ? [item.requestId] : [],
+    ),
+  )
   let turn = 'history'
   const keys = state.items.map((item, index) => {
     if (item.kind === 'message' && item.role === 'user') turn = item.id
@@ -651,15 +663,18 @@ export function timelineForDisplay(state: WorkspaceChatTimelineState, running: b
     return key
   })
   const active = state.activeRunId ? 'work-run-' + state.activeRunId : 'work-turn-' + turn
-  const waiting = state.items.some((item) => item.kind === 'permission' && item.state === 'pending')
+  const waiting = pending.size > 0
   state.items.forEach((item, index) => {
     const id = keys[index]!
-    if (item.kind === 'meme') return
+    if (item.kind === 'meme') {
+      if (item.event === 'approval' && !pending.has(item.permissionId ?? '')) return
+      rows.push(item)
+      return
+    }
     if (
       item.kind === 'run' ||
       (item.kind === 'permission' && item.state === 'pending') ||
-      (item.kind === 'message' &&
-        (item.role === 'user' || (!(running && id === active) && index > (lastStep.get(id) ?? -1))))
+      (item.kind === 'message' && (item.role === 'user' || index > (lastStep.get(id) ?? -1)))
     ) {
       rows.push(item)
       return

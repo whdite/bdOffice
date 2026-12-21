@@ -52,7 +52,7 @@ export class SecureMobileConnection {
     if (!pin) await this.api.storage.set(pinKey, peer.identityKey)
     const tokens = await this.api.authenticate(this.identity)
     if (epoch !== this.epoch) throw new Error('STALE_CONNECTION')
-    const url = new URL('/ws/v1/connect', this.api.baseUrl)
+    const url = new URL(this.api.baseUrl + '/ws/v1/connect')
     url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
     const transport = new AdaptiveTransport(url.href, {
       role: 'client',

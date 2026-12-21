@@ -37,6 +37,8 @@ export interface OcrLine {
 /** one page's recognition output */
 export interface OcrRecognition {
   lines: OcrLine[]
+  /** The provider supplied no per-line score. Do not advertise placeholder values as accuracy. */
+  unscored?: boolean
   /**
    * near-white pixel share of the page render (0–1), when the engine can
    * measure it. Document scans are paper-dominated; photos are not — below
@@ -213,7 +215,20 @@ export function ocrLinesToChars(lines: OcrLine[], widthPt: number, heightPt: num
   return chars
 }
 
+/** Review labels are deliberately non-destructive: an OCR comma could be a
+ * decimal, a grouping mark or a label separator, and must not be guessed. */
+export function ocrReviewFields(text: string): string[] {
+  const flags: string[] = []
+  if (/\d\s*[.,，．。]\s*\d/.test(text)) flags.push('numeric_punctuation')
+  if (/\d{5,}|(?:ID|编号|号码)\s*[-：:]?\s*\d/i.test(text)) flags.push('identifier')
+  if (/\d{4}\s*[-/年]\s*\d{1,2}/.test(text)) flags.push('date')
+  if (/[☐☑☒✓✔]/.test(text)) flags.push('checkbox')
+  return flags
+}
+
 export interface OcrPageResult {
+  text: string
+  unscored?: boolean
   page: IrPage
   /** mean line confidence of the kept lines */
   confidence: number
@@ -277,5 +292,10 @@ export function tryOcrScannedPage(
   const page = analyzePage(synthetic, { listSeq })
   if (page.scanned || page.degraded) return null
   page.ocrRecovered = true
-  return { page, confidence: meanConfidence }
+  return {
+    page,
+    confidence: meanConfidence,
+    unscored: recognition.unscored,
+    text: kept.map((l) => l.text).join('\n'),
+  }
 }

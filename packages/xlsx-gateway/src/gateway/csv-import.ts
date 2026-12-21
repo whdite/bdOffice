@@ -340,7 +340,24 @@ export function isNumericCell(value: string): boolean {
   if (!/^-?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/.test(value))
     return false
   if (!/[.eE]/.test(value) && value.replace(/^-/, '').length > 15) return false
-  return Number.isFinite(Number(value))
+  const number = Number(value)
+  if (!Number.isFinite(number)) return false
+  const digits = value.split(/[eE]/, 1)[0]!.replace(/[-.]/g, '').replace(/^0+/, '')
+  if (number === 0 && digits.length > 0) return false
+  return digits.replace(/0+$/, '').length <= 15
+}
+
+/**
+ * Shared by file open, conversion and CLI creation. Dates, formula-shaped
+ * strings and identifiers are literal unless a caller explicitly opts in.
+ */
+export function delimitedScalar(value: string, decimal: '.' | ',' = '.'): string | number {
+  let numeric = value
+  if (decimal === ',') {
+    if (!/^-?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?$/.test(value)) return value
+    numeric = value.replace(/\./g, '').replace(',', '.')
+  }
+  return isNumericCell(numeric) ? Number(numeric) : value
 }
 
 /** the XML escapes a cell text needs; shared with the archive writer */
@@ -432,9 +449,10 @@ export function* worksheetXmlChunks(
     row.forEach((value, columnIndex) => {
       if (value === '') return
       const reference = `${columnLabel(columnIndex)}${rowIndex + 1}`
+      const scalar = delimitedScalar(value)
       cells.push(
-        isNumericCell(value)
-          ? `<c r="${reference}"><v>${Number(value)}</v></c>`
+        typeof scalar === 'number'
+          ? `<c r="${reference}"><v>${scalar}</v></c>`
           : `<c r="${reference}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(encodeXlsxEscapes(value))}</t></is></c>`,
       )
     })

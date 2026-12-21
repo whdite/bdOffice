@@ -3,6 +3,7 @@ import type { ManagedSessionMeta, SessionView } from '@genoffice/project-store'
 import { WorkspaceMarkdown } from './WorkspaceMarkdown'
 import { OutcomeMemoryList } from './OutcomeMemoryList'
 import { DogIllustration } from './DogIllustration'
+import { AssistantPreferences } from './desktop-pet/AssistantPreferences'
 import { stripMemoryContextEcho } from '@genoffice/project-store/browser'
 import { officeTaskCopy } from '@genoffice/ui'
 import { SessionMutationDraft, sessionMutationError } from './session-mutations'
@@ -72,6 +73,7 @@ export function MemoryPanel({
   const [matches, setMatches] = useState<Set<string> | null>(null)
   const [searching, setSearching] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [assistantOpen, setAssistantOpen] = useState(false)
   const [text, setText] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -197,13 +199,48 @@ export function MemoryPanel({
       }}
     >
       <header className="memory-panel-head">
-        <h2 ref={heading} tabIndex={-1}>
-          {t('大狗记住了什么', 'What BigDog remembers')}
-        </h2>
+        <div className="managed-panel-head-left">
+          <h2 ref={heading} tabIndex={-1}>
+            {t('记忆与会话中心', 'Memory & sessions')}
+          </h2>
+          <div
+            className="managed-panel-tabs"
+            role="tablist"
+            aria-label={t('管理视图', 'Management views')}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={!assistantOpen}
+              className={!assistantOpen ? 'active' : ''}
+              onClick={() => setAssistantOpen(false)}
+            >
+              {t('记忆总览', 'Memory overview')}
+            </button>
+            {window.desktopPetSettings?.profile && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={assistantOpen}
+                className={assistantOpen ? 'active' : ''}
+                disabled={editing || busy}
+                onClick={() => setAssistantOpen(true)}
+              >
+                {t('我的助手', 'My assistant')}
+              </button>
+            )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected="false"
+              disabled={editing || busy}
+              onClick={onAdvanced}
+            >
+              {t('会话与项目', 'Sessions & projects')}
+            </button>
+          </div>
+        </div>
         <div className="memory-panel-head-actions">
-          <button type="button" disabled={editing || busy} onClick={onAdvanced}>
-            {t('高级管理', 'Advanced management')}
-          </button>
           <button
             type="button"
             className="memory-panel-close"
@@ -224,7 +261,8 @@ export function MemoryPanel({
           {notice}
         </p>
       )}
-      <div className="memory-browser">
+      {assistantOpen && <AssistantPreferences zh={zh} />}
+      <div className="memory-browser" hidden={assistantOpen}>
         <div className="memory-browser-sidebar">
           <input
             type="search"

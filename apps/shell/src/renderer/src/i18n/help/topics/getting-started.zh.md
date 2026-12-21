@@ -9,13 +9,14 @@
 - **顶部标签条**：每个打开的文件是一个标签页。最左边的「主页」标签永远存在、不可关闭；其余标签对应你打开的文档，双击标签可以直接重命名文件。
 - **内容区**：当前标签对应的编辑器（或主页）。
 - **菜单栏**：macOS 在系统菜单栏，Windows/Linux 在窗口顶部。文件、编辑、视图等菜单会随当前标签切换成对应编辑器的版本。
-- **Interface scale**: **视图 ▸ 界面放大 / 界面缩小 / 界面缩放重置为 100%** 把整个窗口在 80%–150% 之间缩放 (⌘⌃= / ⌘⌃- / ⌘⌃0 on macOS; ctrl+alt+= / ctrl+alt+- / ctrl+alt+0 elsewhere).
+- **界面缩放**：**视图 ▸ 界面放大 / 界面缩小 / 界面缩放重置为 100%** 把整个窗口在 80%–150% 之间缩放（macOS 为 ⌘⌃= / ⌘⌃- / ⌘⌃0；Windows/Linux 为 Ctrl+Alt+= / Ctrl+Alt+- / Ctrl+Alt+0）。
+- **功能区密度与折叠**：Docs、Sheets、Slides 与 PDF 顶部标签栏右侧统一提供「紧凑 / 经典」密度切换与折叠开关，状态按编辑器各自记忆。
 
 ## 新建文档
 
 三种方式任选：
 
-- 在**主页**的[快速开始](help://getting-started)区点对应的卡片（AI 文档、AI 表格、AI 幻灯片等）。
+- 在**主页**顶部的指令栏直接输入任务让大狗开工，或在[快速新建](help://home-screen)区点击 6 类文档卡片（Word、Excel、PPT、PDF、Markdown、HTML）。
 - 菜单 **文件 ▸ 新建**：Docs（⌘N/ctrl+N）、表格、幻灯片、Markdown、网页、PDF 六种。
 - 直接把文件拖进窗口，或双击系统里的文件（若 大狗Office 已设为默认应用）。
 
@@ -86,5 +87,9 @@ Windows 并不是把 Mac 上那两个组合改写一遍。Excel for Mac 给 Shee
 
 - 想知道文件都放哪了：看[主屏（Home）](help://home-screen)一章。
 - 想管理一堆打开的文件：看[标签页与窗口管理](help://tabs-and-windows)。
-- 想让 AI 帮你干活：看[AI 助手面板](help://ai-panel)。
-- 想改语言、主题、默认应用：看[设置、语言、主题与 MCP 集成](help://settings-integrations)。
+- 想跨文件对话与拖入工作区：看[AI 大狗会话与工作区文件](help://workspace-files)。
+- 想让大狗常驻桌面随时听写与划词：看[大狗桌宠助手](help://desktop-pet)。
+- 想在编辑器里让 AI 协助改稿：看[AI 助手面板](help://ai-panel)。
+- 想随时随地下载、分享并邀请好友一起编辑：看[个人云空间：随时下载、分享与好友协同编辑](help://cloud-space)。
+- 想导出 WPS 副本或核对格式兼容：看[跨端文档兼容与导出 WPS 副本](help://wps-export)。
+- 想改语言、主题、模型与助手集成：看[设置、外观和助手集成](help://settings-integrations)。

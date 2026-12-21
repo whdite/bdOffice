@@ -56,6 +56,7 @@ export interface TabMenuInput {
   /** Translate through the shell's existing 21-locale main table. */
   tm(key: TabMenuStringKey): string
   actions: TabMenuActions
+  wpsItems?: MenuItemConstructorOptions[]
 }
 
 export { isProgramFile }
@@ -101,6 +102,7 @@ export function tabMenuTemplate(input: TabMenuInput): MenuItemConstructorOptions
       enabled: document,
       click: () => actions.saveAs(tab.id),
     },
+    ...(input.wpsItems ?? []),
     {
       id: 'print',
       label: tm('menuTabPrint'),

@@ -28,6 +28,7 @@ import {
   BLANK_BULLET_NUM_ID,
   BLANK_ORDERED_NUM_ID,
   buildBlankDocx,
+  eastAsianDefaults,
   docxAsTemplate,
   paperSizeForLocale,
   findChartWorkbookPath,
@@ -156,7 +157,6 @@ import { fontSubstituteOf } from './font-substitutes'
 import { loadSystemFontFamilies, resolveFontAliases } from './system-fonts'
 import { adoptEmbeddedFonts } from './embedded-fonts'
 import { prefetchFaces } from './font-resolve'
-import { defaultEastAsiaFontFor } from './font-list'
 import { clearPrintZoom, setPrintZoom } from './print-zoom'
 import { documentKeysXml, loadDocumentKeys } from './key-layer'
 import { collectPdfInternalLinks } from './pdf-internal-links'
@@ -864,7 +864,7 @@ async function systemLocale(): Promise<string> {
 
 async function blankDocxBytes(): Promise<Uint8Array> {
   const blank = await buildBlankDocx({
-    eastAsiaFont: defaultEastAsiaFontFor(getLang()),
+    ...eastAsianDefaults(getLang()),
     // as a blank Word document: without a language Word hyphenates none of the text
     lang: 'en-US',
     paperSize: paperSizeForLocale(await systemLocale()),
@@ -1227,7 +1227,10 @@ async function buildDoc(
   }
   const live = editor.getJSON() as PmNode
   const pmJson = pmOverride ? pmOverride(live) : live
-  const plan = pmDocToSavePlan(pmJson, ctx.shownBlocks?.() ?? doc.parsed.blocks)
+  const plan = pmDocToSavePlan(pmJson, ctx.shownBlocks?.() ?? doc.parsed.blocks, {
+    sections: ctx.sections,
+    lastSection: sectionOverride ?? ctx.section ?? undefined,
+  })
   // chart data edits patch the chart's own zip part, not the body XML
   const partXml: Record<string, string> = {}
   const partBinary: Record<string, string> = {}

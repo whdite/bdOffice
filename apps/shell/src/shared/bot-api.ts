@@ -51,7 +51,13 @@ export interface BotHome {
   unreadNotices: number
 }
 export interface BotApi {
-  notices(botId: string, before?: number): Promise<BotNoticePage>
+  notices(
+    botId: string,
+    before?: number,
+  ): Promise<BotNoticePage & { scheduled?: BotNoticePage['notices'] }>
+  cancelNotification(botId: string, noticeId: string): Promise<void>
+  captureWechat(botId: string, sequence: number): Promise<BotItem>
+  openResult(botId: string, itemId: string, revision: number, index: number): Promise<void>
   readNotice(botId: string, noticeId: string): Promise<void>
   wechat(botId: string, query?: WechatQuery): Promise<WechatObservation>
   settings(): Promise<BotSettings>
@@ -105,6 +111,9 @@ export interface BotApi {
   takeDestination?(): Promise<'home' | 'notices' | null>
 }
 export const BOT_CHANNELS = {
+  captureWechat: 'bigdog-bot:capture-wechat',
+  openResult: 'bigdog-bot:open-result',
+  cancelNotification: 'bigdog-bot:cancel-notification',
   notices: 'bigdog-bot:notices',
   readNotice: 'bigdog-bot:read-notice',
   wechat: 'bigdog-bot:wechat-observation',

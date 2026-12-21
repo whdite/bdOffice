@@ -128,7 +128,16 @@ export function AppFrame({ initialOnboardingSeen, initialDesktop }: AppFrameProp
           containerType: 'inline-size',
         }}
       >
-        <Home />
+        <Home
+          allowStarPrompt={
+            homeActive &&
+            tabsReady &&
+            noticeReady &&
+            !showOnboarding &&
+            !showLog &&
+            !telemetryStatus?.noticeRequired
+          }
+        />
       </div>
       {showOnboarding && homeActive && (
         <Onboarding

@@ -10,6 +10,7 @@ import {
   Checkmark16Regular,
   ClipboardTask20Regular,
   Copy16Regular,
+  Document16Regular,
   Flash20Regular,
   Folder16Regular,
   MailInbox20Regular,
@@ -28,11 +29,12 @@ import { validWechatAccountId, windowFeedText } from '../../shared/wechat-observ
 import { useI18n } from './locale'
 import { WorkspaceChat } from './WorkspaceChat'
 import { BotAutomations } from './BotAutomations'
-import { botChoices, botLane } from '@genoffice/project-store/bot-board'
+import { botChoices, botItemStatus, botLane } from '@genoffice/project-store/bot-board'
 import { BotTodoBoard } from './BotTodoBoard'
 import { BotNotices } from './BotNotices'
 import { BotWechatInbox } from './BotWechatInbox'
 import { DogIllustration } from './DogIllustration'
+import { PetSettings } from './desktop-pet/PetSettings'
 import avatar from './assets/chat-icon.svg'
 import './bot-home.css'
 
@@ -54,6 +56,14 @@ const errorText = (error: unknown, zh: boolean) => {
     return zh ? '工作区已切换，请重新打开 Bot。' : 'The workspace changed. Reopen the bot.'
   if (message.includes('bot_invalid_time'))
     return zh ? '请选择未来的提醒时间。' : 'Choose a future time.'
+  if (message.includes('bot_handoff_pending'))
+    return zh
+      ? '正在准备任务材料，请稍后再发送。'
+      : 'Task materials are being prepared. Try again once ready.'
+  if (message.includes('bot_result_changed'))
+    return zh
+      ? '这份交付的文件或版本已变化，请到任务会话核对。'
+      : 'The file or task has changed. Check the latest result in the task chat.'
   return message
 }
 
@@ -143,6 +153,7 @@ export function BotSettingsPane({ onOpen }: { onOpen: () => void }) {
         </span>
         <h3>{zh ? '实验功能' : 'Experiments'}</h3>
       </header>
+      <PetSettings zh={zh} />
       <div className="bot-lab-hero" data-enabled={!!settings?.enabled}>
         <div className="bot-lab-copy">
           <h4>{zh ? '大狗 Bot' : 'BigDog Bot'}</h4>
@@ -458,13 +469,19 @@ export function BotHome({
         ...(choice === 'collaborate' ? { instructions: value } : {}),
       })
       setEditing(undefined)
-      if (result.sessionId && (choice === 'delegate' || choice === 'collaborate'))
+      const waiting = item.attachments.some((a) => a.supported !== false && !a.ready)
+      if (!waiting && result.sessionId && (choice === 'delegate' || choice === 'collaborate'))
         await openChat(result)
     })
   const [selectedNotice, setSelectedNotice] = useState<string>()
   const draftRequest = useRef<{ signature: string; id: string } | null>(null)
+  const showItem = (id: string) => {
+    setFocusId(id)
+    setTab('board')
+  }
   const renderItem = (item: BotItem) => {
     const choices = botChoices(item)
+    const status = botItemStatus(item, zh)
     return (
       <article className="bot-item" key={item.id} data-item={item.id}>
         <strong>{item.title}</strong>
@@ -475,19 +492,21 @@ export function BotHome({
           </small>
         )}
         {item.attachments.map((a, n) => (
-          <small key={n}>
-            {a.name} ·{' '}
-            {a.supported === false
-              ? zh
-                ? '已记录文件名'
-                : 'File name only'
-              : a.ready
+          <small key={n} className="bot-source-file">
+            <span>
+              {a.name} ·{' '}
+              {a.supported === false
                 ? zh
-                  ? '原件已核验'
-                  : 'File verified'
-                : zh
-                  ? '待补文件'
-                  : 'File pending'}
+                  ? '已记录文件名'
+                  : 'File name only'
+                : a.ready
+                  ? zh
+                    ? '原件已核验'
+                    : 'File verified'
+                  : zh
+                    ? '待补文件'
+                    : 'File pending'}
+            </span>
             {!a.ready && a.sourceId && home && attachmentFileType(a.name) && (
               <button
                 disabled={busy}
@@ -505,29 +524,42 @@ export function BotHome({
           </details>
         )}
         {item.remindAt && <small>{new Date(item.remindAt).toLocaleString(lang)}</small>}
-        {item.reason && (
-          <small>
-            {item.reason === 'reminder_due'
-              ? zh
-                ? '提醒已到期'
-                : 'Reminder due'
-              : item.reason === 'waiting_attachment'
-                ? zh
-                  ? '等待原件就绪'
-                  : 'Waiting for file'
-                : item.reason === 'source_updated'
-                  ? zh
-                    ? '任务材料已更新，请核对新要求'
-                    : 'Task material changed'
-                  : item.reason === 'daily_digest'
-                    ? zh
-                      ? '定时汇总'
-                      : 'Scheduled digest'
-                    : item.reason}
+        {status && <small className="bot-item-status">{status}</small>}
+        {item.question && <p className="bot-task-question">{item.question}</p>}
+        {!!item.savedFiles?.length && (
+          <div className="bot-file-receipt">
+            <small>
+              <Checkmark16Regular aria-hidden="true" />
+              {zh ? '已保存' : 'Saved'}
+            </small>
+            {item.savedFiles.map((file, index) =>
+              home && item.taskState === 'completed' && !item.pendingFiles?.length ? (
+                <button
+                  key={index}
+                  type="button"
+                  disabled={busy}
+                  aria-label={(zh ? '打开 ' : 'Open ') + file}
+                  onClick={() =>
+                    void perform(() => api.openResult(home.id, item.id, item.revision, index))
+                  }
+                >
+                  <Document16Regular aria-hidden="true" />
+                  {file}
+                  <ArrowRight16Regular aria-hidden="true" />
+                </button>
+              ) : (
+                <span key={index}>{file}</span>
+              ),
+            )}
+          </div>
+        )}
+        {!!item.pendingFiles?.length && (
+          <small className="bot-file-receipt">
+            {zh ? '保存待核对' : 'Save unverified'} · {item.pendingFiles.join('、')}
           </small>
         )}
         <div className="bot-actions">
-          {item.sessionId && (
+          {item.sessionId && item.reason !== 'waiting_attachment' && (
             <button onClick={() => void openChat(item)}>
               {zh ? '打开任务会话' : 'Open task chat'}
             </button>
@@ -711,16 +743,7 @@ export function BotHome({
         />
       )}
       {tab === 'notices' && home && (
-        <BotNotices
-          key={home.id}
-          api={api}
-          bot={home.id}
-          zh={zh}
-          onItem={(id) => {
-            setFocusId(id)
-            setTab('board')
-          }}
-        />
+        <BotNotices key={home.id} api={api} bot={home.id} zh={zh} onItem={showItem} />
       )}
       {tab === 'wechat' && home && (
         <BotWechatInbox
@@ -729,6 +752,7 @@ export function BotHome({
           bot={home.id}
           zh={zh}
           onSettings={onWechatSettings}
+          onItem={showItem}
         />
       )}
       {tab === 'automations' && home && (
@@ -795,7 +819,23 @@ export function BotHome({
             <section className="bot-conversation">
               {incoming && (
                 <section className="bot-incoming" aria-live="polite" data-testid="bot-incoming">
-                  <h2>{zh ? '这项工作你想怎么做？' : 'How would you like to handle this?'}</h2>
+                  <h2>
+                    {incoming.reason === 'waiting_attachment'
+                      ? zh
+                        ? '已接单，等待原件'
+                        : 'Assigned, waiting for files'
+                      : incoming.state === 'working'
+                        ? zh
+                          ? '办公任务需要你确认'
+                          : 'Your input is needed'
+                        : incoming.reason === 'source_updated'
+                          ? zh
+                            ? '收件有更新'
+                            : 'New task information'
+                          : zh
+                            ? '这项工作你想怎么做？'
+                            : 'How would you like to handle this?'}
+                  </h2>
                   {renderItem(incoming)}
                 </section>
               )}
@@ -803,6 +843,14 @@ export function BotHome({
                 <details className="bot-result">
                   <summary>
                     {zh ? '最近交付' : 'Latest result'} · {latestResult.title}
+                    {!!latestResult.savedFiles?.length && (
+                      <span className="bot-result-count">
+                        <Checkmark16Regular aria-hidden="true" />
+                        {zh
+                          ? '已保存 ' + latestResult.savedFiles.length + ' 份文件'
+                          : latestResult.savedFiles.length + ' saved'}
+                      </span>
+                    )}
                   </summary>
                   {renderItem(latestResult)}
                 </details>

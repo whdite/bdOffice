@@ -83,6 +83,10 @@ function sections(doc: OpenDocument): { info: SectionInfo; boundary: Boundary }[
   return out
 }
 
+export function liveSectionInfo(doc: OpenDocument): SectionInfo[] {
+  return sections(doc).map(({ info }) => info)
+}
+
 export function listSections(doc: OpenDocument): AiSectionState[] {
   return sections(doc).map(({ info }, i) =>
     doc.mods.pageSetup.describeSection(info, i, info.firstBlockIndex, info.lastBlockIndex),

@@ -274,9 +274,21 @@
 }
 .bot-incoming .bot-item,
 .bot-result .bot-item {
-  padding: 5px 0;
+  padding: 10px 12px;
   border: 0;
-  background: transparent;
+  background: var(--surface);
+}
+.bot-result[open] > summary {
+  margin-bottom: 8px;
+}
+.bot-result-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: 10px;
+  color: var(--bot-ink);
+  vertical-align: middle;
+  font-weight: 600;
 }
 .bot-home .bot-notice-link {
   display: block;
@@ -304,6 +316,8 @@
   font-size: 13px;
 }
 .bot-actions button,
+.bot-source-file button,
+.bot-file-receipt button,
 .bot-board-title button,
 .bot-thread button,
 .bot-profile button,
@@ -330,6 +344,8 @@
     transform 0.16s;
 }
 .bot-actions button:hover,
+.bot-source-file button:hover,
+.bot-file-receipt button:hover,
 .bot-profile button:hover,
 .bot-wechat button:hover,
 .bot-notices button:hover,
@@ -644,6 +660,41 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+.bot-item .bot-file-receipt,
+.bot-item .bot-item-status {
+  overflow-wrap: anywhere;
+  color: var(--text-primary);
+}
+.bot-source-file,
+.bot-file-receipt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.bot-file-receipt small,
+.bot-file-receipt button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+.bot-file-receipt small {
+  color: var(--bot-ink);
+}
+.bot-file-receipt svg {
+  flex: none;
+}
+.bot-item .bot-task-question {
+  padding: 8px 10px;
+  background: var(--bot-tint);
+  border-radius: 8px;
+  white-space: pre-wrap;
+}
+.bot-wechat article .bot-actions,
 .bot-notices article .bot-actions {
   margin-top: 7px;
 }

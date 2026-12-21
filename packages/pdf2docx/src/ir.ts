@@ -364,6 +364,8 @@ export interface TableCellBlock {
 }
 
 export interface TableBlock {
+  /** Repeated aligned data rows with a numeric column, independent of rulings. */
+  regularGrid?: boolean
   kind: 'table'
   box: Rect
   /** column widths in points (from the solved grid's column boundaries) */

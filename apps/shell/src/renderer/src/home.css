@@ -4749,3 +4749,20 @@ button.kb-ask-card-name:hover {
   background: var(--hover);
   color: var(--text);
 }
+
+/* Keep the extra action inside the table's existing trailing column. */
+.home-cloud-upload{background:var(--surface);color:var(--text);padding:6px 11px;border-radius:9px;border:1px solid var(--border);display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;font-size:13px}
+.home-cloud-upload:hover,.nav-item[data-upload=true]{background:var(--bg-hover-strong);color:var(--accent)}
+.recent-table:has(.cloud-row-upload) :is(.recent-columns,.recent-item){grid-template-columns:18px 24px minmax(0,1fr) minmax(72px,120px) 106px 70px 24px 56px}
+.recent-actions:has(.cloud-row-upload) {gap:3px}
+.recent-actions .cloud-row-upload{flex:none}
+@media (max-width:900px){
+  .recent-table:has(.cloud-row-upload) :is(.recent-columns,.recent-item){grid-template-columns:18px 24px minmax(0,1fr) 95px 24px 55px;gap:6px}
+  .recent-table:has(.cloud-row-upload) :is(.recent-columns,.recent-item)>:is(:nth-child(4),:nth-child(6)){display:none}
+  .recent-table:has(.cloud-row-upload) :is(.recent-columns,.recent-item)>:nth-child(5){display:block}
+}
+
+@container (max-width:820px) {
+  .recent-table:has(.cloud-row-upload) :is(.recent-columns,.recent-item){grid-template-columns:18px 24px minmax(0,1fr) 95px 24px 55px;gap:6px}
+  .recent-table:has(.cloud-row-upload) :is(.recent-path,.recent-size,.col-path,.col-size){display:none}
+}

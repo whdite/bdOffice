@@ -28,6 +28,7 @@ import {
   ReplaceStep,
 } from '@tiptap/pm/transform'
 import { authorName } from '../author-name'
+import { deleteAtInvisibleBoundary } from './delete-visible'
 import { charScaleEm, wordKerns } from '../line-metrics'
 import type { Run, TextboxDisplay } from '@genoffice/docx-engine'
 import type { StoryLocation } from './story-revisions'
@@ -1741,8 +1742,10 @@ export const TrackChangesExtension = Extension.create<object, TrackChangesStorag
       return true
     }
     return {
-      Backspace: () => joinParagraphMark(-1) || skipStruckRun(-1),
-      Delete: () => joinParagraphMark(1) || skipStruckRun(1),
+      Backspace: () =>
+        joinParagraphMark(-1) || deleteAtInvisibleBoundary(this.editor, -1) || skipStruckRun(-1),
+      Delete: () =>
+        joinParagraphMark(1) || deleteAtInvisibleBoundary(this.editor, 1) || skipStruckRun(1),
     }
   },
 

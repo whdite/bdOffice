@@ -83,6 +83,7 @@ export { findInText, foldCase, isWordChar, type FindOptions } from './find-text'
 export {
   useRibbonCollapse,
   RibbonCollapseButton,
+  RibbonDensityToggle,
   RibbonExpandButton,
   isRibbonCompactShortcut,
   isRibbonToggleShortcut,

@@ -1,3 +1,4 @@
+import { DEFAULT_BODY_TWIPS } from '@genoffice/docx-engine'
 import { Fragment, type Node as PmNode } from '@tiptap/pm/model'
 import { EditorState } from '@tiptap/pm/state'
 import type { Transaction } from '@tiptap/pm/state'
@@ -58,8 +59,6 @@ const LOOK_KEYS: (keyof TableLook)[] = [
 ]
 const TWIPS_PER: Record<string, number> = { twip: 1, pt: 20, px: 15, in: 1440, cm: 567, mm: 56.7 }
 const LENGTH = /^\s*(\d+(?:\.\d+)?)\s*(twip|pt|px|in|cm|mm)\s*$/i
-/** Word's default body width (Letter, 1in margins); only used for tables without any width */
-const DEFAULT_BODY_TWIPS = 9360
 
 /** Largest table length honored (~35in in twips): uncapped AI lengths
  *  break layout, mirroring the parseEmu/parseTwips budget. */

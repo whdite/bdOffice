@@ -86,22 +86,51 @@ export class Courier {
       .strict()
       .parse(input)
     if (actor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
-    return this.transaction(() => {
-      const old = this.owner(value.sessionId)
-      if (
-        old &&
-        (old.host !== actor.deviceId ||
-          old.state !== 'active' ||
-          (value.epoch !== undefined && old.epoch !== value.epoch))
+    return this.transaction(() => this.writeLease(actor, value))
+  }
+  leases(actor: Actor, input: unknown) {
+    if (actor.role !== 'host') throw new ApiError('MEMBERSHIP_REQUIRED', 403)
+    const { items } = z
+      .object({
+        items: z
+          .array(
+            z
+              .object({ sessionId: identifier, epoch: z.number().int().positive().optional() })
+              .strict(),
+          )
+          .min(1)
+          .max(100),
+      })
+      .strict()
+      .parse(input)
+    return this.transaction(() => ({
+      items: items.map((item) => {
+        try {
+          const lease = this.writeLease(actor, item)
+          return { sessionId: item.sessionId, epoch: lease?.epoch }
+        } catch (e) {
+          if (e instanceof ApiError && e.code === 'OWNER_CHANGED')
+            return { sessionId: item.sessionId, conflict: true }
+          throw e
+        }
+      }),
+    }))
+  }
+  private writeLease(actor: Actor, value: { sessionId: string; epoch?: number }) {
+    const old = this.owner(value.sessionId)
+    if (
+      old &&
+      (old.host !== actor.deviceId ||
+        old.state !== 'active' ||
+        (value.epoch !== undefined && old.epoch !== value.epoch))
+    )
+      throw new ApiError('OWNER_CHANGED', 409)
+    this.db
+      .prepare(
+        `INSERT INTO owners(session_id,host,epoch,lease_until) VALUES(?,?,1,?) ON CONFLICT(session_id) DO UPDATE SET lease_until=excluded.lease_until`,
       )
-        throw new ApiError('OWNER_CHANGED', 409)
-      this.db
-        .prepare(
-          `INSERT INTO owners(session_id,host,epoch,lease_until) VALUES(?,?,1,?) ON CONFLICT(session_id) DO UPDATE SET lease_until=excluded.lease_until`,
-        )
-        .run(old ? String(old.sessionId) : value.sessionId, actor.deviceId, this.now() + 15_000)
-      return this.owner(value.sessionId)
-    })
+      .run(old ? String(old.sessionId) : value.sessionId, actor.deviceId, this.now() + 15_000)
+    return this.owner(value.sessionId)
   }
   enqueue(actor: Actor, input: unknown) {
     const packet = envelopeSchema.parse(input)

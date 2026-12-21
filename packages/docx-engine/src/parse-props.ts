@@ -1036,47 +1036,38 @@ export const IMAGE_RUN_CHILDREN = new Set([
   'mc:AlternateContent',
 ])
 
-/** synthetic single-picture runs (rPr copied into each) in document order */
-export function splitImageRun(rNode: XNode): XNode[] {
-  const attrs = rNode[':@']
+// Text and an object may share a single w:r in either order. Keeping them
+// as a single Run would move the drawing past the text on a PM round trip.
+function splitAtomicRun(rNode: XNode, isAtom: (name: string) => boolean): XNode[] {
+  const children = childrenOf(rNode)
+  if (children.length < 2 || !children.some((c) => isAtom(nameOf(c) ?? ''))) return [rNode]
   const rPr = findChild(rNode, 'w:rPr')
-  const parts: XNode[][] = []
-  let current: XNode[] = rPr ? [rPr] : []
-  for (const child of childrenOf(rNode)) {
-    if (nameOf(child) === 'w:rPr') continue
-    current.push(child)
-    if (IMAGE_RUN_CHILDREN.has(nameOf(child) ?? '')) {
-      parts.push(current)
-      current = rPr ? [rPr] : []
-    }
-  }
-  if (current.length > (rPr ? 1 : 0)) parts.push(current)
-  return parts.map((children) => ({ 'w:r': children, ...(attrs ? { ':@': attrs } : {}) }))
-}
-
-/**
- * A run mixing w:sym with other text keeps each symbol in a run of its own
- * (rPr copied), so the glyph renders in its symbol font: Run.sym is singular.
- */
-export function splitSymRun(rNode: XNode): XNode[] {
-  const kids = childrenOf(rNode).filter((c) => nameOf(c) !== 'w:rPr')
-  if (kids.length < 2 || !kids.some((c) => nameOf(c) === 'w:sym')) return [rNode]
+  if (children.length <= (rPr ? 2 : 1)) return [rNode]
   const attrs = rNode[':@']
-  const rPr = findChild(rNode, 'w:rPr')
   const parts: XNode[][] = []
   let current: XNode[] = []
-  for (const child of kids) {
-    if (nameOf(child) === 'w:sym') {
-      if (current.length > 0) parts.push(current)
+  for (const child of children) {
+    const name = nameOf(child)
+    if (name === 'w:rPr') continue
+    if (isAtom(name ?? '')) {
+      if (current.length) parts.push(current)
       parts.push([child])
       current = []
     } else current.push(child)
   }
-  if (current.length > 0) parts.push(current)
-  return parts.map((children) => ({
-    'w:r': rPr ? [rPr, ...children] : children,
+  if (current.length) parts.push(current)
+  return parts.map((part) => ({
+    'w:r': rPr ? [rPr, ...part] : part,
     ...(attrs ? { ':@': attrs } : {}),
   }))
+}
+
+export function splitImageRun(rNode: XNode): XNode[] {
+  return splitAtomicRun(rNode, (name) => IMAGE_RUN_CHILDREN.has(name))
+}
+
+export function splitSymRun(rNode: XNode): XNode[] {
+  return splitAtomicRun(rNode, (name) => name === 'w:sym')
 }
 
 /** exact <w:ruby> fragments in document order (w:ruby has no attributes and cannot nest) */

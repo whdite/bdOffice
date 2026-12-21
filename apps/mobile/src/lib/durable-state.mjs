@@ -29,7 +29,10 @@ export class DurableState {
         connection.serverAddress
       ) {
         try {
-          command.serverOrigin = new URL(connection.serverAddress).origin
+          const target = new URL(connection.serverAddress)
+          command.serverOrigin =
+            target.origin +
+            (/^\/relay\/[A-Za-z0-9_-]{43}$/.test(target.pathname) ? target.pathname : '')
         } catch {}
       }
     }
@@ -49,9 +52,14 @@ export class DurableState {
   host(address) {
     return this.value.hosts[address]
   }
-  remember(address, identity) {
+  remember(address, identity, confirmedWifiHost) {
     const existing = this.host(address)
-    if (existing && existing.hostId !== identity.hostId) throw new Error('HOST_IDENTITY_CHANGED')
+    if (
+      existing &&
+      existing.hostId !== identity.hostId &&
+      (confirmedWifiHost !== identity.hostId || !/^https:\/\/[\d.]+:48219$/.test(address))
+    )
+      throw new Error('HOST_IDENTITY_CHANGED')
     this.value.hosts[address] = identity
     this.save()
   }

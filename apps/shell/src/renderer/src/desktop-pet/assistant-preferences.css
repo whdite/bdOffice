@@ -1,0 +1,101 @@
+.memory-panel .memory-browser[hidden] {
+  display: none;
+}
+.memory-panel .managed-panel-tabs {
+  flex-wrap: wrap;
+}
+.assistant-preferences {
+  --bot-tint: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  --bot-ink: var(--accent);
+  --bot-edge: var(--border);
+  --bot-shadow: none;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.assistant-preferences > div {
+  max-width: 820px;
+  margin: 0 auto;
+}
+.assistant-names {
+  border-radius: 19px;
+  border: 1px solid var(--border);
+  padding: 20px 22px;
+  margin-bottom: 16px;
+}
+.assistant-names h3 {
+  font-size: 17px;
+  margin: 0;
+}
+.assistant-names p {
+  margin: 6px 0 16px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.assistant-names-fields {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+}
+.assistant-names-fields label span,
+.assistant-names-actions,
+.assistant-names-actions span {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.assistant-names-fields svg {
+  color: var(--accent);
+}
+.assistant-names-fields input {
+  margin-top: 7px;
+  width: 100%;
+  box-sizing: border-box;
+}
+.assistant-names-actions {
+  margin-top: 16px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.assistant-names-actions span {
+  margin-inline-end: auto;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+.assistant-preferences .pet-settings .set-switch {
+  border-radius: 16px;
+  padding: 0;
+  border: none;
+  background: var(--bg-hover-strong);
+}
+.assistant-preferences .pet-settings .set-switch:hover:not(:disabled) {
+  background: var(--bg-hover-strong);
+}
+.assistant-preferences .pet-settings .set-switch[aria-checked='true'],
+.assistant-preferences .pet-settings .set-switch[aria-checked='true']:hover:not(:disabled) {
+  background: var(--color-btn-primary);
+}
+.assistant-preferences .pet-settings .pet-preview:hover:not(:disabled) {
+  background: transparent;
+}
+.assistant-preferences .pet-size-picker button {
+  border: 0;
+  padding: 4px 8px;
+  font-size: 12px;
+}
+.assistant-preferences .pet-size-picker button[aria-pressed='false'] {
+  background: transparent;
+}
+@container (max-width:460px) {
+  .assistant-names {
+    padding: 15px;
+  }
+  .assistant-names-fields {
+    gap: 10px;
+  }
+  .memory-panel .managed-panel-tabs button {
+    padding: 5px 6px;
+  }
+}

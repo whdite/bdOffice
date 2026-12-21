@@ -639,7 +639,7 @@ import {
 } from './editor/picture-props'
 import { saveDesignDefault, saveFontDefault, savePageDefault } from './design-default'
 import type { StyleSetSource } from './style-set-previews'
-import { charCellSpacingCss, gridBaseSizePt } from './char-grid'
+import { charCellSpacingCss, gridBaseSizePt, hintedGridCss } from './char-grid'
 import {
   gridlinesCss,
   setActiveDrawingGrid,
@@ -728,9 +728,9 @@ import {
   IconWebLayout,
 } from './components/icons'
 import { ToastHost } from './components/toast'
+import { confirmAiRewrite } from './confirm-ai-rewrite'
 import {
   imageSizeOf,
-  AI_REWRITE_ACK_KEY,
   ChartInsertModal,
   LinkInsertModal,
   TableInsertModal,
@@ -8345,14 +8345,10 @@ export function App() {
   // Review > Editor, the Tools menu and Word's F7 all run the same AI proofread
   // behind the one-time whole-document-rewrite acknowledgement
   const runAiProofread = useCallback(() => {
-    if (
-      localStorage.getItem(AI_REWRITE_ACK_KEY) !== '1' &&
-      !window.confirm(t('ribbonAiRewriteConfirm'))
-    )
-      return
-    localStorage.setItem(AI_REWRITE_ACK_KEY, '1')
-    setShowAi(true)
-    setAiPreset({ text: t('ribbonEditorPrompt'), nonce: Date.now(), autoRun: true })
+    confirmAiRewrite(() => {
+      setShowAi(true)
+      setAiPreset({ text: t('ribbonEditorPrompt'), nonce: Date.now(), autoRun: true })
+    })
   }, [])
 
   // "has unsaved changes" check shared by the close guard and autosave; refreshed on every
@@ -8961,17 +8957,13 @@ export function App() {
         return
       }
       // a whole-document rewrite asks once, as the ribbon's Translate does
-      if (
-        localStorage.getItem(AI_REWRITE_ACK_KEY) !== '1' &&
-        !window.confirm(t('ribbonAiRewriteConfirm'))
-      )
-        return
-      localStorage.setItem(AI_REWRITE_ACK_KEY, '1')
-      setShowAi(true)
-      setAiPreset({
-        text: t('ribbonTranslatePrompt', { lang: langName }),
-        nonce: Date.now(),
-        autoRun: true,
+      confirmAiRewrite(() => {
+        setShowAi(true)
+        setAiPreset({
+          text: t('ribbonTranslatePrompt', { lang: langName }),
+          nonce: Date.now(),
+          autoRun: true,
+        })
       })
     },
     pickMergeDataSource: () => void pickMergeDataSource(),
@@ -10180,6 +10172,23 @@ export function App() {
       italic: (d?.italic ?? dd?.italic) === true,
     }
   }, [ribbonStyles, liveDocDefaults, gridBasePt])
+  const [gridAdvanceCss, setGridAdvanceCss] = useState('')
+  useLayoutEffect(() => {
+    if (charSpacePt == null) {
+      setGridAdvanceCss('')
+      return
+    }
+    let dpi = window.devicePixelRatio
+    const refresh = () => setGridAdvanceCss(hintedGridCss(gridFont.eastAsia, gridBasePt))
+    refresh()
+    const onResize = () => {
+      if (window.devicePixelRatio === dpi) return
+      dpi = window.devicePixelRatio
+      refresh()
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [charSpacePt, gridFont.eastAsia, gridBasePt])
 
   /** every function prop of the memoized Ribbon, with stable identities (dispatches into the latest render's closures) */
   // ---- selection-scoped AI edit queue ----
@@ -11927,6 +11936,7 @@ export function App() {
         // an inline run letter-spacing still wins
         <style>{`.doc-page .doc-east-asian-font:not(.doc-east-asian-halfwidth, [style*='letter-spacing'] .doc-east-asian-font, .doc-off-grid .doc-east-asian-font, .page-gap-hf *) { letter-spacing: var(--doc-char-space, normal) }`}</style>
       )}
+      {doc && gridAdvanceCss && <style data-doc-css="">{gridAdvanceCss}</style>}
       {doc && drawingGrid && (
         <style data-drawing-grid="">{`.doc-page { ${gridlinesCss(drawingGrid)} }`}</style>
       )}

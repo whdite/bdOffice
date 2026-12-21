@@ -440,6 +440,29 @@ export function transferredSessionId(requestId: string, sourceId: string): strin
   return `${raw.slice(0, 8)}-${raw.slice(8, 12)}-4${raw.slice(13, 16)}-8${raw.slice(17, 20)}-${raw.slice(20, 32)}`
 }
 export class ManagedSessionStore {
+  private readonly noWorkspaceFiles = new Map<string, number>();
+  /** File moves need only selected paths. Avoid reading summaries and rebuilding every
+   * session tree, and skip previously checked conversations until their revision changes. */
+  *activeWorkspaceSelections() {
+    const index = this.index()
+    for (const meta of Object.values(index.sessions)) {
+      if (
+        meta.state !== 'active' ||
+        meta.purpose ||
+        meta.source?.type !== 'workspace' ||
+        this.noWorkspaceFiles.get(meta.id) === meta.revision
+      )
+        continue
+      try {
+        const { selection } = this.document(index, meta.id)
+        if (selection?.filePaths.length) yield { id: meta.id, selection }
+        else this.noWorkspaceFiles.set(meta.id, meta.revision)
+      } catch {
+        // Ignore unreadable documents, preserving their original selection.
+      }
+    }
+  }
+
   readonly root: string
   private listeners = new Set<() => void>()
   private readonly commandJournal: SessionCommandJournal

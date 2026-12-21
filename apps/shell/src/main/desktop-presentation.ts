@@ -1,6 +1,10 @@
 import { readAppSettings, writeAppSetting } from './app-settings'
 import { isNewerBigDogVersion } from './bigdog-releases'
-import { isDesktopPalette, type DesktopPresentation } from '../shared/desktop-presentation'
+import {
+  DEFAULT_DESKTOP_PALETTE,
+  isDesktopPalette,
+  type DesktopPresentation,
+} from '../shared/desktop-presentation'
 
 /** The local changelog belongs to the running binary, independent from
  * update availability, channel, remote release feeds and account status. */
@@ -9,7 +13,7 @@ export function desktopPresentation(path: string, version: string): DesktopPrese
   const last = saved.lastSeenRelease
   const previous = typeof last === 'string' && /^\d+\.\d+\.\d+/.test(last) ? last : undefined
   return {
-    palette: isDesktopPalette(saved.desktopPalette) ? saved.desktopPalette : 'ocean',
+    palette: isDesktopPalette(saved.desktopPalette) ? saved.desktopPalette : DEFAULT_DESKTOP_PALETTE,
     version,
     showRelease:
       saved.onboardingSeen === true &&

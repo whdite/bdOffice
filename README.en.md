@@ -18,8 +18,8 @@
 
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/"><b>Website &amp; Flagship Film</b></a> ·
-  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe"><b>Windows Installer</b></a> ·
-  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk"><b>Android Companion</b></a><br>
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe"><b>Windows Installer</b></a> ·
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk"><b>Android Companion</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">Live Demos</a> ·
   <a href="https://bdoffice.deepthink-x.com/features">Features</a> ·
   <a href="https://bdoffice.deepthink-x.com/guide">User Guide</a> ·
@@ -27,6 +27,10 @@
   <a href="CHANGELOG.md">Changelog</a> ·
   <a href="README.md"><b>简体中文</b></a></sub>
 </p>
+
+> **[Major update · 1.3.5](https://github.com/whdite/bdOffice/releases/tag/v1.3.5)** brings Android pairing, the desktop companion and improved document compatibility.
+
+Official installers include personal space and account-based relay. Community builds support local Wi-Fi and self-hosted connections. Hosted cloud implementations are kept separate.
 
 ---
 
@@ -204,9 +208,9 @@ bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头�
 
 ## Download & Quick Start
 
-1. **Install on Desktop**: Download the official [Windows 1.3.1 (x64) installer](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe) or browse available builds in the [website download center](https://bdoffice.deepthink-x.com/updates#downloads). Existing users can check for updates under **Settings → About**.
+1. **Install on Desktop**: Download the official [Windows 1.3.5 (x64) installer](https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe) or browse available builds in the [website download center](https://bdoffice.deepthink-x.com/updates#downloads). Existing users can check for updates under **Settings → About**.
 2. **Connect a Model When You Need AI**: Skip setup for pure offline editing, or add any compatible API key / supported account under **Settings → AI Model**. [Configuration Guide](docs/CONFIGURATION.md)
-3. **Optional Phone Pairing**: Install [Android 0.2.0 Companion](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) and scan the pairing code under **Settings → Phone Collaboration** to continue tasks and approve edits from your phone. [Android Guide](docs/MOBILE.md) · [Self-Host Remote](docs/REMOTE.md)
+3. **Optional Phone Pairing**: Install [Android 1.3.5 Companion](https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk) and scan the pairing code under **Settings → Phone Collaboration** to continue tasks and approve edits from your phone. [Android Guide](docs/MOBILE.md) · [Self-Host Remote](docs/REMOTE.md)
 
 <details>
 <summary><b>Installer Signature Verification (Minisign) &amp; Building from Source</b></summary>
@@ -220,7 +224,7 @@ RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 ```sh
-minisign -Vm BigDogOffice-1.3.1-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.3.5-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 See [Download Verification](DOWNLOADS.md) and [Signing Keys](SIGNING-KEYS.md).

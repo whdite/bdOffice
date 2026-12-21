@@ -2,10 +2,11 @@
 export const MOBILE_HOST_PROTOCOL = 'bigdog.mobile-dev.v1'
 export const MOBILE_HOST_DEFAULT_PORT = 48219
 export const LOCAL_REMOTE_PORT = 48300
-export type RemoteServerMode = 'local' | 'external'
+export type RemoteServerMode = 'local' | 'external' | 'wifi'
 export type RemoteTransportPreference = 'auto' | 'relay'
 export type RemoteRoute = 'lan' | 'p2p' | 'turn' | 'relay'
 export interface RemoteLaunchInput {
+  lanAddress?: string
   mode: RemoteServerMode
   autoStart: boolean
   transport?: RemoteTransportPreference
@@ -14,6 +15,7 @@ export interface RemoteLaunchInput {
   password?: string
 }
 export interface RemoteLaunchSettings {
+  lanAddress?: string
   mode: RemoteServerMode
   autoStart: boolean
   transport: RemoteTransportPreference
@@ -23,6 +25,8 @@ export interface RemoteLaunchSettings {
 }
 export type RemoteAdminError =
   | 'REMOTE_CONFIG_INVALID'
+  | 'REMOTE_WIFI_UNAVAILABLE'
+  | 'REMOTE_LOGIN_REQUIRED'
   | 'REMOTE_SETTINGS_UNAVAILABLE'
   | 'REMOTE_PORT_IN_USE'
   | 'REMOTE_AUTH_REQUIRED'
@@ -37,6 +41,8 @@ export interface RemoteAdminStatus {
   canInvite: boolean
   phase: 'stopped' | 'starting' | 'running' | 'stopping'
   settings: RemoteLaunchSettings
+  activeMode?: RemoteServerMode
+  lanAddresses?: string[]
   managedByEnvironment: boolean
   error?: RemoteAdminError
   serverUrl?: string

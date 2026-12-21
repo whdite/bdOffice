@@ -4,7 +4,8 @@ import { neutralizeCsvFormulaField } from '@genoffice/xlsx-gateway/domain/csv-fo
 import * as numfmt from 'numfmt'
 import {
   decodeCsvBuffer,
-  isNumericCell,
+  delimitedScalar,
+  resolveImportDelimiter,
   parseCsv,
 } from '@genoffice/xlsx-gateway/gateway/csv-import'
 import { blankXlsxBuffer } from '@genoffice/xlsx-gateway/gateway/csv-import-xlsx'
@@ -262,13 +263,32 @@ export async function workbookSummary(path: string): Promise<WorkbookSummary> {
   }))
 }
 
+export interface LegacyConversion {
+  sheets: number
+  cells: number
+  formulaAudit?: {
+    status: 'verified' | 'no_formulas' | 'mismatch' | 'incomplete' | 'unavailable'
+    formulas: number
+    skipped: number
+    stale: number
+    unverified: number
+  } | null
+}
+
+export async function auditWorkbookCache(path: string): Promise<RecalcResult> {
+  return withSidecar(
+    async (client) =>
+      (await client.recalcCells({ path, edits: [], reads: [], reportStale: true })) as RecalcResult,
+  )
+}
+
 /** Legacy spreadsheet formats (xls, xlsb, ods) → xlsx with values and formulas. */
 export async function convertLegacyWorkbook(
   path: string,
   targetPath: string,
-): Promise<{ sheets: number; cells: number }> {
+): Promise<LegacyConversion> {
   return withSidecar(async (client) => {
-    return (await client.convertWorkbook({ path, targetPath })) as { sheets: number; cells: number }
+    return (await client.convertWorkbook({ path, targetPath })) as LegacyConversion
   })
 }
 
@@ -977,6 +997,7 @@ export interface CellInput {
 export interface TableInput {
   name: string
   rows: Scalar[][]
+  literal?: boolean
   /** `row:column` → number format for cells whose value was typed on import (ISO dates) */
   formats?: Record<string, string>
 }
@@ -984,6 +1005,8 @@ export interface TableInput {
 export interface CsvTableOptions {
   /** decimal separator used by the file; `,` also accepts `.` as a thousands separator */
   decimal?: '.' | ','
+  inferDates?: boolean
+  delimiter?: string
 }
 
 const EXCEL_EPOCH_UTC = Date.UTC(1899, 11, 30)
@@ -1010,13 +1033,6 @@ export function isoDateSerial(value: string): { serial: number; format: string }
   const format =
     hh === undefined ? 'yyyy-mm-dd' : ss === undefined ? 'yyyy-mm-dd hh:mm' : 'yyyy-mm-dd hh:mm:ss'
   return { serial, format }
-}
-
-/** `1.234,5` → 1234.5 under a comma decimal; plain `1234,5` too. Leading zeros stay text as in isNumericCell. */
-function commaDecimalNumber(value: string): number | undefined {
-  if (!/^-?(?:\d{1,3}(?:\.\d{3})+|\d+)(?:,\d+)?$/.test(value)) return undefined
-  const normalized = value.replace(/\./g, '').replace(',', '.')
-  return isNumericCell(normalized) ? Number(normalized) : undefined
 }
 
 const STYLES_XML =
@@ -1069,34 +1085,32 @@ export async function blankWorkbook(sheetName = 'Sheet1'): Promise<Buffer> {
 /** CSV → table; numeric-looking cells become numbers like the app's importer. */
 export function csvTable(bytes: Uint8Array, name: string, opts: CsvTableOptions = {}): TableInput {
   const formats: Record<string, string> = {}
-  const rows = parseCsv(decodeCsvBuffer(bytes)).map((r, rowIndex) =>
+  const text = decodeCsvBuffer(bytes)
+  const rows = parseCsv(text, opts.delimiter ?? resolveImportDelimiter(text)).map((r, rowIndex) =>
     r.map((v, columnIndex) => {
-      if (opts.decimal === ',') {
-        const n = commaDecimalNumber(v)
-        if (n !== undefined) return n
-      } else if (isNumericCell(v)) {
-        return Number(v)
-      }
+      const scalar = delimitedScalar(v, opts.decimal)
+      if (typeof scalar === 'number' || !opts.inferDates) return scalar
       const date = isoDateSerial(v)
       if (!date) return v
       formats[`${rowIndex}:${columnIndex}`] = date.format
       return date.serial
     }),
   )
-  return Object.keys(formats).length ? { name, rows, formats } : { name, rows }
+  return { name, rows, literal: true, ...(Object.keys(formats).length ? { formats } : {}) }
 }
 
 export function cellEditsFromTable(
   sheet: string,
   rows: Scalar[][],
   formats: Record<string, string> = {},
+  literal = false,
 ): CellEdit[] {
   const edits: CellEdit[] = []
   rows.forEach((row, r) => {
     row.forEach((raw, c) => {
       if (raw === null || raw === undefined || raw === '') return
       const numberFormat = formats[`${r}:${c}`]
-      edits.push(cellEdit(sheet, r, c, raw, numberFormat ? { numberFormat } : undefined))
+      edits.push(cellEdit(sheet, r, c, raw, numberFormat ? { numberFormat } : undefined, literal))
     })
   })
   return edits
@@ -1108,8 +1122,9 @@ function cellEdit(
   column: number,
   raw: Scalar,
   style?: WorkbookStyleEdit,
+  literal = false,
 ): CellEdit {
-  const formula = typeof raw === 'string' && raw.startsWith('=') ? raw : undefined
+  const formula = !literal && typeof raw === 'string' && raw.startsWith('=') ? raw : undefined
   return {
     sheetName: sheet,
     row,

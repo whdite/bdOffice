@@ -13,6 +13,12 @@ import {
   TextBulletList20Regular,
   DocumentText20Regular,
   Add16Regular,
+  Sparkle20Regular,
+  Mic20Regular,
+  Flash20Regular,
+  Cloud20Regular,
+  Share20Regular,
+  People20Regular,
 } from '@fluentui/react-icons'
 import type { OnboardingChoice } from '../../shared/connection-setup-api'
 import { useI18n } from './locale'
@@ -60,28 +66,48 @@ function steps(zh: boolean) {
       name: zh ? '使用 Agent' : 'Try the Agent',
       title: zh ? '把第一项工作交给大狗' : 'Start with a real task',
       intro: zh
-        ? '选一个示例，换成自己的需求。带入对话后可以添加文件，确认内容再发送。'
-        : 'Pick an example and make it yours. You can attach files and review your draft before sending it.',
+        ? '在首页指令栏或 AI 大狗里输入需求，也可直接拖入文件或整个文件夹。回复实时流式呈现，写文件前会在输入框上方停靠确认。'
+        : 'Type in the Home command bar or AI BigDog, or drop files and folders directly. Replies stream live and write approvals stay pinned above the composer.',
       icon: Chat20Regular,
       scene: 'search',
     },
     {
+      id: 'pet',
+      name: zh ? '大狗桌宠' : 'Desktop pet',
+      title: zh ? '让大狗常驻桌面随叫随到' : 'Keep BigDog right on your desktop',
+      intro: zh
+        ? '在「设置 → 实验功能」开启桌宠。不用切窗口，划词按 Ctrl + Alt + G、拖文字、按需处理剪贴板或 Windows 本地听写就能交代任务。'
+        : 'Enable the desktop companion in Settings → Experimental features. Press Ctrl + Alt + G on editor selections, drop text, read clipboard on request or dictate locally on Windows.',
+      icon: Sparkle20Regular,
+      scene: 'welcome',
+    },
+    {
       id: 'bot',
       name: zh ? '大狗 Bot' : 'BigDog Bot',
-      title: zh ? '用大狗 Bot 管理待办' : 'Keep track of what’s next',
+      title: zh ? '从收件、待办到成果交付' : 'From inbox and tasks to delivery',
       intro: zh
-        ? '启用 Bot 后，可以在工作台整理待办、查看通知和管理自动任务。消息接收可单独设置。'
-        : 'Use the Bot workspace to organize tasks, see notifications and manage automations. Configure message intake separately.',
+        ? '启用 Bot 后，可在看板整理待办、安排提醒与定时汇总；开启微信只读收件后可将消息和附件转为待办，并配合手机端跨网跟进。'
+        : 'Organize tasks, reminders and scheduled digests on the Bot board. Optional receive-only WeChat intake turns messages into tasks that you can also follow on Android.',
       icon: Bot20Regular,
       scene: 'memory',
     },
     {
-      id: 'skills',
-      name: zh ? '使用 Skill' : 'Use a Skill',
-      title: zh ? '把常用做法变成技能' : 'Reuse a familiar workflow',
+      id: 'cloud',
+      name: zh ? '个人云空间' : 'Cloud space',
+      title: zh ? '随时随地下载分享，邀请好友一起改' : 'Download, share and co-edit from anywhere',
       intro: zh
-        ? '技能是一组可以重复使用的操作说明。选中技能后，大狗会把它和本次任务一起处理。'
-        : 'A Skill is a reusable set of instructions. Attach it to a request to apply your usual process.',
+        ? '在左侧栏进入「个人空间」上传创作或固定离线项目；原电脑关机也能通过浏览器随时下载与分享，并邀请好友在各自的大狗中共同编辑。'
+        : 'Open Personal space in the sidebar to upload projects or pin offline mirrors; download and share from any browser even when your PC is off, and invite friends to co-edit locally.',
+      icon: Cloud20Regular,
+      scene: 'welcome',
+    },
+    {
+      id: 'skills',
+      name: zh ? '技能与集成' : 'Skills & MCP',
+      title: zh ? '复用技能，也接入其他 AI 助手' : 'Reuse skills and connect coding agents',
+      intro: zh
+        ? '在对话框勾选技能复用团队流程，或在「设置 → 集成」一键为 Claude Code、Codex、Orca、OpenCode、WorkBuddy 安装 Skill 与本地 MCP。'
+        : 'Attach reusable skills in chat, or use Settings → Integrations to set up Skill + CLI or local stdio MCP for Claude Code, Codex, Orca, OpenCode and WorkBuddy.',
       icon: Apps20Regular,
       scene: 'inspect',
     },
@@ -137,6 +163,118 @@ function GuideDraft({
           ? '发送后，可在对话中跟踪执行、停止任务，并核对生成的文件和保存状态。'
           : 'After sending, follow progress, stop a running task, and check the files and save status in the conversation.'}
       </p>
+    </div>
+  )
+}
+
+function GuidePet({ zh, visit }: { zh: boolean; visit: (target: GuideTarget) => void }) {
+  return (
+    <div className="tour-skills">
+      <ol>
+        <li>
+          <span>
+            <Sparkle20Regular />
+          </span>
+          <div>
+            <b>{zh ? '初次见面，设定彼此称呼' : 'Set names on first launch'}</b>
+            <p>
+              {zh
+                ? '首次开启桌宠可按四步给助手起名并填写对你的称呼，随时在「记忆与会话 → 我的助手」调整。'
+                : 'Name your assistant and how it addresses you in four quick steps, and update anytime in Memory & sessions → My assistant.'}
+            </p>
+          </div>
+        </li>
+        <li>
+          <span>
+            <Mic20Regular />
+          </span>
+          <div>
+            <b>{zh ? '划词、拖字、剪贴板与本地听写' : 'Selection, drag, clipboard & local dictation'}</b>
+            <p>
+              {zh
+                ? '编辑器中选中内容按 Ctrl + Alt + G，或拖文字给大狗；点击「处理剪贴板」才读取一次文本；Windows 支持本地听写核对后再发送。'
+                : 'Press Ctrl + Alt + G on an editor selection or drop text onto BigDog. Clipboard is read only on click; Windows supports local dictation before sending.'}
+            </p>
+          </div>
+        </li>
+        <li>
+          <span>
+            <Flash20Regular />
+          </span>
+          <div>
+            <b>{zh ? '零额度本地主动建议' : 'Local proactive suggestions (zero model cost)'}</b>
+            <p>
+              {zh
+                ? '开启后可提醒临期待办、4 分钟未保存文档和 48 小时待跟进任务，支持暂缓提醒、关闭走动或减少动态。'
+                : 'Surfaces upcoming Bot reminders, unsaved documents and interrupted tasks locally without calling a model. Snooze reminders or turn off walking anytime.'}
+            </p>
+          </div>
+        </li>
+      </ol>
+      <div className="tour-actions">
+        <button className="desk-action" type="button" onClick={() => visit('experiments')}>
+          {zh ? '开启或设置桌宠' : 'Open pet settings'}
+          <ArrowUpRight20Regular />
+        </button>
+        <button className="desk-secondary" type="button" onClick={() => visit('agent')}>
+          <Chat20Regular />
+          {zh ? '前往 AI 大狗' : 'Open AI BigDog'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function GuideCloud({ zh, onFinish }: { zh: boolean; onFinish: () => void }) {
+  return (
+    <div className="tour-skills">
+      <ol>
+        <li>
+          <span>
+            <Cloud20Regular />
+          </span>
+          <div>
+            <b>{zh ? '上传创作，任意浏览器随时下载' : 'Upload once, download from any browser'}</b>
+            <p>
+              {zh
+                ? '在首页左侧「个人空间」登录独立个人账号上传文件或文件夹；原电脑关机后，在手机或其他电脑浏览器里也能预览、下载并查看每版修改日志。'
+                : 'Sign in under Personal space on Home to upload files or folders. Preview, download exact versions and review logs in any browser even when your PC is off.'}
+            </p>
+          </div>
+        </li>
+        <li>
+          <span>
+            <Share20Regular />
+          </span>
+          <div>
+            <b>{zh ? '项目、单文件与协作组灵活分享' : 'Share projects, single files or groups'}</b>
+            <p>
+              {zh
+                ? '按用户号精准邀请，或生成短期单次邀请链接；可区分查看者、项目编辑者与单文件编辑者，受限文档可关闭目录继承，随时撤权。'
+                : 'Invite by user ID or a short-lived single-use link, choose Viewer, Project editor or Single-file editor roles, and revoke access anytime.'}
+            </p>
+          </div>
+        </li>
+        <li>
+          <span>
+            <People20Regular />
+          </span>
+          <div>
+            <b>{zh ? '邀请好友本地共同编辑，冲突不覆盖' : 'Co-edit locally with friends without silent overwrites'}</b>
+            <p>
+              {zh
+                ? '好友在自己的大狗 Office 打开授权镜像即可编辑或让 AI 协助改稿并提交；多人同时修改同一文件时保留双方改动，支持本地比对或保留两份。'
+                : 'Friends edit their authorized mirror locally in BigDogOffice and submit new versions. Concurrent edits never silently overwrite — compare, merge locally or keep both.'}
+            </p>
+          </div>
+        </li>
+      </ol>
+      <div className="tour-actions">
+        <button className="desk-action" type="button" onClick={onFinish}>
+          {zh ? '进入首页查看个人空间' : 'Go to Home to explore Cloud space'}
+          <ArrowUpRight20Regular />
+        </button>
+      </div>
     </div>
   )
 }
@@ -353,8 +491,8 @@ export function Onboarding({ onDone, connectionOnly = false, version = '' }: Onb
                   </b>
                   <span>
                     {zh
-                      ? '流式对话、模型选择和文件交付核验。'
-                      : 'Responsive chat, model selection and file verification.'}
+                      ? '大狗桌宠、个人云空间协同、1.3.5 界面与流式对话升级及 WPS 互通。'
+                      : 'Desktop pet, Personal cloud co-editing, 1.3.5 UI & streaming, and WPS export.'}
                   </span>
                 </button>
                 <BigDogWebsiteLink className="tour-site" />
@@ -412,9 +550,11 @@ export function Onboarding({ onDone, connectionOnly = false, version = '' }: Onb
                     disabled={busy}
                   />
                 )}
-                {index === 3 && <BotSettingsPane onOpen={() => void visit('bot')} />}
-                {index === 4 && <GuideSkills zh={zh} visit={(target) => void visit(target)} />}
-                {index === 4 && (
+                {index === 3 && <GuidePet zh={zh} visit={(target) => void visit(target)} />}
+                {index === 4 && <BotSettingsPane onOpen={() => void visit('bot')} />}
+                {index === 5 && <GuideCloud zh={zh} onFinish={skip} />}
+                {index === 6 && <GuideSkills zh={zh} visit={(target) => void visit(target)} />}
+                {index === 6 && (
                   <details className="tour-credits">
                     <summary>{bigDogCopy(lang).credits}</summary>
                     <p>{bigDogCopy(lang).attribution}</p>

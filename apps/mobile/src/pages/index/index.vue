@@ -2,6 +2,24 @@
 import { version as mobileVersion } from '../../../package.json'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { onHide, onShow } from '@dcloudio/uni-app'
+import {
+  routeName,
+  isLoopback,
+  connectWithRoute,
+  connectionFailure,
+} from '../../lib/connection-policy.mjs'
+import {
+  checkSelection,
+  sendFiles,
+  downloadFile,
+  fileSize,
+  fileGroup,
+  fileGroups,
+  visibleFiles,
+  textContent,
+  tablePreview,
+  toBase64,
+} from '../../lib/mobile-files.mjs'
 import { HostClient, uniRequest } from '../../lib/host-client.mjs'
 import { deviceIdentity } from '../../lib/device-identity.mjs'
 import { DurableState, mobileStorage } from '../../lib/durable-state.mjs'
@@ -11,10 +29,14 @@ import {
   enqueueRemote,
   openPairingInvitation,
 } from '../../lib/remote-link.mjs'
-import { parsePairingInvitation } from '@bigdogoffice/remote-core/pairing'
+import {
+  parseMobileInvitation as parsePairingInvitation,
+  isManagedServer,
+} from '@bigdogoffice/remote-core/pairing'
 import { scanPairing } from '../../lib/pairing-scan.mjs'
 import { recentReceipts, matchesQueuedReceipt } from '../../lib/receipt-scope.mjs'
 import AppIcon from '../../components/AppIcon.vue'
+import SettingsView from '../../components/SettingsView.vue'
 import SessionDrawer from '../../components/SessionDrawer.vue'
 import AppSheet from '../../components/AppSheet.vue'
 import BotBoard from '../../components/BotBoard.vue'
@@ -97,9 +119,48 @@ const savedConnection = durable.value.connection || {}
 const advancedConnection = ref(false),
   invitationText = ref(''),
   scannedInvitation = ref(null),
-  pairingProgress = ref('')
+  pairingProgress = ref(''),
+  relayOnly = ref(savedConnection.relayOnly === true),
+  connectingAgain = ref(false)
+let redeemedTicket = ''
+const wifiPair = ref(savedConnection.wifi || null)
+function pastedCode(event) {
+  resetRestore()
+  const raw = event.detail?.value?.trim() || ''
+  invitationText.value = raw
+  error.value = ''
+  scannedInvitation.value = null
+  if (!raw) return
+  try {
+    scannedInvitation.value = parsePairingInvitation(raw)
+  } catch {
+    /* keep incomplete input editable */
+  }
+}
+function onPairError(reason) {
+  if (
+    isManagedServer(serverAddress.value) &&
+    [
+      'AUTH_INVALID',
+      'TOKEN_EXPIRED',
+      'AUTH_REQUIRED',
+      'ACCOUNT_AUTH_REQUIRED',
+      'DEVICE_REVOKED',
+    ].includes(reason?.code || reason?.message)
+  ) {
+    error.value = '连接授权已失效，请在电脑上登录大狗云并重新扫码。'
+    return
+  }
+  if (connectionFailure(reason))
+    error.value = wifiPair.value
+      ? '连接失败，请检查 Wi-Fi、电脑防火墙和局域网地址，地址变化后请重新扫码。'
+      : '暂时无法连接，请检查电脑和手机的网络后重试。'
+  else setError(reason)
+}
+
 async function scanInvitation(mode) {
   if (busy.value) return
+  resetRestore()
   busy.value = true
   error.value = ''
   try {
@@ -114,6 +175,7 @@ async function scanInvitation(mode) {
 }
 async function acceptInvitation() {
   if (busy.value) return
+  resetRestore()
   error.value = ''
   let invite
   try {
@@ -123,23 +185,65 @@ async function acceptInvitation() {
     return
   }
   // Show the destination before redeeming any capability or replacing a saved connection.
-  if (!scannedInvitation.value || scannedInvitation.value.ticket !== invite.ticket) {
+  if (
+    !scannedInvitation.value ||
+    scannedInvitation.value.code !== invite.code ||
+    scannedInvitation.value.host !== invite.host ||
+    scannedInvitation.value.server !== invite.server ||
+    scannedInvitation.value.ticket !== invite.ticket ||
+    scannedInvitation.value.certificate !== invite.certificate
+  ) {
     scannedInvitation.value = invite
     return
   }
   busy.value = true
   pairingProgress.value = '正在验证电脑邀请…'
+  if (invite.certificate) {
+    await remoteLink?.close().catch(() => {})
+    remoteLink = undefined
+    remoteServer = undefined
+    remoteMode.value = false
+    chosenRemote.value = serverAddress.value = remoteAccount.value = remotePassword.value = ''
+    address.value = invite.server
+    wifiPair.value = {
+      server: invite.server,
+      host: invite.host,
+      name: invite.name,
+      certificate: invite.certificate,
+    }
+    pairingCode.value = invite.code
+    busy.value = false
+    await connect()
+    pairingProgress.value = ''
+    if (connected.value) {
+      redeemedTicket = ''
+      invitationText.value = ''
+      scannedInvitation.value = null
+    }
+    return
+  }
   try {
-    const server = await openPairingInvitation(invite, deviceName.value, deviceIdentity)
+    const server =
+      redeemedTicket === invite.ticket &&
+      remoteServer?.api.baseUrl === invite.server &&
+      chosenRemote.value === invite.host
+        ? remoteServer
+        : await openPairingInvitation(invite, deviceName.value, deviceIdentity)
+    redeemedTicket = invite.ticket
+    wifiPair.value = null
+    if (isManagedServer(invite.server)) relayOnly.value = true
     remoteServer = server
     remoteMode.value = true
+    remotePassword.value = ''
+    remoteAccount.value = ''
     serverAddress.value = invite.server
     chosenRemote.value = invite.host
     remoteDevices.value = server.devices
     pairingCode.value = invite.code
     pairingProgress.value = '正在连接电脑…'
   } catch (reason) {
-    setError(reason)
+    pairingProgress.value = ''
+    onPairError(reason)
     return
   } finally {
     busy.value = false
@@ -147,6 +251,7 @@ async function acceptInvitation() {
   await connect()
   pairingProgress.value = ''
   if (connected.value) {
+    redeemedTicket = ''
     invitationText.value = ''
     scannedInvitation.value = null
   }
@@ -161,43 +266,131 @@ const remoteMode = ref(savedConnection.remoteMode || false),
 let remoteServer, remoteLink
 let reconnecting = false,
   reconnectAt = 0
-async function reconnectRemote() {
+let connectionEpoch = 0
+const routeText = computed(() =>
+  !connected.value
+    ? '未连接'
+    : connectingAgain.value
+      ? '正在重连'
+      : !hostOnline.value
+        ? '等待电脑上线'
+        : remoteMode.value
+          ? isManagedServer(serverAddress.value)
+            ? '大狗云 · ' + routeName(routeLabel.value)
+            : routeName(routeLabel.value)
+          : wifiPair.value
+            ? '同一 Wi-Fi · 加密直连'
+            : '本机联调',
+)
+async function reconnectRemote(force = false) {
   if (
     transferBusy.value ||
+    sending.value ||
     !remoteMode.value ||
     !connected.value ||
     !remoteServer ||
     reconnecting ||
-    Date.now() < reconnectAt ||
-    remoteLink?.stats()?.connected
+    (!force && (Date.now() < reconnectAt || (remoteLink?.stats()?.connected && hostOnline.value)))
   )
     return
+  const epoch = connectionEpoch,
+    server = remoteServer,
+    id = chosenRemote.value
+  const active = () =>
+    epoch === connectionEpoch &&
+    connected.value &&
+    server === remoteServer &&
+    chosenRemote.value === id
   reconnecting = true
-  reconnectAt = Date.now() + 5000
+  connectingAgain.value = true
   let link
   try {
-    link = await connectRemoteHost(remoteServer, chosenRemote.value)
-    selectionEpoch++
-    await remoteLink?.close()
+    link = await connectWithRoute(connectRemoteHost, server, id, relayOnly.value)
+    if (!active()) return
+    const candidate = new HostClient(link.request, deviceIdentity, durable)
+    await candidate.resume(link.base)
+    if (!active()) return
+    client.adopt(candidate)
+    const previous = remoteLink
     remoteLink = link
     link = undefined
-    client.disconnect()
-    client.request = remoteLink.request
-    await client.resume(remoteLink.base)
+    selectionEpoch++
+    routeLabel.value = remoteLink.stats()?.mode || ''
+    hostOnline.value = true
     syncError.value = ''
-    if (notice.value === '电脑暂时离线，待发请求会加密保存在服务器，电脑上线后处理。')
-      notice.value = ''
+    error.value = ''
+    void previous?.close().catch(() => {})
+    if (notice.value.startsWith('电脑暂时离线')) notice.value = ''
     await refreshSessions()
     await refreshChat()
     void flushOutbox()
   } catch (reason) {
-    if (/AUTH|IDENTITY|KEY|REVOKED|SECURE/.test(reason?.code || reason?.message || ''))
-      setError(reason)
+    if (active()) {
+      if (!remoteLink?.stats()?.connected) hostOnline.value = false
+      if (force || !connectionFailure(reason)) onPairError(reason)
+    }
   } finally {
-    await link?.close()
+    await link?.close().catch(() => {})
+    reconnectAt = Date.now() + 5000
     reconnecting = false
+    connectingAgain.value = false
   }
 }
+async function selectRoute(forceRelay) {
+  if (connectingAgain.value || sending.value || transferBusy.value) return
+  relayOnly.value = forceRelay
+  if (durable.value.connection) {
+    durable.value.connection.relayOnly = forceRelay
+    durable.save()
+  }
+  await reconnectRemote(true)
+}
+let networkTimer
+let restoreTimer,
+  restoreAttempts = 0
+function resetRestore() {
+  clearTimeout(restoreTimer)
+  restoreAttempts = 0
+}
+function retrySaved(reason) {
+  if (
+    !connectionFailure(reason) ||
+    manualDisconnect ||
+    restoreAttempts >= 4 ||
+    !durable.value.connection
+  )
+    return
+  clearTimeout(restoreTimer)
+  restoreTimer = setTimeout(() => {
+    if (
+      !connected.value &&
+      !busy.value &&
+      !advancedConnection.value &&
+      !invitationText.value &&
+      !manualDisconnect
+    )
+      void reconnectSaved(true)
+  }, [2000, 5000, 10000, 20000][restoreAttempts++])
+}
+const networkChanged = () => {
+  clearTimeout(networkTimer)
+  networkTimer = setTimeout(() => {
+    if (!connected.value) {
+      if (
+        !invitationText.value &&
+        !busy.value &&
+        !manualDisconnect &&
+        !advancedConnection.value &&
+        durable.value.connection
+      )
+        void reconnectSaved()
+      return
+    }
+    if (remoteMode.value && !sending.value) void reconnectRemote(true)
+    else void refreshSessions()
+  }, 750)
+}
+let manualDisconnect = false
 const transferTarget = ref(''),
   transferCode = ref(''),
   transferBusy = ref(false),
@@ -262,7 +455,7 @@ async function transferSession() {
     client.disconnect()
     await remoteLink?.close()
     remoteLink = undefined
-    remoteLink = await connectRemoteHost(remoteServer, hostId)
+    remoteLink = await connectWithRoute(connectRemoteHost, remoteServer, hostId, relayOnly.value)
     client.request = remoteLink.request
     if (code.trim()) await client.pair(remoteLink.base, code, deviceName.value)
     else await client.resume(remoteLink.base)
@@ -331,11 +524,13 @@ async function transferSession() {
     startPolling()
   }
 }
-async function discoverRemote() {
+async function discoverRemote(restoring = false) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   try {
+    const host = serverAddress.value.trim()
+    if (host && !host.includes('://')) serverAddress.value = 'https://' + host
     remoteServer = await openRemoteServer(
       serverAddress.value,
       remoteAccount.value,
@@ -346,20 +541,41 @@ async function discoverRemote() {
     remoteDevices.value = remoteServer.devices.filter(
       (d) => d.role === 'host' || d.role === undefined,
     )
-    if (remoteDevices.value.length === 1) chosenRemote.value = remoteDevices.value[0].deviceId
+    if (restoring !== true && remoteDevices.value.length === 1)
+      chosenRemote.value = remoteDevices.value[0].deviceId
+    if (restoring === true && !remoteDevices.value.some((d) => d.deviceId === chosenRemote.value))
+      throw new Error('DEVICE_REVOKED')
     return true
   } catch (reason) {
-    setError(reason)
+    if (restoring === true) retrySaved(reason)
+    onPairError(reason)
     return false
   } finally {
     busy.value = false
   }
 }
-async function reconnectSaved() {
-  if (remoteMode.value && !(await discoverRemote())) return
+async function reconnectSaved(automatic = false) {
+  if (busy.value) return
+  if (automatic !== true) resetRestore()
+  manualDisconnect = false
+  const saved = durable.value.connection
+  if (saved) {
+    serverAddress.value = saved.serverAddress || ''
+    chosenRemote.value = saved.chosenRemote || ''
+    remoteMode.value = !!saved.remoteMode
+    remoteAccount.value = saved.remoteAccount || ''
+    remotePassword.value = ''
+    relayOnly.value = !!saved.relayOnly
+    address.value = saved.address || address.value
+    wifiPair.value = saved.wifi || null
+    pairingCode.value = ''
+  }
+  if (remoteMode.value && !(await discoverRemote(true))) return
   await connect()
 }
 function replaceInvitation() {
+  redeemedTicket = ''
+  pairingCode.value = ''
   scannedInvitation.value = null
   invitationText.value = ''
   error.value = ''
@@ -431,6 +647,7 @@ async function syncBot(force = false) {
       const cap = await client.rpc('capabilities')
       if (owner !== botClient.owner() || !connected.value) return
       probedOwner = owner
+      uploadSupported.value = Array.isArray(cap?.methods) && cap.methods.includes('attachments.put')
       supportsBoard = supportsBotBoard(cap)
       if (!supportsBoard) {
         botAvailable.value = false
@@ -584,20 +801,132 @@ function moveImage(delta) {
   const next = imageArtifacts.value[imagePosition.value + delta]
   if (next) void openArtifact(next)
 }
+const fileSearch = ref(''),
+  fileType = ref('all'),
+  fileProgress = ref(0),
+  downloadProgress = ref(0)
+const fileChoices = computed(() =>
+  fileGroups.filter(
+    ([key]) => key === 'all' || artifacts.value.some((file) => fileGroup(file.name) === key),
+  ),
+)
+const displayedFiles = computed(() =>
+  visibleFiles(artifacts.value, fileType.value, fileSearch.value),
+)
+const currentFile = ref(null),
+  savingId = ref(''),
+  plainView = ref(false)
+const uploadSupported = ref(false),
+  pendingFiles = ref([]),
+  uploadProgress = ref(0)
+const extension = computed(() => currentFile.value?.name?.split('.').pop()?.toLowerCase() || '')
+const tabular = computed(() =>
+  ['csv', 'tsv'].includes(extension.value) && !plainView.value
+    ? tablePreview(previewText.value, extension.value === 'tsv' ? '\t' : ',')
+    : null,
+)
+const formattedText = computed(() =>
+  ['md', 'markdown', 'json', 'csv', 'tsv'].includes(extension.value),
+)
+const jsonText = computed(() => {
+  if (extension.value !== 'json' || plainView.value || previewText.value.length > 512000)
+    return previewText.value
+  try {
+    return JSON.stringify(JSON.parse(previewText.value), null, 2)
+  } catch {
+    return previewText.value
+  }
+})
 function mobileFileCapability(artifact) {
   const cap = artifactCapability(artifact)
-  return `${cap.preview === 'metadata' ? '仅文件信息' : cap.preview === 'image' ? '图像预览' : cap.parser === 'plain' ? '文本预览' : '文档预览'} · ${cap.read === 'none' ? 'Agent 不可读' : 'Agent 可读'} · ${cap.edit === 'native' ? '电脑端可编辑' : cap.edit === 'import' ? '导入后编辑' : '只读'}`
+  if (['csv', 'tsv'].includes(cap.kind)) return '表格预览'
+  if (cap.kind === 'html') return '源码预览'
+  if (cap.kind === 'md') return 'Markdown'
+  return cap.preview === 'metadata'
+    ? '文件信息'
+    : cap.preview === 'image'
+      ? '图片'
+      : cap.parser === 'plain'
+        ? '文本'
+        : '文档预览'
+}
+function chooseFiles() {
+  if (!uploadSupported.value || sending.value || readOnly.value || !selected.value) return
+  const id = selected.value.id,
+    epoch = selectionEpoch
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = true
+  input.accept =
+    '.doc,.dot,.xls,.xlsb,.ppt,.odt,.ott,.ods,.ots,.odp,.otp,.hwp,.hwpx,.docx,.xlsx,.xlsm,.pptx,.pdf,.md,.markdown,.html,.htm,.txt,.json,.csv,.tsv,.png,.jpg,.jpeg,.webp,.gif,.bmp'
+  input.style.display = 'none'
+  document.body.appendChild(input)
+  const remove = () => input.remove()
+  input.oncancel = remove
+  input.onchange = () => {
+    try {
+      if (!isCurrent(id, epoch)) return
+      const list = [...pendingFiles.value]
+      for (const f of input.files || [])
+        if (
+          !list.some(
+            (v) => v.name === f.name && v.size === f.size && v.lastModified === f.lastModified,
+          )
+        )
+          list.push(f)
+      checkSelection(list)
+      pendingFiles.value = list
+      error.value = ''
+    } catch (e) {
+      setError(e)
+    } finally {
+      remove()
+    }
+  }
+  input.click()
+}
+async function saveOriginal(artifact) {
+  if (savingId.value || !selected.value || !artifact) return
+  const sid = selected.value.id,
+    epoch = selectionEpoch
+  savingId.value = artifact.id
+  downloadProgress.value = 0
+  try {
+    const bytes = await client.readArtifact(sid, artifact, (p) => {
+      downloadProgress.value = p
+    })
+    if (!isCurrent(sid, epoch)) return
+    const ok = await downloadFile(artifact, bytes)
+    if (ok && isCurrent(sid, epoch)) {
+      uni.showToast({
+        title: globalThis.BigDogNative ? '已保存原文件' : '已开始下载',
+        icon: 'none',
+      })
+    }
+  } catch (reason) {
+    if (isCurrent(sid, epoch)) setError(reason)
+  } finally {
+    savingId.value = ''
+  }
 }
 async function turnPdf(delta) {
   try {
     const page = pdfPage.value + delta
-    const result = JSON.parse(globalThis.BigDogNative.pdfPage(pdfContent.value, page, 1000))
+    const result = JSON.parse(
+      globalThis.BigDogNative.pdfPage(
+        pdfContent.value,
+        page,
+        Math.min(2000, Math.round(1100 * Math.max(1, imageZoom.value))),
+      ),
+    )
     if (result.error) throw new Error(result.error)
     pdfPage.value = page
     pdfPages.value = result.pages
     previewImage.value = result.image
+    return true
   } catch (reason) {
     setError(reason)
+    return false
   }
 }
 const loadingChat = ref(false),
@@ -634,7 +963,7 @@ const hostName = computed(() =>
   remoteMode.value
     ? remoteDevices.value.find((device) => device.deviceId === chosenRemote.value)?.name ||
       '已配对电脑'
-    : address.value,
+    : wifiPair.value?.name || address.value,
 )
 const pendingDraft = computed(() => {
   if (!selected.value) return undefined
@@ -642,7 +971,7 @@ const pendingDraft = computed(() => {
     (item) =>
       item.key === keyFor(selected.value.id) &&
       item.text === draft.value.trim() &&
-      item.envelope &&
+      (item.envelope || item.attachmentIds?.length) &&
       item.status !== 'blocked',
   )
 })
@@ -663,9 +992,11 @@ const taskLabel = computed(() =>
 )
 const composerNotice = computed(() =>
   pendingDraft.value
-    ? pendingDraft.value.status === 'server-queued'
-      ? '已保存到服务器，等待电脑接收，无需再次发送。'
-      : '已保存在手机，正在核对服务器接收状态，无需重复发送。'
+    ? pendingDraft.value.attachmentIds?.length
+      ? '正在核对电脑是否接收附件，请勿重复提交。'
+      : pendingDraft.value.status === 'server-queued'
+        ? '已保存到服务器，等待电脑接收，无需再次发送。'
+        : '已保存在手机，正在核对服务器接收状态，无需重复发送。'
     : !tasksAvailable.value && acceptedTaskId.value
       ? '连接中断，等待同步任务状态。'
       : noticeForAcceptedTask(
@@ -733,18 +1064,25 @@ async function connect() {
   error.value = ''
   notice.value = ''
   try {
+    connectionEpoch++
+    manualDisconnect = false
     let target = address.value
     if (remoteMode.value) {
       if (!remoteServer || !chosenRemote.value) throw new Error('REMOTE_HOST_REQUIRED')
       await remoteLink?.close()
       target = `https://${chosenRemote.value}.bigdog.invalid`
       try {
-        remoteLink = await connectRemoteHost(remoteServer, chosenRemote.value)
+        remoteLink = await connectWithRoute(
+          connectRemoteHost,
+          remoteServer,
+          chosenRemote.value,
+          relayOnly.value,
+        )
         client.request = remoteLink.request
         routeLabel.value = remoteLink.stats()?.mode || '加密连接'
       } catch (reason) {
         const remembered = durable.host(target)
-        if (!remembered || reason?.message === 'HOST_IDENTITY_CHANGED') throw reason
+        if (!remembered || pairingCode.value.trim() || !connectionFailure(reason)) throw reason
         client.disconnect()
         client.base = target
         client.hostId = remembered.hostId
@@ -761,22 +1099,43 @@ async function connect() {
         notice.value = '电脑暂时离线，待发请求会加密保存在服务器，电脑上线后处理。'
         return
       }
-    } else client.request = uniRequest
+    } else {
+      remoteServer = undefined
+      const lan = wifiPair.value
+      if (lan?.server !== target) wifiPair.value = null
+      client.request =
+        lan && lan.server === target
+          ? (options) => uniRequest({ ...options, lanCertificate: lan.certificate })
+          : uniRequest
+    }
     if (pairingCode.value.trim()) {
       try {
-        await client.pair(target, pairingCode.value, deviceName.value)
+        await client.pair(
+          target,
+          pairingCode.value,
+          deviceName.value,
+          !remoteMode.value ? wifiPair.value?.host : undefined,
+        )
       } catch (reason) {
         if (reason?.code !== 'PAIRING_USED') throw reason
         // A lost pairing response must be recovered with the same persistent device key.
         await client.resume(target)
       }
     } else await client.resume(target)
+    if (!remoteMode.value && wifiPair.value && client.hostId !== wifiPair.value.host) {
+      client.disconnect()
+      throw new Error('HOST_IDENTITY_CHANGED')
+    }
+    resetRestore()
     connected.value = true
     delivered.value = remoteServer
       ? recentReceipts(durable.value.receipts, remoteServer.api.baseUrl, chosenRemote.value)
       : []
     durable.value.connection = {
+      wifi: !remoteMode.value ? wifiPair.value : null,
+      hostName: hostName.value,
       remoteMode: remoteMode.value,
+      relayOnly: relayOnly.value,
       serverAddress: serverAddress.value,
       remoteAccount: remoteAccount.value,
       chosenRemote: chosenRemote.value,
@@ -798,12 +1157,20 @@ async function connect() {
     void syncPush()
     void flushOutbox()
   } catch (reason) {
-    setError(reason)
+    await remoteLink?.close().catch(() => {})
+    remoteLink = undefined
+    onPairError(reason)
   } finally {
     busy.value = false
   }
 }
 function disconnect() {
+  connectionEpoch++
+  resetRestore()
+  manualDisconnect = true
+  connectingAgain.value = false
+  uploadSupported.value = false
+  pendingFiles.value = []
   pushStatus.value = ''
   botPanel.value = false
   botHomes.value = []
@@ -827,6 +1194,7 @@ function disconnect() {
   catalogEpoch++
   catalogLoading = false
   selected.value = null
+  currentFile.value = null
   sessions.value = []
   messages.value = []
   tasks.value = []
@@ -900,6 +1268,10 @@ function openSession(session) {
   if (selected.value) ledger.set(keyFor(selected.value.id), draft.value)
   selectionEpoch++
   selected.value = session
+  fileSearch.value = ''
+  fileType.value = 'all'
+  pendingFiles.value = []
+  currentFile.value = null
   selectedTaskId.value = ''
   showTaskList.value = false
   showTransfer.value = false
@@ -954,6 +1326,11 @@ function back() {
     return
   }
   if (screen.value === 'preview') {
+    currentFile.value = null
+    previewImage.value = ''
+    pdfContent.value = ''
+    previewText.value = ''
+    webDocument.value = null
     screen.value = 'conversation'
     return
   }
@@ -1048,14 +1425,34 @@ async function send() {
     epoch = selectionEpoch,
     key = keyFor(id)
   let command
-  try {
-    ledger.set(key, draft.value)
-    command = ledger.prepare(key)
-  } catch (reason) {
-    setError(reason)
+  if (pendingFiles.value.length && !hostOnline.value) {
+    error.value = '电脑在线时才能发送附件，所选文件已保留。'
     return
   }
   sending.value = true
+  uploadProgress.value = 0
+  try {
+    const ids = await sendFiles(
+      pendingFiles.value,
+      id,
+      client,
+      (p) => {
+        uploadProgress.value = p
+      },
+      () => isCurrent(id, epoch),
+    )
+    if (!isCurrent(id, epoch)) {
+      sending.value = false
+      return
+    }
+    ledger.set(key, draft.value)
+    command = ledger.prepare(key, ids)
+    pendingFiles.value = []
+  } catch (reason) {
+    sending.value = false
+    if (isCurrent(id, epoch)) setError(reason)
+    return
+  }
   acceptedTaskId.value = ''
   error.value = ''
   notice.value = '正在等待电脑接收…'
@@ -1073,7 +1470,13 @@ async function send() {
   } catch (reason) {
     if (isCurrent(id, epoch)) {
       notice.value = ''
-      if (canQueueOffline(reason) && remoteMode.value && remoteServer && chosenRemote.value) {
+      if (
+        canQueueOffline(reason) &&
+        !command.attachmentIds?.length &&
+        remoteMode.value &&
+        remoteServer &&
+        chosenRemote.value
+      ) {
         try {
           await enqueueRemote(remoteServer, chosenRemote.value, id, command, durable)
           notice.value = '已加密保存到服务器，等待电脑接收。'
@@ -1116,7 +1519,7 @@ async function flushOutbox() {
       } catch (reason) {
         if (client.hostId !== hostId || reason?.code === 'STALE_CONNECTION') break
         if (!canQueueOffline(reason)) blockCommand(durable, queued, reason)
-        else if (remoteMode.value && remoteServer && remoteHost) {
+        else if (!queued.attachmentIds?.length && remoteMode.value && remoteServer && remoteHost) {
           try {
             await enqueueRemote(remoteServer, remoteHost, sessionId, queued, durable)
           } catch (queueError) {
@@ -1250,6 +1653,9 @@ async function openArtifact(artifact) {
   const id = selected.value.id,
     epoch = selectionEpoch
   downloadingId.value = artifact.id
+  fileProgress.value = 0
+  currentFile.value = artifact
+  plainView.value = false
   webDocument.value = null
   error.value = ''
   previewImage.value = ''
@@ -1271,11 +1677,11 @@ async function openArtifact(artifact) {
       const file = capability.visionDirect
         ? artifact
         : await client.rpc('artifacts.preview', { sessionId: id, artifactId: artifact.id })
-      const bytes = await client.readArtifact(id, file)
+      const bytes = await client.readArtifact(id, file, (p) => {
+        fileProgress.value = p
+      })
       if (!isCurrent(id, epoch)) return
-      let binary = ''
-      for (const byte of bytes) binary += String.fromCharCode(byte)
-      previewImage.value = `data:${file.mime};base64,${btoa(binary)}`
+      previewImage.value = 'data:' + file.mime + ';base64,' + toBase64(bytes)
       previewName.value = artifact.name
       imageArtifactId.value = artifact.id
       screen.value = 'preview'
@@ -1308,19 +1714,19 @@ async function openArtifact(artifact) {
         (capability.mobilePdfPreview && capability.parser !== 'plain')
       )
         file = await client.rpc('artifacts.preview', { sessionId: id, artifactId: artifact.id })
-      const bytes = await client.readArtifact(id, file)
+      const bytes = await client.readArtifact(id, file, (p) => {
+        fileProgress.value = p
+      })
       if (!isCurrent(id, epoch)) return
       previewName.value = artifact.name
       previewText.value = ''
       if (file.mime.startsWith('text/') || artifactCapability(file).parser === 'plain')
-        previewText.value = new TextDecoder().decode(bytes)
+        previewText.value = textContent(bytes)
       else {
-        let binary = ''
-        for (const byte of bytes) binary += String.fromCharCode(byte)
-        const encoded = btoa(binary)
+        const encoded = toBase64(bytes)
         if (file.mime === 'application/pdf') {
           pdfContent.value = encoded
-          await turnPdf(0)
+          if (!(await turnPdf(0))) throw new Error('PDF_PREVIEW_FAILED')
         } else if (file.mime.startsWith('image/'))
           previewImage.value = `data:${file.mime};base64,${encoded}`
         else throw new Error('PREVIEW_UNSUPPORTED')
@@ -1397,14 +1803,19 @@ async function openArtifact(artifact) {
     downloadingId.value = ''
   }
 }
-let catalogPollTick = 0
+let catalogPollTick = 0,
+  receiptPollTick = 0
 function startPolling() {
   clearInterval(timer)
   timer = setInterval(() => {
     if (!connected.value || transferBusy.value) return
     void reconnectRemote()
     void flushOutbox()
-    void syncRemoteReceipts()
+    if (
+      Object.values(durable.value.queue).some((item) => item.status === 'server-queued') ||
+      ++receiptPollTick % 8 === 1
+    )
+      void syncRemoteReceipts()
     void syncPush()
     if (++botPollTick % 3 === 0) void syncBot()
     routeLabel.value = remoteLink?.stats()?.mode || ''
@@ -1418,13 +1829,14 @@ async function restoreConnection() {
   if (restoredConnection || connected.value || !durable.value.connection) return
   restoredConnection = true
   await reconnectSaved()
-  if (!connected.value && error.value)
-    error.value = '上次连接的电脑暂时不可达。可重连，或扫描新的电脑二维码。'
+  if (!connected.value && !error.value)
+    error.value = '上次连接的电脑暂时不可达。请重连或扫描新的电脑二维码。'
 }
 onShow(() => {
   startPolling()
   void syncBot()
   void restoreConnection()
+  if (connected.value) void reconnectRemote()
 })
 onHide(() => clearInterval(timer))
 const onNativeBack = () => {
@@ -1445,16 +1857,25 @@ const onNativeForeground = () => {
   startPolling()
   void syncBot()
   void restoreConnection()
+  if (connected.value) void reconnectRemote()
 }
 const onNativeBackground = () => clearInterval(timer)
 const onEscape = (event) => {
   if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) back()
 }
+globalThis.addEventListener?.('online', networkChanged)
+globalThis.navigator?.connection?.addEventListener?.('change', networkChanged)
 globalThis.addEventListener?.('keydown', onEscape)
 globalThis.addEventListener?.('bigdog-back', onNativeBack)
 globalThis.addEventListener?.('bigdog-foreground', onNativeForeground)
 globalThis.addEventListener?.('bigdog-background', onNativeBackground)
 onUnmounted(() => {
+  connectionEpoch++
+  clearTimeout(networkTimer)
+  resetRestore()
+  globalThis.removeEventListener?.('online', networkChanged)
+  globalThis.navigator?.connection?.removeEventListener?.('change', networkChanged)
+  void remoteLink?.close()
   clearInterval(timer)
   systemTheme?.removeEventListener?.('change', updateNativeAppearance)
   globalThis.removeEventListener?.('keydown', onEscape)
@@ -1466,7 +1887,12 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <view class="app-shell" :data-theme="theme" :class="{ 'large-text': largeText }">
+  <view
+    class="app-shell"
+    :data-screen="screen"
+    :data-theme="theme"
+    :class="{ 'large-text': largeText }"
+  >
     <view
       v-if="connected"
       class="drawer-backdrop"
@@ -1493,7 +1919,7 @@ onUnmounted(() => {
       />
     </view>
     <view class="main-pane">
-      <view class="topbar">
+      <view class="topbar" :class="{ 'preferences-topbar': settingsOpen }">
         <button
           v-if="settingsOpen || screen === 'preview'"
           class="icon-button glass"
@@ -1513,16 +1939,20 @@ onUnmounted(() => {
         <view class="title-pill">
           <text class="brand-title">{{
             settingsOpen
-              ? 'AI 大狗'
+              ? '设置'
               : screen === 'preview'
                 ? previewName
                 : screen === 'conversation'
                   ? selectedTitle
                   : 'AI 大狗'
           }}</text>
-          <text class="brand-subtitle"
+          <text v-if="!settingsOpen" class="brand-subtitle"
             ><text class="status-dot" :class="{ online: hostOnline }" />{{
-              connected ? (hostOnline ? hostName : '等待电脑上线') : '手机与电脑，同一份对话'
+              connected
+                ? hostOnline
+                  ? hostName + ' · ' + routeText
+                  : routeText
+                : '手机与电脑，同一份对话'
             }}</text
           >
         </view>
@@ -1571,90 +2001,43 @@ onUnmounted(() => {
         </button></view
       >
 
-      <scroll-view v-if="settingsOpen" scroll-y class="main-scroll"
-        ><view class="reading-column">
-          <text class="page-headline">设置</text>
-          <view class="settings-group">
-            <view class="settings-row"
-              ><view class="host-icon"><AppIcon name="computer" /></view
-              ><view class="session-copy"
-                ><text class="session-title">{{ hostName }}</text
-                ><text class="muted">{{
-                  hostOnline ? '已连接 · 任务由电脑执行' : '电脑离线 · 待发请求会保留'
-                }}</text></view
-              ></view
-            >
-            <button class="settings-row" @click="disconnect">
-              <text class="row-label">更换或断开电脑</text><AppIcon name="chevron" />
-            </button>
-          </view>
-          <text class="settings-label">消息</text
-          ><view class="settings-group">
-            <button class="settings-row" @click="showOutbox = true">
-              <AppIcon name="inbox" /><text class="row-label">待发与回执</text
-              ><text class="settings-value">{{
-                queueItems.length ? `${queueItems.length} 条待处理` : '没有待发请求'
-              }}</text
-              ><AppIcon name="chevron" />
-            </button>
-            <button v-if="remoteMode" class="settings-row" @click="enablePush">
-              <AppIcon name="bell" /><text class="row-label">任务推送</text
-              ><AppIcon name="chevron" />
-            </button>
-            <text v-if="pushStatus" class="settings-help" role="status">{{ pushStatus }}</text>
-          </view>
-          <text class="settings-label">外观</text
-          ><view class="settings-group">
-            <view class="settings-row"
-              ><AppIcon name="sun" /><text class="row-label">主题</text
-              ><text class="settings-value">雾蓝</text></view
-            >
-            <view class="segmented" role="group" aria-label="主题"
-              ><button
-                v-for="choice in [
-                  { value: 'system', label: '跟随系统' },
-                  { value: 'light', label: '浅色' },
-                  { value: 'dark', label: '深色' },
-                ]"
-                :key="choice.value"
-                :class="{ selected: theme === choice.value }"
-                @click="theme = choice.value"
-              >
-                {{ choice.label }}
-              </button></view
-            >
-            <view class="settings-row"
-              ><text class="row-label">对话字号</text
-              ><text class="settings-value">含文件正文</text></view
-            ><view class="segmented" role="group" aria-label="对话字号"
-              ><button :class="{ selected: !largeText }" @click="largeText = false">标准</button
-              ><button :class="{ selected: largeText }" @click="largeText = true">大</button></view
-            >
-          </view>
-          <text class="settings-label">关于</text
-          ><view class="settings-group">
-            <button class="settings-row" @click="aboutOpen = true">
-              <AppIcon name="info" /><text class="row-label">关于 AI 大狗</text
-              ><text class="settings-value">{{ mobileVersion }}</text
-              ><AppIcon name="chevron" />
-            </button>
-            <button class="settings-row" @click="openLicenses">
-              <text class="row-label">开源致谢</text><AppIcon name="chevron" />
-            </button>
-          </view> </view
-      ></scroll-view>
+      <scroll-view v-if="settingsOpen" scroll-y class="main-scroll">
+        <SettingsView
+          :host-name="hostName"
+          :online="hostOnline"
+          :route="routeText"
+          :remote="remoteMode"
+          :loopback="isLoopback(serverAddress)"
+          :relay-only="relayOnly"
+          :reconnecting="connectingAgain"
+          :locked="sending || connectingAgain || transferBusy"
+          :pending-count="queueItems.length"
+          :push-status="pushStatus"
+          :theme="theme"
+          :large-text="largeText"
+          :version="mobileVersion"
+          @route="selectRoute"
+          @disconnect="disconnect"
+          @outbox="showOutbox = true"
+          @push="enablePush"
+          @appearance="theme = $event"
+          @font="largeText = $event"
+          @about="aboutOpen = true"
+          @licenses="openLicenses"
+        />
+      </scroll-view>
       <scroll-view v-else-if="!connected" scroll-y class="main-scroll">
         <view class="connect-card">
-          <image
-            v-if="!scannedInvitation"
-            src="/static/dog-welcome.png"
-            class="welcome-dog"
-            mode="aspectFit"
-          />
-          <text class="headline">{{ scannedInvitation ? '已识别电脑' : '大狗，随时在身边' }}</text>
-          <text v-if="!scannedInvitation" class="description"
-            >电脑打开「设置 → 手机协作」，生成二维码。扫码后继续对话、查看任务和文件。</text
-          >
+          <view class="link-intro">
+            <view class="link-logo"
+              ><image src="/static/dog-welcome.png" class="welcome-dog" mode="aspectFit"
+            /></view>
+            <text class="headline">{{ scannedInvitation ? '确认配对电脑' : '连接你的电脑' }}</text>
+            <text v-if="!scannedInvitation" class="description"
+              >在电脑打开「设置 → 手机协作」生成二维码。同一 Wi-Fi
+              无需登录，跨网时在电脑登录大狗云即可。</text
+            >
+          </view>
           <view v-if="!scannedInvitation" class="pairing-actions">
             <button class="primary" :disabled="busy" @click="scanInvitation('camera')">
               <AppIcon name="scan" />扫描电脑二维码
@@ -1663,21 +2046,44 @@ onUnmounted(() => {
               <AppIcon name="image" />从图片识别
             </button>
           </view>
-          <view v-if="!scannedInvitation" class="field">
+          <view v-if="!scannedInvitation" class="field pair-paste">
             <text>或粘贴配对码</text>
             <textarea
-              v-model="invitationText"
+              :value="invitationText"
               :disabled="busy"
               :maxlength="2048"
-              auto-height
-              placeholder="粘贴电脑复制的完整配对码，无需填写 IP"
-              @input="scannedInvitation = null"
+              :auto-height="true"
+              placeholder="粘贴电脑复制的完整配对码"
+              @input="pastedCode"
             />
           </view>
           <view v-if="scannedInvitation" class="pairing-target">
-            <text class="session-title">连接「{{ scannedInvitation.name }}」</text>
-            <text class="muted">{{ scannedInvitation.server }}</text>
-            <text class="muted">这台手机可查看对话和文件，并向电脑委派任务。</text>
+            <AppIcon name="computer" />
+            <text class="session-title">{{ scannedInvitation.name }}</text>
+            <text
+              v-if="
+                scannedInvitation.certificate &&
+                durable.host(scannedInvitation.server)?.hostId &&
+                durable.host(scannedInvitation.server)?.hostId !== scannedInvitation.host
+              "
+              class="error"
+              >此地址对应的电脑已更换。请核对新电脑的二维码，确认后会更新配对记录。</text
+            >
+            <text class="muted">{{
+              scannedInvitation.certificate
+                ? '同一 Wi-Fi · 加密直连'
+                : isManagedServer(scannedInvitation.server)
+                  ? '大狗云 · 加密中转'
+                  : scannedInvitation.server
+            }}</text>
+            <text class="muted">{{
+              scannedInvitation.certificate
+                ? '请连接电脑所在的局域网，核对电脑名称后确认。'
+                : isLoopback(scannedInvitation.server)
+                  ? '本机调试邀请。普通手机请改用可访问的 HTTPS 服务。'
+                  : '可跨 Wi-Fi 和移动网络连接。'
+            }}</text>
+            <text class="muted">连接后，本机可以查看对话、读取成果并向这台电脑提交任务。</text>
           </view>
           <text v-if="error" class="error" role="alert">{{ error }}</text>
           <text v-if="busy && pairingProgress" class="muted" role="status">{{
@@ -1699,13 +2105,26 @@ onUnmounted(() => {
           >
             更换二维码或配对码
           </button>
-          <button v-if="chosenRemote && !invitationText" :disabled="busy" @click="reconnectSaved">
-            {{ busy ? '正在连接…' : '重连上次的电脑' }}
+          <button
+            v-if="durable.value.connection && !invitationText"
+            :disabled="busy"
+            @click="reconnectSaved()"
+          >
+            {{
+              busy ? '正在连接…' : '重连 · ' + (durable.value.connection?.hostName || '上次的电脑')
+            }}
           </button>
-          <button class="quiet-button" @click="advancedConnection = !advancedConnection">
+          <text v-if="!scannedInvitation && !advancedConnection" class="pair-tips"
+            >同一 Wi-Fi 可直连。使用大狗云时支持移动网络，配对后自动重连。</text
+          >
+          <button
+            v-if="!scannedInvitation"
+            class="quiet-button"
+            @click="advancedConnection = !advancedConnection"
+          >
             {{ advancedConnection ? '收起高级连接' : '高级连接' }}
           </button>
-          <view v-if="advancedConnection" class="remote-fields">
+          <view v-if="advancedConnection && !scannedInvitation" class="remote-fields">
             <button class="quiet-button" @click="remoteMode = !remoteMode">
               {{ remoteMode ? '切换本地直连' : '使用远程服务器' }}
             </button>
@@ -1729,6 +2148,14 @@ onUnmounted(() => {
                   placeholder="已授权设备可留空"
                   :disabled="busy"
               /></view>
+              <view class="segmented" aria-label="连接方式">
+                <button :class="{ selected: !relayOnly }" @click="relayOnly = false">
+                  自动选择
+                </button>
+                <button :class="{ selected: relayOnly }" @click="relayOnly = true">
+                  仅加密中继
+                </button>
+              </view>
               <button :disabled="busy" @click="discoverRemote">查看我的电脑</button>
               <button
                 v-for="device in remoteDevices"
@@ -1816,60 +2243,123 @@ onUnmounted(() => {
       ></scroll-view>
 
       <template v-else-if="screen === 'preview'">
-        <view class="preview-toolbar"
-          ><text>{{
+        <view class="preview-toolbar">
+          <text class="preview-label">{{
             pdfPages || webDocument
               ? 'PDF / Office 只读预览'
               : previewImage
                 ? '图片预览'
-                : '文本预览'
-          }}</text
-          ><template v-if="imageArtifactId"
-            ><button :disabled="imagePosition <= 0 || downloadingId" @click="moveImage(-1)">
-              上一张</button
-            ><button @click="imageScale(-0.25)">−</button
-            ><text>{{ Math.round(imageZoom * 100) }}%</text
-            ><button @click="imageScale(0.25)">＋</button><button @click="imageRotate">旋转</button
-            ><button
-              :disabled="imagePosition + 1 >= imageArtifacts.length || downloadingId"
+                : tabular
+                  ? '表格预览'
+                  : '文本预览'
+          }}</text>
+          <button v-if="formattedText" class="preview-toggle" @click="plainView = !plainView">
+            {{ plainView ? '格式视图' : '查看原文' }}
+          </button>
+          <button
+            class="primary original-action"
+            v-if="currentFile && !webDocument"
+            :disabled="!!savingId"
+            @click="saveOriginal(currentFile)"
+          >
+            <AppIcon name="download" />{{
+              savingId
+                ? '保存中 ' + downloadProgress + '%'
+                : nativeReader
+                  ? '保存原件'
+                  : '下载原文件'
+            }}
+          </button>
+        </view>
+        <view v-if="pdfPages || imageArtifactId" class="page-tools">
+          <template v-if="pdfPages">
+            <button :disabled="pdfPage === 0" aria-label="上一页" @click="turnPdf(-1)">
+              上一页
+            </button>
+            <text>{{ pdfPage + 1 }} / {{ pdfPages }}</text>
+            <button :disabled="pdfPage + 1 >= pdfPages" aria-label="下一页" @click="turnPdf(1)">
+              下一页
+            </button>
+          </template>
+          <template v-else-if="imageArtifacts.length > 1">
+            <button :disabled="imagePosition <= 0 || !!downloadingId" @click="moveImage(-1)">
+              上一张
+            </button>
+            <text>{{ imagePosition + 1 }} / {{ imageArtifacts.length }}</text>
+            <button
+              :disabled="imagePosition + 1 >= imageArtifacts.length || !!downloadingId"
               @click="moveImage(1)"
             >
-              下一张</button
-            ><text>{{ imagePosition + 1 }}/{{ imageArtifacts.length }}</text></template
-          ><template v-else-if="pdfPages"
-            ><button :disabled="pdfPage === 0" @click="turnPdf(-1)">上一页</button
-            ><text>{{ pdfPage + 1 }} / {{ pdfPages }}</text
-            ><button :disabled="pdfPage + 1 >= pdfPages" @click="turnPdf(1)">
-              下一页
-            </button></template
-          ></view
+              下一张
+            </button>
+          </template>
+          <view class="zoom-strip">
+            <button aria-label="缩小" :disabled="imageZoom <= 0.5" @click="imageScale(-0.25)">
+              −
+            </button>
+            <button aria-label="恢复原始尺寸" @click="imageZoom = 1">
+              {{ Math.round(imageZoom * 100) }}%
+            </button>
+            <button aria-label="放大" :disabled="imageZoom >= 4" @click="imageScale(0.25)">
+              ＋
+            </button>
+            <button v-if="imageArtifactId" @click="imageRotate">旋转</button>
+          </view>
+        </view>
+        <scroll-view
+          scroll-y
+          :scroll-x="!!(previewImage || tabular)"
+          class="main-scroll file-reader"
+          :key="currentFile?.id + '-' + pdfPage + '-' + plainView"
         >
-        <scroll-view scroll-y :scroll-x="Boolean(imageArtifactId)" class="main-scroll"
-          ><view class="reading-column"
-            ><text v-if="previewHint" class="preview-note">{{ previewHint }}</text
-            ><image
+          <view class="reading-column" :class="{ 'visual-content': !!previewImage }">
+            <text v-if="previewHint" class="preview-note">{{ previewHint }}</text>
+            <image
               v-if="previewImage"
               :src="previewImage"
               mode="widthFix"
               class="preview-image"
-              :style="
-                imageArtifactId
-                  ? {
-                      width: `${Math.round(imageZoom * 100)}%`,
-                      transform: `rotate(${imageRotation}deg)`,
-                    }
-                  : {}
-              "
-            /><OfficeWebPreview
+              :style="{
+                width: Math.round(imageZoom * 100) + '%',
+                transform: 'rotate(' + imageRotation + 'deg)',
+              }"
+            />
+            <OfficeWebPreview
               v-else-if="webDocument && selected?.id === webDocument.session"
               :key="webDocument.artifact.id"
               :client="client"
               :artifact="webDocument.artifact"
               :session="webDocument.session"
             />
-            <text v-else class="file-text" selectable>{{ previewText }}</text></view
-          ></scroll-view
-        >
+            <view v-else-if="tabular" class="csv-wrap">
+              <text class="reader-help"
+                >{{ tabular.rows.length }} 行 · {{ tabular.width }} 列{{
+                  tabular.clipped ? ' · 内容已截取，请保存原件查看全部' : ''
+                }}</text
+              >
+              <view class="csv-grid" role="table">
+                <view v-for="(row, r) in tabular.rows" :key="r" class="csv-row" role="row">
+                  <text class="csv-number">{{ r + 1 }}</text
+                  ><text v-for="col in tabular.width" :key="col" role="cell" selectable>{{
+                    row[col - 1] || ''
+                  }}</text>
+                </view>
+              </view>
+            </view>
+            <view
+              v-else-if="['md', 'markdown'].includes(extension) && !plainView"
+              class="md-document"
+              ><MessageContent :text="previewText"
+            /></view>
+            <text
+              v-else
+              class="file-text"
+              :class="{ source: ['html', 'htm', 'json'].includes(extension) }"
+              selectable
+              >{{ plainView ? previewText : jsonText }}</text
+            >
+          </view>
+        </scroll-view>
       </template>
 
       <template v-else>
@@ -1915,34 +2405,80 @@ onUnmounted(() => {
             <view id="message-bottom" class="message-bottom" /> </view
         ></scroll-view>
         <scroll-view v-show="tab === 'files'" scroll-y class="chat-scroll"
-          ><view class="reading-column"
-            ><text class="page-headline">成果与文件</text>
+          ><view class="reading-column">
+            <view class="files-title"
+              ><text>成果与文件</text><text class="muted">{{ artifacts.length }} 份</text></view
+            >
             <text v-if="resultsError" class="error banner" role="alert">{{ resultsError }}</text>
             <view v-if="!resultsError && !artifacts.length && !records.length" class="empty"
-              ><text class="empty-title">还没有成果文件</text
-              ><text>电脑完成任务后，可在这里查看成果。</text></view
+              ><AppIcon name="file" /><text class="empty-title">还没有成果文件</text
+              ><text>电脑完成任务后，文件会显示在这里。</text></view
             >
-            <view
-              v-for="artifact in artifacts"
-              :key="artifact.id"
-              class="file-card"
-              role="button"
-              tabindex="0"
-              @keydown.enter="openArtifact(artifact)"
-              @click="openArtifact(artifact)"
-              ><text class="file-badge">{{
-                artifact.name?.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE'
-              }}</text
-              ><view class="session-copy"
-                ><text class="session-title">{{ artifact.name }}</text
-                ><text class="muted"
-                  >{{ Math.max(1, Math.round((artifact.bytes || 0) / 1024)) }} KB ·
-                  {{
-                    downloadingId === artifact.id ? '正在打开…' : mobileFileCapability(artifact)
-                  }}</text
-                ></view
-              ><text class="chevron">›</text></view
+            <view v-if="artifacts.length > 1" class="file-search">
+              <AppIcon name="search" /><input
+                v-model="fileSearch"
+                placeholder="搜索文件名或扩展名"
+                aria-label="搜索文件"
+              />
+              <button v-if="fileSearch" aria-label="清除搜索" @click="fileSearch = ''">
+                <AppIcon name="close" />
+              </button>
+            </view>
+            <scroll-view scroll-x class="category-scroll" v-if="fileChoices.length > 2">
+              <view class="file-filters"
+                ><button
+                  v-for="choice in fileChoices"
+                  :key="choice[0]"
+                  :class="{ selected: fileType === choice[0] }"
+                  @click="fileType = choice[0]"
+                >
+                  {{ choice[1] }}
+                </button></view
+              >
+            </scroll-view>
+            <text class="reader-help" v-if="artifacts.length && !displayedFiles.length"
+              >没有匹配的文件</text
             >
+            <view class="files-grid">
+              <view
+                v-for="artifact in displayedFiles"
+                :key="artifact.id"
+                class="file-card"
+                :data-kind="fileGroup(artifact.name)"
+                role="button"
+                tabindex="0"
+                @keydown.enter.self="openArtifact(artifact)"
+                @click="openArtifact(artifact)"
+              >
+                <text
+                  class="file-badge"
+                  :class="{ 'is-pdf': artifact.name.toLowerCase().endsWith('.pdf') }"
+                  >{{ artifact.name?.split('.').pop()?.slice(0, 5).toUpperCase() || 'FILE' }}</text
+                >
+                <view class="session-copy">
+                  <text class="session-title">{{ artifact.name }}</text>
+                  <text class="muted"
+                    >{{ fileSize(artifact.bytes) }} ·
+                    {{
+                      downloadingId === artifact.id
+                        ? '正在打开 ' + fileProgress + '%'
+                        : savingId === artifact.id
+                          ? '正在保存 ' + downloadProgress + '%'
+                          : mobileFileCapability(artifact)
+                    }}</text
+                  >
+                </view>
+                <button
+                  class="file-download"
+                  :disabled="!!savingId"
+                  :aria-label="'保存原件 ' + artifact.name"
+                  @click.stop="saveOriginal(artifact)"
+                >
+                  <AppIcon name="download" />
+                </button>
+              </view>
+            </view>
+            <text v-if="records.length" class="settings-label">任务记录</text>
             <view v-for="(record, index) in records" :key="record.id || index" class="result-card"
               ><text class="session-title">{{
                 resultLabels[record.outcome] || '任务成果记录'
@@ -1985,7 +2521,10 @@ onUnmounted(() => {
         </button>
         <view class="composer-deck">
           <button
-            v-if="tasks.length || !tasksAvailable"
+            v-if="
+              (tasks.length || !tasksAvailable) &&
+              (tab === 'chat' || activeTask?.state === 'waiting_user')
+            "
             class="task-dock"
             :class="{ 'needs-action': activeTask?.state === 'waiting_user' }"
             @click="openTasks"
@@ -2022,8 +2561,25 @@ onUnmounted(() => {
               >{{ composerNotice }}</text
             >
             <view class="composer">
+              <text v-if="pendingFiles.length" class="attachment-note"
+                >共 {{ pendingFiles.length }} 个附件 · 发送时传至电脑，旧格式将生成工作副本</text
+              >
+              <view class="picked-files" v-if="pendingFiles.length">
+                <view v-for="(item, index) in pendingFiles" :key="index" class="picked-file">
+                  <AppIcon name="file" /><text>{{ item.name }}</text
+                  ><text class="muted">{{ fileSize(item.size) }}</text>
+                  <button
+                    :aria-label="'移除 ' + item.name"
+                    :disabled="sending"
+                    @click="pendingFiles.splice(index, 1)"
+                  >
+                    <AppIcon name="close" />
+                  </button>
+                </view>
+              </view>
               <textarea
                 :value="draft"
+                :disabled="sending && pendingFiles.length > 0"
                 @input="saveDraft"
                 :maxlength="8000"
                 :auto-height="true"
@@ -2031,12 +2587,26 @@ onUnmounted(() => {
                 :adjust-position="true"
                 placeholder="告诉大狗你想做什么…"
                 aria-label="消息" /><view class="composer-footer"
-                ><button class="composer-context" @click="showFiles">
-                  <AppIcon name="file" /><text
-                    >文件{{ artifacts.length ? ` · ${artifacts.length}` : '' }}</text
-                  ></button
-                ><text class="muted">{{
-                  sending ? '等待接收…' : pendingDraft ? '已保存待收' : '由电脑执行'
+                ><button
+                  v-if="uploadSupported"
+                  class="composer-context"
+                  @click="chooseFiles"
+                  :disabled="sending || pendingFiles.length >= 4"
+                >
+                  <AppIcon name="attach" /><text>加附件</text></button
+                ><button v-else class="composer-context" @click="showFiles">
+                  <AppIcon name="file" /><text>文件</text>
+                </button>
+                <text class="muted">{{
+                  sending
+                    ? pendingFiles.length
+                      ? '传输中 ' + uploadProgress + '%'
+                      : '等待接收…'
+                    : pendingDraft
+                      ? '已保存待收'
+                      : pendingFiles.length
+                        ? '原件发送至电脑'
+                        : '由电脑执行'
                 }}</text
                 ><button
                   class="primary send-button"

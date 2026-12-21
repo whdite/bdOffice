@@ -78,6 +78,8 @@ export const PDF_CHANNELS = {
   languageChanged: 'app:language-changed',
   getTheme: 'app:get-theme',
   themeChanged: 'app:theme-changed',
+  getDocumentTheme: 'app:get-document-theme',
+  documentThemeChanged: 'app:document-theme-changed',
   getAiPanelPrefs: 'app:get-ai-panel-prefs',
   aiPanelPrefsChanged: 'app:ai-panel-prefs-changed',
   authorNameChanged: 'app:author-name-changed',
@@ -268,6 +270,7 @@ export interface CreateDocumentResult {
 }
 
 export type UiTheme = 'light' | 'dark' | 'system'
+export type DocTheme = 'light' | 'dark' | 'follow'
 
 export type MarkupType = 'highlight' | 'underline' | 'strikeout' | 'squiggly'
 
@@ -1279,6 +1282,8 @@ export interface PdfApi {
   getLanguage(): Promise<Lang>
   onLanguageChanged(handler: (lang: Lang) => void): () => void
   getTheme(): Promise<UiTheme>
+  getDocumentTheme(): Promise<DocTheme>
+  onDocumentThemeChanged(handler: (theme: DocTheme) => void): () => void
   onThemeChanged(handler: (theme: UiTheme) => void): () => void
   /** AI panel text size + chat-input spellcheck (Settings → General in the shell) */
   getAiPanelPrefs(): Promise<AiPanelPrefs>

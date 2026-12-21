@@ -635,12 +635,16 @@ export function docStyleCss(parsed: ParsedDocFull, live?: { typedGrid?: boolean 
     // line unions to ~0.17em above its line-height (11pt Yu Mincho 1.44 x 1.08
     // pitched 18.9pt for Word's 17.0), so it gets the strut too
     const standIn = !!baseEa && !aliasFace && missingCjkFace(baseEa)
+    // A declared Latin + East Asian pair can have different baseline splits even
+    // when both faces are installed. Use the same box for the strut and CJK
+    // spans so their union stays at the larger line height (Calibri + SimSun).
+    const dualFace = textCtx.bodyEaFace.declared && !!baseAscii && baseEa !== baseAscii
     const eaFace = aliasFace ? baseEa : eaFaceForGridStrut(textCtx)
-    if (eaFace && (typedGrid || aliasFace || standIn)) {
+    if (eaFace && (typedGrid || aliasFace || standIn || dualFace)) {
       const metrics = gridStrutMetricsPct(eaFace)
       const blankSrc = metrics ? blankFontFaceSrc() : null
       if (metrics && blankSrc) {
-        eaStrut = !!aliasFace || standIn
+        eaStrut = !!aliasFace || standIn || dualFace
         rules.push(
           `@font-face { font-family:'${GRID_STRUT_FAMILY}'; src:${blankSrc}; ` +
             `ascent-override:${metrics.ascentPct}%; descent-override:${metrics.descentPct}%; ` +

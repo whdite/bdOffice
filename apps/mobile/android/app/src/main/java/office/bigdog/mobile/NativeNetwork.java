@@ -8,6 +8,7 @@ import java.util.concurrent.*;
 
 /** Platform TLS validation is always used. No permissive trust manager or certificate bypass. */
 final class NativeNetwork {
+    private final LanNetwork lan = new LanNetwork();
     private final Activity activity; private final WebView web;
     private final OkHttpClient client = new OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).callTimeout(180,TimeUnit.SECONDS).build();
     private final ConcurrentHashMap<String,WebSocket> sockets=new ConcurrentHashMap<>();
@@ -36,7 +37,9 @@ final class NativeNetwork {
             String verb=call.optString("verb","GET");if(!java.util.Arrays.asList("GET","POST","DELETE").contains(verb))throw new IllegalArgumentException();
             String body=call.optString("body","");if(body.length()>2*1024*1024)throw new IllegalArgumentException();
             builder.method(verb,verb.equals("GET")?null:RequestBody.create(body,MediaType.get("application/json")));
-            client.newCall(builder.build()).enqueue(new Callback(){
+            String cert=call.optString("lanCertificate","");
+            OkHttpClient route=cert.isEmpty()?client:lan.client(client,url,cert);
+            route.newCall(builder.build()).enqueue(new Callback(){
                 public void onFailure(Call call,IOException error){emit(key,"error","NETWORK_ERROR");}
                 public void onResponse(Call call,Response response){try(response){ResponseBody responseBody=response.body();if(responseBody==null||responseBody.contentLength()>4*1024*1024)throw new IOException();java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream();byte[] buffer=new byte[8192];java.io.InputStream input=responseBody.byteStream();int length;while((length=input.read(buffer))!=-1){if(output.size()+length>4*1024*1024)throw new IOException();output.write(buffer,0,length);}emit(key,"http",new JSONObject().put("status",response.code()).put("body",new String(output.toByteArray(),java.nio.charset.StandardCharsets.UTF_8)));}catch(Exception e){emit(key,"error","INVALID_RESPONSE");}}
             });

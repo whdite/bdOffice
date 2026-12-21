@@ -710,6 +710,80 @@ function regionPass(
   }
 }
 
+/**
+ * Resolve uniformly spaced data rows before a sparse signature/summary row
+ * can bridge their gutters. Require a repeated numerical column and the same
+ * three or more aligned, well separated cells. This evidence is shared by
+ * all rebuilders including absolute-position slides.
+ */
+function regularDataGrids(rows: UnitRow[]): Candidate[] {
+  const candidates: Candidate[] = []
+  let run: UnitRow[] = []
+  const flush = () => {
+    if (run.length >= 3) {
+      const c = solveColumns(run)
+      if (
+        c &&
+        c.columns.length === run[0]!.units.length &&
+        !isMajorityFullProse(c) &&
+        !isParagraphLike(c)
+      ) {
+        // Header plus data, not a fragment of an already-running ledger with
+        // wrapped labels. Reserve those for the normal absorption pass.
+        const numericColumn = c.columns.some((_, i) => {
+          const heading = c.entries[0]?.[i]?.units
+            .flatMap((u) => u.chars)
+            .map((ch) => ch.text)
+            .join('')
+            .trim()
+          if (!heading || !/\p{L}/u.test(heading)) return false
+          return c.entries.slice(1).every((row) => {
+            const entry = row[i]
+            const text = entry?.units
+              .map((u) => u.chars.map((ch) => ch.text).join(''))
+              .join('')
+              .trim()
+            return !!text && /^[+\-−(]?[¥￥$€£]?\s*\d[\d, .，]*[%％)]?$/.test(text)
+          })
+        })
+        if (numericColumn) candidates.push(c)
+      }
+    }
+    run = []
+  }
+  for (const row of rows) {
+    if (row.units.length < 3 || row.units.length > 64 || !isKeyValueRow(row)) {
+      flush()
+      continue
+    }
+    if (run.length) {
+      const first = run[0]!,
+        prev = run[run.length - 1]!
+      const pitch = prev.box.y1 - row.box.y1
+      const em = Math.max(1, first.units[0]!.fontSize)
+      const initial = run.length > 1 ? first.box.y1 - run[1]!.box.y1 : pitch
+      if (
+        first.units.length !== row.units.length ||
+        pitch > 5 * em ||
+        pitch < 0.75 * em ||
+        Math.abs(initial - pitch) > Math.max(em * 0.45, initial * 0.18) ||
+        !row.units.every(
+          (u, i) =>
+            Math.min(
+              Math.abs(u.box.x0 - first.units[i]!.box.x0),
+              Math.abs(u.box.x1 - first.units[i]!.box.x1),
+            ) <=
+            em * ALIGN_TOL_EMS,
+        )
+      )
+        flush()
+    }
+    run.push(row)
+  }
+  flush()
+  return candidates
+}
+
 function detectPass(
   units: readonly LineUnit[],
   shapes: PageShapes,
@@ -721,14 +795,30 @@ function detectPass(
   const consumed = new Set<LineUnit>()
 
   const cands: Candidate[] = []
-  for (const run of findCandidates(
-    rows,
-    o.absorbNarrowRows === true,
-    o.maxRowGapRatio,
-    o.strongRunsOnly === true,
-    o.relaxKeyValue === true,
-  )) {
-    collectCandidates(run, cands, 0, o.relaxKeyValue === true)
+  for (const cand of regularDataGrids(rows)) {
+    if (latticeBoxes.some((b) => intersectArea(cand.box, b) > 0)) continue
+    tables.push({ ...buildTable(cand, 0.8, shapes.fills), regularGrid: true })
+    for (const row of cand.rows) for (const u of row.units) consumed.add(u)
+  }
+  // Keep row boundaries as separators so prose above and below a recognised
+  // table cannot accidentally be combined into another one.
+  const segments: UnitRow[][] = [[]]
+  for (const row of rows) {
+    const segment = segments[segments.length - 1]!
+    if (row.units.some((u) => consumed.has(u))) {
+      if (segment.length) segments.push([])
+    } else segment.push(row)
+  }
+  for (const segment of segments) {
+    for (const run of findCandidates(
+      segment,
+      o.absorbNarrowRows === true,
+      o.maxRowGapRatio,
+      o.strongRunsOnly === true,
+      o.relaxKeyValue === true,
+    )) {
+      collectCandidates(run, cands, 0, o.relaxKeyValue === true)
+    }
   }
   for (const cand of cands) {
     if (latticeBoxes.some((b) => intersectArea(cand.box, b) > 0)) continue

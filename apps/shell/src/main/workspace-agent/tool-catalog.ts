@@ -1,3 +1,4 @@
+import { PET_SUMMARY_TOOL } from '../desktop-pet/reply-tool'
 import {
   DOCUMENT_DELIVERY_GUIDE,
   editorToolCapability,
@@ -306,7 +307,7 @@ export function workspaceHarnessGuide(definitions: readonly AgentToolDef[]): str
     ...routes,
     ...(names.has('workspace.read_file')
       ? [
-          'For ordinary local file and image tasks, use workspace.find_files when available or workspace.list with types:["image"] to discover existing files. Read the found authorized path with workspace.read_file; images are delivered as actual bounded visual observations and text is paginated. Do not ask the user to upload a file that you can already find and read. Use workspace.file_info capability metadata to distinguish metadata preview, native open, readable content and edit/import support. Content search is text-only and does not imply OCR. Never open an unknown format as executable software.',
+          `For ordinary local file and image tasks, use ${names.has('workspace.find_files') ? 'workspace.find_files or ' : ''}workspace.list with types:["image"] to discover existing files. Read the found authorized path with workspace.read_file; images are delivered as actual bounded visual observations and text is paginated. Do not ask the user to upload a file that you can already find and read. Use workspace.file_info capability metadata to distinguish metadata preview, native open, readable content and edit/import support. Content search is text-only and does not imply OCR. Never open an unknown format as executable software.`,
         ]
       : []),
     ...(names.has('pptx.search_resources')
@@ -350,6 +351,7 @@ export function workspaceCallCapability(
   }
   if (
     descriptor?.access === 'read' ||
+    call.name === PET_SUMMARY_TOOL ||
     ['workspace.locations', 'workspace.find_files', 'context.read_file'].includes(call.name) ||
     call.name.startsWith('knowledge.')
   )

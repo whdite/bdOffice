@@ -68,6 +68,8 @@ import {
   type SaveBlock,
   type SdtShell,
   type SectionInfo,
+  type SectionSettings,
+  tableContainerTwips,
   type TableCell,
   type TableModel,
   type TableParagraph,
@@ -335,6 +337,7 @@ function formatAttrs(format: ParaFormat | undefined, runs?: Run[]): Record<strin
     textAlignment: format?.textAlignment ?? null,
     eaLang: format?.eastAsiaLang ?? null,
     snapToGrid: format?.snapToGrid ?? null,
+    inheritedSnapToGrid: format?.inheritedSnapToGrid ?? null,
     emptyRunSize: format?.emptyRunSizeHalfPoints ?? null,
     emptyRunFont: format?.emptyRunFontFamily ?? null,
     markSize: format?.markSizeHalfPoints ?? null,
@@ -2328,7 +2331,16 @@ export function normalizeZoteroFieldParts(doc: PmNode): PmNode {
   return rebuild(doc)
 }
 
-export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): SavePlan {
+export function pmDocToSavePlan(
+  inputDoc: PmNode,
+  originalBlocks: Block[],
+  layout?: {
+    sections: readonly SectionInfo[]
+    lastSection?: SectionSettings | undefined
+    /** The CLI rebuilds section boundaries after edits using live PM block indexes. */
+    liveIndexes?: boolean
+  },
+): SavePlan {
   newPictures.clear()
   newPictureSeq = 0
   newPictureTokenOf = new WeakMap()
@@ -2487,7 +2499,15 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
   }
 
   const pagedTables = pagedTableStarts(doc.content ?? [])
+  // A newly inserted table has no original index. Use its neighbour in the
+  // live flow, including a table immediately following a section break.
+  const { sections = [], lastSection } = layout ?? {}
+  let nextIndex = 0
+  let liveIndex = -1
   for (const node of doc.content ?? []) {
+    liveIndex++
+    const sourceIndex = node.attrs?.docxIndex
+    if (typeof sourceIndex === 'number') nextIndex = sourceIndex + 1
     const revision = node.attrs?.blockRevision as {
       kind: 'ins' | 'del'
       author: string
@@ -2506,6 +2526,14 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           ? originalByIndex.get(idx)
           : undefined
       const model = pmTableToModel(node)
+      const anchor = layout?.liveIndexes ? liveIndex : (idx ?? nextIndex)
+      const sec = sections.find((s) => anchor >= s.firstBlockIndex && anchor <= s.lastBlockIndex)
+      const settings =
+        !sec || sec === sections.at(-1) ? (lastSection ?? sections.at(-1)?.settings) : sec.settings
+      const tableContext = {
+        ...tableBookmarkCtx,
+        availableWidthTwips: tableContainerTwips(settings),
+      }
       if (original?.type === 'table') {
         usedIndexes.add(idx!)
         mapAnchor(idx!)
@@ -2540,12 +2568,12 @@ export function pmDocToSavePlan(inputDoc: PmNode, originalBlocks: Block[]): Save
           changedCount++
           pushBlock({
             kind: 'xml',
-            xml: generateTableModelXml(model, original.originalXml ?? undefined, tableBookmarkCtx),
+            xml: generateTableModelXml(model, original.originalXml ?? undefined, tableContext),
           })
         }
       } else {
         changedCount++
-        pushBlock({ kind: 'xml', xml: generateTableModelXml(model, undefined, tableBookmarkCtx) })
+        pushBlock({ kind: 'xml', xml: generateTableModelXml(model, undefined, tableContext) })
       }
       continue
     }

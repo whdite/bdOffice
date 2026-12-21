@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { TaskResolution } from '@genoffice/agent-core'
 import { ArrowClockwise16Regular, Chat16Regular, Warning16Regular } from '@fluentui/react-icons'
-import { activityTime } from './ActivityPanel'
-import { officeTaskCopy, PortableOfficeResults, TaskQuestionReply } from '@genoffice/ui'
+import { RecordList } from './RecordList'
+import { officeTaskCopy, TaskQuestionReply } from '@genoffice/ui'
 import type { PortableResultRecord } from '@genoffice/project-store'
 import type {
   AssistantTaskControl,
@@ -28,7 +28,6 @@ export interface TaskActivity {
 
 export function AssistantTaskShelf({
   lang,
-  embedded = false,
   visible = true,
   onActivityChange,
   onNavigate,
@@ -44,19 +43,17 @@ export function AssistantTaskShelf({
   onLayout?(): void
   onComposeReply?(): void
   activeVerdict?: TaskResolution
-  embedded?: boolean
   visible?: boolean
   onActivityChange?(activity: TaskActivity): void
   onNavigate?(): void
 }) {
   const api = window.aiOfficeTasks,
     copy = officeTaskCopy(lang)
-  const [open, setOpen] = useState(false),
-    [feed, setFeed] = useState<AssistantTaskFeed>({ tasks: [], notices: [], throughCursor: 0 })
-  const expanded = !!sessionId || (embedded ? visible : open)
+  const [feed, setFeed] = useState<AssistantTaskFeed>({ tasks: [], notices: [], throughCursor: 0 })
+  const expanded = !!sessionId || visible
   const [loaded, setLoaded] = useState(false),
     [feedError, setFeedError] = useState(false)
-  const [limit, setLimit] = useState(30)
+  const evidenceVersion = useRef(0)
   const feedVersion = useRef(0)
   const controlLock = useRef(false)
   const [showOlder, setShowOlder] = useState(false)
@@ -106,6 +103,7 @@ export function AssistantTaskShelf({
   const needsAttention = (task: AssistantTaskView) =>
     task.state === 'waiting_user' ||
     task.state === 'interrupted' ||
+    task.state === 'paused' ||
     ['outcome_unknown', 'task_context_changed', 'task_unsaved_context_unavailable'].includes(
       task.reason ?? '',
     ) ||
@@ -214,7 +212,7 @@ export function AssistantTaskShelf({
       setWorking('')
     }
   }
-  if (!api) return embedded && visible ? <p role="alert">{copy.unavailable}</p> : null
+  if (!api) return !sessionId && visible ? <p role="alert">{copy.unavailable}</p> : null
   if (sessionId) {
     const chinese = lang.startsWith('zh')
     const tasks = feed.tasks.filter(
@@ -341,137 +339,59 @@ export function AssistantTaskShelf({
       </>
     )
   }
-  const actionable = feed.tasks.filter(
-    (task) => !['completed', 'failed', 'cancelled'].includes(task.state),
-  ).length
   const zh = lang.startsWith('zh')
   const unreadTasks = new Set(feed.notices.map((notice) => notice.taskId))
-  const priority = (task: AssistantTaskView) =>
-    needsAttention(task)
-      ? 0
-      : unreadTasks.has(task.id)
-        ? 1
-        : !['completed', 'failed', 'cancelled'].includes(task.state)
-          ? 2
-          : 3
+  const noticeIds = (task: AssistantTaskView) =>
+    feed.notices.filter((n) => n.taskId === task.id).map((n) => n.id)
   const content = expanded ? (
-    <div>
-      {unreadCount > 0 && (
-        <div className="activity-list-tools">
-          <span>{zh ? `${unreadCount} 条未读更新` : `${unreadCount} unread updates`}</span>
-          <button type="button" disabled={!!working} onClick={() => void markAllRead()}>
-            {lang.startsWith('zh') ? '全部标为已读' : 'Mark all as read'}
-          </button>
-        </div>
-      )}
+    <>
       {feedError && <p role="alert">{copy.unavailable}</p>}
-      {!loaded && !feedError && (
-        <p role="status">{lang.startsWith('zh') ? '正在读取任务…' : 'Loading tasks…'}</p>
-      )}
-      {loaded && !feedError && !feed.tasks.length && (
-        <p className="activity-empty">{zh ? '还没有任务记录。' : 'No tasks yet.'}</p>
-      )}
-      {[...feed.tasks]
-        .sort((a, b) => priority(a) - priority(b) || b.updatedAt - a.updatedAt)
-        .slice(0, limit)
-        .map((task) => (
-          <div
-            key={task.id}
-            className="office-task-item activity-record-row"
-            data-task-state={task.state}
-            data-unread={unreadTasks.has(task.id)}
-          >
-            <div className="activity-row-head">
-              <strong>{task.title}</strong>
-              <time dateTime={new Date(task.updatedAt).toISOString()}>
-                {activityTime(task.updatedAt, lang)}
-              </time>
-            </div>
-            <div className="activity-row-meta">
-              <span className="activity-state" data-attention={needsAttention(task)}>
-                {copy.status(task.state)}
-              </span>
-              {unreadTasks.has(task.id) && (
-                <span className="activity-unread-label">{zh ? '未读更新' : 'Unread update'}</span>
-              )}
-            </div>
-            {copy.reason(task.reason) && <p>{copy.reason(task.reason, task.budget)}</p>}
-            {task.confirmation && <p>{copy.status('waiting_user')}</p>}
-            <div className="office-task-actions">
-              <button
-                type="button"
-                onClick={() =>
-                  void api
-                    .openSession(task.id)
-                    .then(() => {
-                      void markRead(
-                        feed.notices.filter((n) => n.taskId === task.id).map((n) => n.id),
-                      )
-                      onNavigate?.()
-                    })
-                    .catch(() => setError(copy.unavailable))
-                }
-              >
-                {lang.startsWith('zh') ? '查看对话' : 'Open conversation'}
-              </button>
-              {task.evidenceIds.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void api
-                      .evidence(task.id)
-                      .then((records) => setResults({ taskId: task.id, records }))
-                      .catch(() => setError(copy.unavailable))
-                  }
-                >
-                  {lang.startsWith('zh') ? '查看成果' : 'View results'}
-                </button>
-              )}
-              {unreadTasks.has(task.id) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void markRead(feed.notices.filter((n) => n.taskId === task.id).map((n) => n.id))
-                  }}
-                >
-                  {zh ? '标为已读' : 'Mark as read'}
-                </button>
-              )}
-            </div>
-            {results?.taskId === task.id && (
-              <PortableOfficeResults records={results.records} lang={lang} />
-            )}
-          </div>
-        ))}
-      {feed.tasks.length > limit && (
-        <button type="button" onClick={() => setLimit(limit + 30)}>
-          {zh ? '显示更多任务' : 'Show more tasks'}
-        </button>
-      )}
+      {!loaded && !feedError && <p role="status">{zh ? '正在读取任务…' : 'Loading tasks…'}</p>}
       {error && <p role="alert">{error}</p>}
-    </div>
+      {loaded && (
+        <RecordList
+          tasks={feed.tasks}
+          lang={lang}
+          unread={unreadTasks}
+          unreadCount={unreadCount}
+          attention={needsAttention}
+          working={!!working}
+          results={results}
+          onRead={(task) => void markRead(noticeIds(task))}
+          onAllRead={() => void markAllRead()}
+          onOpen={(task) =>
+            void api
+              .openSession(task.id)
+              .then(() => {
+                void markRead(noticeIds(task))
+                onNavigate?.()
+              })
+              .catch(() => setError(copy.unavailable))
+          }
+          onResults={(task) => {
+            const version = ++evidenceVersion.current
+            setResults(null)
+            if (results?.taskId === task.id) return
+            setError('')
+            void api
+              .evidence(task.id)
+              .then((records) => {
+                if (evidenceVersion.current === version) setResults({ taskId: task.id, records })
+              })
+              .catch(() => {
+                if (evidenceVersion.current === version) setError(copy.unavailable)
+              })
+          }}
+        />
+      )}
+    </>
   ) : null
-  if (embedded)
-    return (
-      <section
-        className="office-task-panel assistant-task-records"
-        aria-label={lang.startsWith('zh') ? '所有对话的任务' : 'Tasks across conversations'}
-      >
-        {content}
-      </section>
-    )
-  if (!feed.tasks.length && !open) return null
   return (
-    <details
-      className="office-task-panel assistant-task-shelf"
-      onToggle={(event) => setOpen(event.currentTarget.open)}
+    <section
+      className="office-task-panel assistant-task-records"
+      aria-label={lang.startsWith('zh') ? '所有对话的任务' : 'Tasks across conversations'}
     >
-      <summary>
-        {copy.localTasks}
-        {actionable ? ` · ${actionable}` : ''}
-        {feed.notices.length ? ` · ${copy.notice}` : ''}
-      </summary>
       {content}
-    </details>
+    </section>
   )
 }

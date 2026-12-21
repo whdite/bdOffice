@@ -41,8 +41,7 @@
     .ai-nav-branch,
     .workspace-chat-context-trigger,
     .workspace-chat-secondary-btn,
-    .ai-bigdog-memory-button,
-    .workspace-chat-activity
+    .ai-bigdog-memory-button
   ) {
   border-radius: 9px;
   color: var(--text-secondary);
@@ -275,7 +274,9 @@
   border-radius: 15px 15px 4px 15px;
 }
 .app-frame .ai-bigdog-chat .workspace-chat-message-avatar {
-  border-radius: 10px;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
 }
 .app-frame
   .ai-bigdog-chat
@@ -292,22 +293,20 @@
 .app-frame .ai-bigdog-chat .workspace-chat-composer {
   background: var(--surface);
   border: 1px solid var(--border);
-  border-radius: 18px;
-  box-shadow:
-    0 2px 4px var(--desk-low-shadow),
-    0 7px 28px color-mix(in srgb, var(--text-primary) 7%, transparent);
-  margin: 0 var(--chat-edge) clamp(12px, 2cqi, 24px);
+  border-radius: var(--r-xl, 20px);
+  box-shadow: var(--desk-depth);
+  margin: 0 var(--chat-edge) clamp(10px, 1.8cqi, 18px);
   min-width: 0;
-  padding: 6px var(--chat-inset) 11px;
+  padding: 10px var(--chat-inset) 10px;
   transition:
     box-shadow 0.16s ease,
     border-color 0.16s ease;
 }
 .app-frame .ai-bigdog-chat .workspace-chat-composer:focus-within {
-  border-color: var(--desk-tint-line);
+  border-color: var(--brand-amber-line);
   box-shadow:
-    0 0 0 3px var(--desk-fill),
-    0 8px 28px color-mix(in srgb, var(--ink) 8%, transparent);
+    0 0 0 3px var(--desk-focus),
+    var(--desk-depth-hover);
 }
 .app-frame .ai-bigdog-chat .workspace-chat-composer textarea {
   background: transparent;
@@ -320,15 +319,19 @@
   font-size: 14px;
   color: var(--text-primary);
 }
-.app-frame .ai-bigdog-chat .workspace-chat-progress {
+.app-frame .ai-bigdog-chat .workspace-chat-composer .workspace-chat-progress {
   font-size: 12px;
   color: var(--text-secondary);
   border-block-end: 1px solid var(--desk-hairline);
-  padding-inline: 3px;
+  padding: 0 3px 6px;
+  margin-bottom: 6px;
+}
+.app-frame .ai-bigdog-chat .workspace-chat-composer-attachments {
+  border-bottom-color: var(--desk-hairline);
 }
 .app-frame .ai-bigdog-chat .workspace-chat-composer-actions {
-  margin-top: 5px;
-  gap: 8px;
+  margin-top: 6px;
+  gap: 6px 10px;
 }
 .app-frame .ai-bigdog-chat .workspace-chat-approval-options {
   border: 1px solid var(--border);

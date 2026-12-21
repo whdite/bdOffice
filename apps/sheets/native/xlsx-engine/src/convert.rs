@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use calamine::{Data, Dimensions, Reader, Sheets, open_workbook_auto};
+use calamine::{Data, Dimensions, Reader, SheetVisible, Sheets, open_workbook_auto};
 
 use crate::SidecarError;
 use crate::escher::{self, Blip, BlipKind};
@@ -36,6 +36,50 @@ struct SheetStyles {
 pub struct ConvertResult {
     pub sheets: usize,
     pub cells: usize,
+    pub formula_audit: Option<FormulaAudit>,
+}
+
+/// Conversion can succeed with an unavailable calculation engine. The receipt
+/// distinguishes that case from a clean comparison with imported cached values.
+#[derive(Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormulaAudit {
+    formulas: usize,
+    skipped: usize,
+    stale: usize,
+    unverified: usize,
+    status: &'static str,
+}
+impl FormulaAudit {
+    fn check(&mut self, path: &Path) {
+        use crate::recalc::{RecalcCache, recalc_cells_reporting};
+        if self.formulas == 0 {
+            self.status = if self.skipped > 0 {
+                "incomplete"
+            } else {
+                "no_formulas"
+            };
+            return;
+        }
+        match recalc_cells_reporting(&mut RecalcCache::new(), path, &[], &[], true) {
+            Ok(r) if r.audit_skipped.is_none() && r.stale.is_some() => {
+                self.stale =
+                    r.stale.map_or(0, |v| v.len()) + r.stale_spill_cells.map_or(0, |v| v.len());
+                self.unverified = r.stale_unrefreshed.map_or(0, |v| v.len());
+                self.status = if self.stale > 0 {
+                    "mismatch"
+                } else if self.unverified > 0 || self.skipped > 0 {
+                    "incomplete"
+                } else {
+                    "verified"
+                };
+            }
+            _ => {
+                self.status = "unavailable";
+                self.unverified = self.formulas;
+            }
+        }
+    }
 }
 
 /// Why the reader refused a file, when the refusal is about the container and
@@ -102,13 +146,37 @@ pub fn convert_to_xlsx(source: &Path, target: &Path) -> Result<ConvertResult, Si
     // spreadsheets convert without it.
     let binary = xls_biff::read_xls_binary(source);
 
+    // Drawing streams can contain just filters, comments or empty containers.
+    // Emit a relationship only for the actual part selected by the writer.
+    let mut media_names: HashMap<usize, String> = HashMap::new();
+    let art: Vec<Option<SheetArt>> = names
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let binary = binary.as_ref()?;
+            let sheet = binary.sheets.get(index)?;
+            let drawing = sheet.drawing.as_ref()?;
+            sheet_art(sheet, drawing, &binary.blips, &mut media_names)
+        })
+        .collect();
+
     let mut sheet_xmls: Vec<String> = Vec::new();
     let mut cells = 0usize;
+    let mut audit = FormulaAudit::default();
+    let is_binary = matches!(workbook, Sheets::Xls(_) | Sheets::Xlsb(_));
     for (index, name) in names.iter().enumerate() {
         let range = workbook
             .worksheet_range(name)
             .map_err(|error| SidecarError::Workbook(format!("Sheet {name}: {error}")))?;
-        let formulas = workbook.worksheet_formula(name).ok();
+        let formulas = match workbook.worksheet_formula(name) {
+            Ok(range) => Some(range),
+            Err(err) if is_binary => {
+                return Err(SidecarError::Workbook(format!(
+                    "Cannot decode formulas on {name}: {err}"
+                )));
+            }
+            Err(_) => None,
+        };
         let mut formula_map: HashMap<(u32, u32), String> = HashMap::new();
         if let Some(formula_range) = formulas {
             let (start_row, start_col) = formula_range.start().unwrap_or((0, 0));
@@ -119,9 +187,18 @@ pub fn convert_to_xlsx(source: &Path, target: &Path) -> Result<ConvertResult, Si
                 // An ODF formula with no provably-correct A1 spelling keeps only
                 // its cached result: `of:=[.A1]` is not an OOXML token sequence,
                 // and Excel answers one with a repair prompt.
+                if formula.starts_with("Unrecognised formula ")
+                    || formula.contains("{PtgArray}")
+                    || formula.contains("EXTERNAL_WB_NAME")
+                {
+                    audit.skipped += 1;
+                    continue;
+                }
                 let Some(translated) = crate::odf::translate_formula(formula) else {
+                    audit.skipped += 1;
                     continue;
                 };
+                audit.formulas += 1;
                 formula_map.insert(
                     (start_row + row as u32, start_col + column as u32),
                     translated,
@@ -152,7 +229,7 @@ pub fn convert_to_xlsx(source: &Path, target: &Path) -> Result<ConvertResult, Si
             }
             _ => String::new(),
         };
-        if sheet_binary.is_some_and(|sheet| sheet.drawing.is_some()) {
+        if art[index].is_some() {
             // the drawing part is written beside this sheet, always rId1 there
             tail.push_str(r#"<drawing r:id="rId1"/>"#);
         }
@@ -168,23 +245,16 @@ pub fn convert_to_xlsx(source: &Path, target: &Path) -> Result<ConvertResult, Si
         sheet_xmls.push(xml);
     }
 
-    let mut media_names: HashMap<usize, String> = HashMap::new();
-    let art: Vec<Option<SheetArt>> = names
-        .iter()
-        .enumerate()
-        .map(|(index, _)| {
-            let binary = binary.as_ref()?;
-            let sheet = binary.sheets.get(index)?;
-            let drawing = sheet.drawing.as_ref()?;
-            sheet_art(sheet, drawing, &binary.blips, &mut media_names)
-        })
-        .collect();
-
     let sheets: Vec<SheetSpec> = names
         .iter()
-        .map(|name| SheetSpec {
+        .enumerate()
+        .map(|(i, name)| SheetSpec {
             name: name.clone(),
-            state: None,
+            state: match workbook.sheets_metadata().get(i).map(|s| s.visible) {
+                Some(SheetVisible::Hidden) => Some("hidden"),
+                Some(SheetVisible::VeryHidden) => Some("veryHidden"),
+                _ => None,
+            },
         })
         .collect();
     let styles_xml = match &binary {
@@ -192,9 +262,13 @@ pub fn convert_to_xlsx(source: &Path, target: &Path) -> Result<ConvertResult, Si
         _ => STYLES_XML.to_string(),
     };
     write_package(target, &sheets, "", &sheet_xmls, &art, &styles_xml)?;
+    if is_binary {
+        audit.check(target);
+    }
     Ok(ConvertResult {
         sheets: names.len(),
         cells,
+        formula_audit: is_binary.then_some(audit),
     })
 }
 
@@ -549,6 +623,10 @@ fn cell_xml(
             }
             format!(r#"<c {head}>{formula_xml}</c>"#)
         }
+        Data::String(text) if formula.is_some() => format!(
+            r#"<c {head} t="str">{formula_xml}<v>{}</v></c>"#,
+            escape_xml(text)
+        ),
         Data::String(text) => format!(
             r#"<c {head} t="inlineStr">{formula_xml}<is><t xml:space="preserve">{}</t></is></c>"#,
             escape_xml(text),

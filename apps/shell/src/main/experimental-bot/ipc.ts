@@ -64,6 +64,20 @@ export function registerBotIpc(
     })
   }
   handle(BOT_CHANNELS.settings, () => host().settings())
+  handle(BOT_CHANNELS.captureWechat, (bot, seq) =>
+    host().captureWechat(id.parse(bot), noticeCursor.parse(seq)),
+  )
+  handle(BOT_CHANNELS.openResult, (bot, item, rev, index) =>
+    host().openResult(
+      id.parse(bot),
+      id.parse(item),
+      revision.parse(rev),
+      z.number().int().min(0).max(15).parse(index),
+    ),
+  )
+  handle(BOT_CHANNELS.cancelNotification, (bot, key) =>
+    host().cancelNotification(id.parse(bot), id.parse(key)),
+  )
   handle(BOT_CHANNELS.notices, (bot, before) =>
     host().notices(id.parse(bot), noticeCursor.optional().parse(before)),
   )

@@ -3,28 +3,58 @@ import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { COMPUTER_USE_CHANNELS, type ComputerUseApi } from '../shared/computer-use-api'
 import { BOT_CHANNELS, type BotApi } from '../shared/bot-api'
 import { sharedSubscriptions } from './workspace-subscriptions'
+import type { DesktopPetSettingsApi, PetPreferences } from '../shared/desktop-pet-api'
+import { PET_SETTINGS_CHANNELS as PET_CHANNELS } from '../shared/desktop-pet-settings'
+import type { AssistantProfile } from '../shared/assistant-memory'
+
+contextBridge.exposeInMainWorld('desktopPetSettings', {
+  profile: () => ipcRenderer.invoke(PET_CHANNELS.profile),
+  saveProfile: value => ipcRenderer.invoke(PET_CHANNELS.saveProfile, value),
+  startGuide: () => ipcRenderer.invoke(PET_CHANNELS.startGuide),
+  onProfile: handler => {
+    const listener = (_event: IpcRendererEvent, value: AssistantProfile) => handler(value)
+    ipcRenderer.on(PET_CHANNELS.profileChanged, listener)
+    return () => ipcRenderer.removeListener(PET_CHANNELS.profileChanged, listener)
+  },
+  read: () => ipcRenderer.invoke(PET_CHANNELS.settings),
+  configure: changes => ipcRenderer.invoke(PET_CHANNELS.configure, changes),
+  locate: () => ipcRenderer.invoke(PET_CHANNELS.locate),
+  onChange: handler => {
+    const listener = (_event: IpcRendererEvent, value: PetPreferences) => handler(value)
+    ipcRenderer.on(PET_CHANNELS.settingsChanged, listener)
+    return () => ipcRenderer.removeListener(PET_CHANNELS.settingsChanged, listener)
+  },
+} satisfies DesktopPetSettingsApi)
 
 contextBridge.exposeInMainWorld('bigDogBot', {
-  notices: (botId,before) => ipcRenderer.invoke(BOT_CHANNELS.notices,botId,before),
-  readNotice: (botId,id) => ipcRenderer.invoke(BOT_CHANNELS.readNotice,botId,id),
-  wechat: (botId,query) => ipcRenderer.invoke(BOT_CHANNELS.wechat,botId,query),
+  captureWechat: (botId, sequence) =>
+    ipcRenderer.invoke(BOT_CHANNELS.captureWechat, botId, sequence),
+  openResult: (botId, itemId, revision, index) =>
+    ipcRenderer.invoke(BOT_CHANNELS.openResult, botId, itemId, revision, index),
+  cancelNotification: (botId, key) =>
+    ipcRenderer.invoke(BOT_CHANNELS.cancelNotification, botId, key),
+  notices: (botId, before) => ipcRenderer.invoke(BOT_CHANNELS.notices, botId, before),
+  readNotice: (botId, id) => ipcRenderer.invoke(BOT_CHANNELS.readNotice, botId, id),
+  wechat: (botId, query) => ipcRenderer.invoke(BOT_CHANNELS.wechat, botId, query),
   settings: () => ipcRenderer.invoke(BOT_CHANNELS.settings),
   configure: (input) => ipcRenderer.invoke(BOT_CHANNELS.configure, input),
   setWechatAccount: (receiverId, accountId, action) =>
     ipcRenderer.invoke(BOT_CHANNELS.setWechatAccount, receiverId, accountId, action),
   copyConnection: (binding) => ipcRenderer.invoke(BOT_CHANNELS.copyConnection, binding),
-  attachFile: (bot,item,source) => ipcRenderer.invoke(BOT_CHANNELS.attachFile,bot,item,source),
+  attachFile: (bot, item, source) => ipcRenderer.invoke(BOT_CHANNELS.attachFile, bot, item, source),
   home: () => ipcRenderer.invoke(BOT_CHANNELS.home),
   add: (input) => ipcRenderer.invoke(BOT_CHANNELS.add, input),
   decide: (input) => ipcRenderer.invoke(BOT_CHANNELS.decide, input),
   profile: (input) => ipcRenderer.invoke(BOT_CHANNELS.profile, input),
   undoProfile: (botId, revision) => ipcRenderer.invoke(BOT_CHANNELS.undoProfile, botId, revision),
-  addRule: (botId,requestId,rule) => ipcRenderer.invoke(BOT_CHANNELS.addRule,botId,requestId,rule),
-  controlRule: (botId,id,revision,action) => ipcRenderer.invoke(BOT_CHANNELS.controlRule,botId,id,revision,action),
+  addRule: (botId, requestId, rule) =>
+    ipcRenderer.invoke(BOT_CHANNELS.addRule, botId, requestId, rule),
+  controlRule: (botId, id, revision, action) =>
+    ipcRenderer.invoke(BOT_CHANNELS.controlRule, botId, id, revision, action),
   session: (botId, itemId) => ipcRenderer.invoke(BOT_CHANNELS.session, botId, itemId),
   send: (botId, sessionId, input) => ipcRenderer.invoke(BOT_CHANNELS.send, botId, sessionId, input),
   takeOpen: () => ipcRenderer.invoke(BOT_CHANNELS.takeOpen),
-  takeDestination: () => ipcRenderer.invoke(BOT_CHANNELS.takeOpen,'destination'),
+  takeDestination: () => ipcRenderer.invoke(BOT_CHANNELS.takeOpen, 'destination'),
   onOpen: (callback) => {
     const listener = () => callback()
     ipcRenderer.on(BOT_CHANNELS.open, listener)
@@ -97,6 +127,7 @@ import type {
   WorkspaceFilesChangedEvent,
 } from '../shared/workspace-agent-api'
 import { WORKSPACE_AGENT_CHANNELS } from '../shared/workspace-agent-api'
+import type { HomeConversationLink } from '../shared/workspace-agent-api'
 import {
   RUNTIME_PROVIDER_CHANNELS,
   isAgentRuntimeSelection,
@@ -391,8 +422,8 @@ const homeApi: HomeApi = {
     await ipcRenderer.invoke(HOME_CHANNELS.deleteFolder, dir)
   },
   onFolderChanged(handler) {
-    const listener = (_event: IpcRendererEvent, dirs: unknown) => {
-      if (Array.isArray(dirs)) handler(dirs.filter((d): d is string => typeof d === 'string'))
+    const listener = (_event: IpcRendererEvent, dirs: unknown, change?:Parameters<typeof handler>[1]) => {
+      if (Array.isArray(dirs)) handler(dirs.filter((d): d is string => typeof d === 'string'), change)
     }
     ipcRenderer.on(HOME_CHANNELS.folderChanged, listener)
     return () => ipcRenderer.removeListener(HOME_CHANNELS.folderChanged, listener)
@@ -750,15 +781,15 @@ const homeApi: HomeApi = {
   },
   async starPromptShouldShow() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.starPromptShouldShow)
-    const raw = (result ?? {}) as { show?: unknown; docOpens?: unknown }
+    const raw = (result ?? {}) as { show?: unknown; retryAfterMs?: unknown }
+    const ms = raw.retryAfterMs
     return {
       show: raw.show === true,
-      docOpens:
-        typeof raw.docOpens === 'number' && Number.isFinite(raw.docOpens) ? raw.docOpens : 0,
+      retryAfterMs: typeof ms === 'number' && Number.isSafeInteger(ms) && ms > 0 ? ms : undefined,
     }
   },
   async starPromptAction(action) {
-    if (action !== 'starred' && action !== 'later') throw new Error('Invalid star prompt action.')
+    if (action !== 'never' && action !== 'remind') throw new Error('Invalid star prompt preference')
     await ipcRenderer.invoke(HOME_CHANNELS.starPromptAction, action)
   },
   // AI settings channels are registered once by the shell's aggregated docs handlers
@@ -953,6 +984,8 @@ const workspaceAgentApi: WorkspaceAgentApi = {
       ReturnType<WorkspaceAgentApi['openWorkspace']>
     >
   },
+  fileAction: (action) => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.fileAction, action),
+  folderConversation: (paths) => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.folderConversation, paths),
   async setWorkspace(path) {
     if (typeof path !== 'string' || !path.trim()) throw new Error('Workspace path is required.')
     return (await ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.setWorkspace, path)) as Awaited<
@@ -1457,8 +1490,9 @@ const managedSessions: import('@genoffice/project-store').ManagedSessionsApi = {
 }
 contextBridge.exposeInMainWorld('managedSessions', managedSessions)
 contextBridge.exposeInMainWorld('managedHomeChat', {
-  onOpen: (handler: (id: string) => void) => {
-    const listener = (_event: Electron.IpcRendererEvent, id: string) => handler(id)
+  onOpen: (handler: (request: HomeConversationLink) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, request: HomeConversationLink) =>
+      handler(request)
     ipcRenderer.on('home:open-conversation', listener)
     return () => ipcRenderer.removeListener('home:open-conversation', listener)
   },

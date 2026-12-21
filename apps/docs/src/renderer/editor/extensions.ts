@@ -373,7 +373,8 @@ const anchorAttrs = {
   lineRule: { default: null as string | null },
   /** Raw w:spacing w:line twips (used by atLeast/exact) */
   lineRawTwips: { default: null as number | null },
-  /** w:snapToGrid: false only when explicitly off (opts out of docGrid snapping) */
+  /** Direct setting wins. The resolved fallback affects layout only. */
+  inheritedSnapToGrid: { default: null as boolean | null },
   snapToGrid: { default: null as boolean | null },
   indentLeft: { default: null as number | null },
   indentRight: { default: null as number | null },
@@ -6444,6 +6445,7 @@ function textboxDocJson(box: TextboxDisplay): Record<string, unknown> {
       lineRule: para.lineRule ?? null,
       lineRawTwips: para.lineRawTwips ?? null,
       snapToGrid: para.snapToGrid ?? null,
+      inheritedSnapToGrid: para.inheritedSnapToGrid ?? null,
       indentLeft: para.indentLeft ?? null,
       indentRight: para.indentRight ?? null,
       indentFirstLine: para.indentFirstLine ?? null,
@@ -6480,6 +6482,7 @@ function subEditorParas(sub: Editor): TextboxPara[] {
       'lineRule',
       'lineRawTwips',
       'snapToGrid',
+      'inheritedSnapToGrid',
       'indentLeft',
       'indentRight',
       'indentFirstLine',
@@ -8435,6 +8438,7 @@ export const TextboxParagraph = Node.create({
       lineRule: { default: null as string | null },
       lineRawTwips: { default: null as number | null },
       snapToGrid: { default: null as boolean | null },
+      inheritedSnapToGrid: { default: null as boolean | null },
       indentLeft: { default: null as number | null },
       indentRight: { default: null as number | null },
       indentFirstLine: { default: null as number | null },
@@ -8466,7 +8470,8 @@ export const TextboxParagraph = Node.create({
     if (node.content.size === 0 && !marker) classes.push('doc-textbox-para-empty')
     if ((lineRule === 'exact' && lineRawTwips) || lineRule === 'atLeast')
       classes.push('doc-lh-fixed')
-    if (node.attrs.snapToGrid === false) classes.push('doc-nosnap')
+    if ((node.attrs.snapToGrid ?? node.attrs.inheritedSnapToGrid) === false)
+      classes.push('doc-nosnap')
     const attrs: Record<string, string> = { class: classes.join(' ') }
     if (node.attrs.styleId) attrs['data-style'] = String(node.attrs.styleId)
     const fontStyles: string[] = []
@@ -8508,7 +8513,9 @@ export const TextboxParagraph = Node.create({
       // explicit single (mult 1) still overrides an inherited style/doc multiple
       mult ? `--doc-line-mult:${mult}` : '',
       leadTop ? `--doc-lead-top:${leadTop}` : '',
-      node.attrs.snapToGrid === false ? '--doc-grid-pitch:0.0001px' : '',
+      (node.attrs.snapToGrid ?? node.attrs.inheritedSnapToGrid) === false
+        ? '--doc-grid-pitch:0.0001px'
+        : '',
       // the marker box hangs on the inline-start side of the resolved indent
       ...effectivePPrCss(
         { indentLeftTwips: indentLeft, indentRightTwips: indentRight },

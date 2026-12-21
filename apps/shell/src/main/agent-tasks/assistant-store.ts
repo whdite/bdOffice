@@ -70,6 +70,7 @@ const parse = <T>(value: unknown): T => JSON.parse(String(value)) as T
 const bounded = (value: unknown, max: number) =>
   typeof value === 'string' ? value.slice(0, max) : ''
 export interface TaskLease {
+  deferredOffice?: boolean
   taskId: string
   attemptId: string
   bootId: string
@@ -135,6 +136,19 @@ const officeCreators = new Set(['docx.create','xlsx.create','pptx.create','offic
 const officeSavers = new Set(['office.save','save','save_document','save_workbook','docx.save','xlsx.save','pptx.save','md.save','html.save'])
 
 export class AssistantTaskStore {
+  private readonly changeListeners = new Set<(id: string) => void>()
+  private changedTasks?: Set<string>
+
+  /** A display observer sees committed task identities only. Reading the outbox would consume notices. */
+  onTaskChanged(listener: (id: string) => void): () => void {
+    this.changeListeners.add(listener)
+    return () => this.changeListeners.delete(listener)
+  }
+
+  assertVisible(id: string): void {
+    this.get(id)
+  }
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly now: () => number = Date.now,
@@ -142,13 +156,28 @@ export class AssistantTaskStore {
 
   private tx<T>(run: () => T): T {
     this.db.exec('BEGIN IMMEDIATE')
+    const changed = this.changeListeners.size ? new Set<string>() : undefined
+    this.changedTasks = changed
     try {
       const value = run()
       this.db.exec('COMMIT')
+      if (changed?.size)
+        queueMicrotask(() => {
+          for (const id of changed)
+            for (const listener of this.changeListeners) {
+              try {
+                listener(id)
+              } catch {
+                // Optional UI observers cannot influence a committed task.
+              }
+            }
+        })
       return value
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error
+    } finally {
+      this.changedTasks = undefined
     }
   }
   private row(id: string): Row {
@@ -205,6 +234,7 @@ export class AssistantTaskStore {
         this.now(),
       )
     this.db.prepare('UPDATE tasks SET next_event_sequence=next_event_sequence+1 WHERE id=?').run(id)
+    if (type.startsWith('task.') || type.startsWith('confirmation.')) this.changedTasks?.add(id)
     return sequence
   }
   private transition(id: string, state: AssistantTaskState, reason?: string): number {
@@ -582,10 +612,22 @@ export class AssistantTaskStore {
       const owner = this.db
         .prepare('SELECT task_id FROM session_owners WHERE session_id=?')
         .get(String(row.session_id))
-      if (
-        (owner && owner.task_id !== id) ||
-        this.db.prepare('SELECT 1 FROM execution_resources WHERE resource_key=?').get(RESOURCE)
-      ) {
+      const occupied = !!this.db
+        .prepare('SELECT 1 FROM execution_resources WHERE resource_key=?')
+        .get(RESOURCE)
+      const goal = occupied ? parse<AssistantTaskRequest>(row.goal_json) : undefined
+      // A new pet session can reason about explicitly provided text while
+      // another task owns Office. It must acquire the same slot before tools.
+      const deferredOffice =
+        !!goal?.independentIntake &&
+        goal.entry === 'workspace' &&
+        !goal.document &&
+
+        !goal.input.contextId &&
+        !owner &&
+        !goal.input.references?.some((ref) => ref.path) &&
+        Number(row.lease_epoch) === 0
+      if ((owner && owner.task_id !== id) || (occupied && !deferredOffice)) {
         if (row.state !== 'waiting_resource')
           this.transition(id, 'waiting_resource', 'resource_busy')
         return null
@@ -614,11 +656,12 @@ export class AssistantTaskStore {
       this.db
         .prepare('INSERT OR IGNORE INTO session_owners(session_id,task_id) VALUES(?,?)')
         .run(String(row.session_id), id)
-      this.db
-        .prepare(
-          "INSERT INTO execution_resources(resource_key,device_id,owner_task_id,owner_attempt_id,owner_epoch,state,proof_json,updated_at) VALUES(?,?,?,?,?,'held','{}',?)",
-        )
-        .run(RESOURCE, TASK_EXECUTOR, id, attemptId, epoch, stamp)
+      if (!deferredOffice)
+        this.db
+          .prepare(
+            "INSERT INTO execution_resources(resource_key,device_id,owner_task_id,owner_attempt_id,owner_epoch,state,proof_json,updated_at) VALUES(?,?,?,?,?,'held','{}',?)",
+          )
+          .run(RESOURCE, TASK_EXECUTOR, id, attemptId, epoch, stamp)
       this.db
         .prepare(
           'UPDATE tasks SET executor_id=?,lease_epoch=?,budget_json=?,plan_json=?,pending_control=NULL WHERE id=?',
@@ -631,7 +674,13 @@ export class AssistantTaskStore {
           id,
         )
       this.transition(id, 'preparing')
-      return { taskId: id, attemptId, bootId, epoch }
+      return {
+        taskId: id,
+        attemptId,
+        bootId,
+        epoch,
+        ...(deferredOffice ? { deferredOffice: true } : {}),
+      }
     })
   }
   private lease(lease: TaskLease, allowExpired = false): Row {
@@ -1050,6 +1099,15 @@ export class AssistantTaskStore {
       const row = this.lease(lease),
         { budget, plan } = this.account(row)
       if (row.state !== 'running' || row.pending_control) throw new Error('task_stopping')
+      if (
+        lease.deferredOffice &&
+        !this.db
+          .prepare(
+            'SELECT 1 FROM execution_resources WHERE resource_key=? AND owner_task_id=? AND owner_attempt_id=? AND owner_epoch=?',
+          )
+          .get(RESOURCE, lease.taskId, lease.attemptId, lease.epoch)
+      )
+        throw new Error('task_resource_busy')
       if (limitReached(budget.usedActiveMs, budget.maxActiveMs))
         throw new Error('task_active_time_limit')
       if (this.executingWrite(lease.taskId)) throw new Error('task_step_in_progress')
@@ -1277,9 +1335,15 @@ export class AssistantTaskStore {
     })
   }
   acquireAfterDecision(lease: TaskLease): boolean {
+    return this.acquireOffice(lease, 'waiting_user')
+  }
+  acquireForTool(lease: TaskLease): boolean {
+    return this.acquireOffice(lease, 'running')
+  }
+  private acquireOffice(lease: TaskLease, state: 'waiting_user' | 'running'): boolean {
     return this.tx(() => {
       const row = this.lease(lease)
-      if (row.state !== 'waiting_user' || row.pending_control) throw new Error('task_stopping')
+      if (row.state !== state || row.pending_control) throw new Error('task_stopping')
       const current = this.db
         .prepare('SELECT owner_attempt_id FROM execution_resources WHERE resource_key=?')
         .get(RESOURCE)
@@ -2144,6 +2208,15 @@ export class AssistantTaskStore {
       )
       .run(now, now, through, ...args)
     return this.feed(sessionId)
+  }
+  currentForSession(sessionId: string): AssistantTaskView | undefined {
+    const row = this.db
+      .prepare(
+        "SELECT id FROM tasks WHERE kind='assistant' AND session_id=?" +
+          " ORDER BY CASE WHEN state IN ('completed','failed','cancelled') THEN 1 ELSE 0 END, rowid DESC LIMIT 1",
+      )
+      .get(taskId(sessionId))
+    return row ? this.get(String(row.id)) : undefined
   }
   forSession(sessionId: string): AssistantTaskView[] {
     return this.db

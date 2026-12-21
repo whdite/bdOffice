@@ -118,28 +118,44 @@ export function EditorToolApproval() {
           aria-label={zh ? '工具执行审批' : 'Tool approval'}
           key={request.id}
         >
-          <div className="editor-tool-approval-title">
-            {zh ? '等待批准此操作' : 'Approve this action'}
+          <div className="editor-tool-approval-head">
+            <span className="editor-tool-approval-badge">
+              {zh ? '需要确认' : 'Approval'}
+            </span>
+            <div className="editor-tool-approval-title">
+              {zh ? '等待批准此操作' : 'Approve this action'}
+            </div>
           </div>
-          <code>{request.call.name}</code>
-          <details>
-            <summary>{zh ? '查看参数' : 'View arguments'}</summary>
+          <div className="editor-tool-approval-summary">
+            <code>{request.call.name}</code>
+            {request.round && <span className="editor-tool-approval-path">{request.round.path}</span>}
+          </div>
+          <details className="editor-tool-approval-details">
+            <summary>{zh ? '技术详情与参数' : 'Technical details & arguments'}</summary>
+            {request.round && (
+              <small className="editor-tool-approval-hash" title={request.round.baseVersion}>
+                {zh ? '基线版本' : 'Base version'} · {request.round.baseVersion.slice(0, 12)}
+              </small>
+            )}
             <pre>{JSON.stringify(request.call.input, null, 2)}</pre>
           </details>
-          {request.round && (
-            <small>
-              {request.round.path} · {request.round.baseVersion.slice(0, 12)}
-            </small>
-          )}
           <div className="editor-tool-approval-actions">
             <button type="button" onClick={() => request.decide(false)}>
               {zh ? '拒绝' : 'Deny'}
             </button>
-            <button type="button" onClick={() => request.decide(true)}>
+            <button
+              type="button"
+              className={request.round ? undefined : 'primary'}
+              onClick={() => request.decide(true)}
+            >
               {zh ? '允许本次' : 'Allow once'}
             </button>
             {request.round && (
-              <button type="button" onClick={() => request.decide('allow-round')}>
+              <button
+                type="button"
+                className="primary"
+                onClick={() => request.decide('allow-round')}
+              >
                 {zh ? '允许本轮' : 'Allow this round'}
               </button>
             )}

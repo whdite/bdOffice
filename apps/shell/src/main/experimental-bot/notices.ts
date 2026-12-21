@@ -65,6 +65,8 @@ export class BotNotices {
     if (previous) {
       if (previous.kind !== 'legacy' && previous.signature !== signature)
         throw new Error('bot_event_conflict')
+      if (previous.kind === 'message' && previous.obsolete)
+        throw new Error('bot_notification_cancelled')
       return notice(previous)
     }
     const now = this.now()
@@ -80,16 +82,27 @@ export class BotNotices {
   }
   forTask(
     bot: string,
-    item: { id: string; revision: number; title: string; details: string; state: string },
+    item: {
+      id: string
+      revision: number
+      title: string
+      details: string
+      state: string
+      reason?: string
+    },
     kind: BotNoticeKind,
   ): void {
     const body =
       kind === 'result'
-        ? item.state === 'completed'
-          ? '办公任务已完成。打开办公会话查看结果。'
-          : '办公任务需要跟进。打开办公会话查看原因。'
+        ? item.reason === 'collaboration_ready'
+          ? 'Bot 已完成协作部分，请查看结果并继续处理剩余事项。'
+          : item.state === 'completed'
+            ? '办公任务已完成。打开办公会话查看结果。'
+            : '办公任务需要跟进。打开办公会话查看原因。'
         : kind === 'attention'
-          ? '办公任务需要你的回复。打开办公会话继续处理。'
+          ? item.reason === 'waiting_attachment'
+            ? '任务等待附件原件。可在待办中匹配本地文件，文件就绪后自动继续。'
+            : '办公任务需要你的回复。打开办公会话继续处理。'
           : item.details.slice(0, 1000)
     this.append(bot, hash([item.id, item.revision, kind]), kind, item.title, body, item.id)
   }
@@ -112,6 +125,28 @@ export class BotNotices {
       itemId ?? null,
       at,
     )
+  }
+  scheduled(bot: string): BotNotice[] {
+    return this.db
+      .prepare(
+        "SELECT *,0 AS seen FROM delivery WHERE bot=? AND kind='message' AND due>? AND delivered=0 AND obsolete=0 ORDER BY due,seq LIMIT 40",
+      )
+      .all(bot, this.now())
+      .map(notice)
+  }
+  cancelScheduled(bot: string, key: string): void {
+    const row = this.db
+      .prepare(
+        "SELECT due,obsolete,delivered FROM delivery WHERE key=? AND bot=? AND kind='message'",
+      )
+      .get(key, bot)
+    if (!row) throw new Error('bot_notice_not_found')
+    if (row.obsolete) return
+    if (row.delivered || Number(row.due) <= this.now())
+      throw new Error('bot_notification_already_due')
+    this.db
+      .prepare('UPDATE delivery SET obsolete=1,delivered=1 WHERE key=? AND bot=?')
+      .run(key, bot)
   }
   pending(): Array<{ key: string; bot: string; notice: BotNotice }> {
     return this.db
@@ -154,7 +189,7 @@ export class BotNotices {
     const rows = this.db
       .prepare(
         `SELECT d.*, (d.obsolete OR r.key IS NOT NULL) AS seen FROM delivery d
-      LEFT JOIN notice_reads r ON r.key=d.key AND r.viewer=? WHERE d.bot=? AND d.due<=? AND (? IS NULL OR (d.due,d.seq)<(?,?))
+      LEFT JOIN notice_reads r ON r.key=d.key AND r.viewer=? WHERE d.bot=? AND d.due<=? AND NOT (d.kind='message' AND d.obsolete=1) AND (? IS NULL OR (d.due,d.seq)<(?,?))
       ORDER BY d.due DESC,d.seq DESC LIMIT 31`,
       )
       .all(viewer, bot, this.now(), before ?? null, cursor?.due ?? 0, before ?? 0)

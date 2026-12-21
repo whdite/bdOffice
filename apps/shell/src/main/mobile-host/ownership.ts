@@ -1,3 +1,4 @@
+import { isManagedServer } from '@bigdogoffice/remote-core/pairing'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { HostServerApi } from '@bigdogoffice/remote-core/host'
@@ -82,8 +83,52 @@ export class RemoteOwnership {
     return promise
   }
   async renew() {
-    for (const [id, record] of Object.entries(this.records))
-      if (record.state === 'active') await this.ensure(id).catch(() => {})
+    const api = this.api
+    if (!api) return
+    if (!isManagedServer(api.baseUrl)) {
+      for (const [id, record] of Object.entries(this.records)) {
+        if (record.state === 'active') await this.ensure(id).catch(() => {})
+      }
+      return
+    }
+    // One transaction per batch instead of one HTTP round trip per active
+    // session. Only previously claimed sessions can be renewed by this account.
+    const due = Object.entries(this.records).filter(
+      ([id, v]) =>
+        v.state === 'active' &&
+        v.origin === api.baseUrl &&
+        !this.pending.has(id) &&
+        (this.deadlines.get(id) ?? 0) <= performance.now() + 3000,
+    )
+    for (let offset = 0; offset < due.length; offset += 100) {
+      const group = due.slice(offset, offset + 100)
+      const started = performance.now()
+      const items = group.map(([, v]) => ({ sessionId: v.globalId, epoch: v.epoch }))
+      const result = await api.courier('leases', { items })
+      if (this.api !== api || !Array.isArray(result?.items)) return
+      let changed = false
+      for (const [index, [id, record]] of group.entries()) {
+        if (this.records[id] !== record || record.state !== 'active' || this.pending.has(id))
+          continue
+        const row = result.items[index]
+        if (
+          row?.sessionId !== record.globalId ||
+          row.conflict ||
+          !Number.isSafeInteger(row.epoch) ||
+          row.epoch <= 0 ||
+          (record.epoch && record.epoch !== row.epoch)
+        ) {
+          this.deadlines.delete(id)
+          continue
+        }
+        if (!record.epoch) {
+          record.epoch = row.epoch
+          changed = true
+        }
+        this.deadlines.set(id, started + 10000)
+      }
+      if (changed) this.save()
+    }
   }
   async freeze(id: string) {
     await this.ensure(id)

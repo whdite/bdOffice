@@ -246,15 +246,78 @@ export const HELP_TOPICS: HelpTopicMeta[] = [
       'panel',
       '生成',
       'generate',
+      '流式',
+      'streaming',
+      '审批',
+      'approval',
       '回滚',
       'rollback',
       '撤销',
     ],
   },
   {
-    id: 'ai-models',
+    id: 'desktop-pet',
     group: 'ai',
     order: 2,
+    keywords: [
+      '桌宠',
+      '大狗桌宠',
+      'desktop pet',
+      'companion',
+      '划词',
+      'ctrl+alt+g',
+      '剪贴板',
+      'clipboard',
+      '听写',
+      '语音',
+      'dictation',
+      '主动建议',
+      'proactive',
+      '称呼',
+      '记忆',
+    ],
+  },
+  {
+    id: 'workspace-files',
+    group: 'ai',
+    order: 3,
+    keywords: [
+      'ai 大狗',
+      '工作区',
+      'workspace',
+      '会话',
+      'session',
+      '工作记录',
+      '拖拽',
+      'drag',
+      '引用',
+      'reference',
+      '文件树',
+      'file tree',
+    ],
+  },
+  {
+    id: 'bot',
+    group: 'ai',
+    order: 4,
+    keywords: [
+      'bot',
+      '大狗 bot',
+      '待办',
+      '看板',
+      'todo',
+      '微信',
+      'wechat',
+      '提醒',
+      '自动任务',
+      '最近交付',
+      'delivery',
+    ],
+  },
+  {
+    id: 'ai-models',
+    group: 'ai',
+    order: 5,
     keywords: [
       '模型',
       'model',
@@ -263,18 +326,21 @@ export const HELP_TOPICS: HelpTopicMeta[] = [
       'byok',
       '端点',
       'endpoint',
-      'genspark',
+      'codex',
+      'chatgpt',
+      '思考强度',
+      'reasoning',
       '登录',
       'login',
       'image model',
       '图像模型',
-      'minimax',
+      '生图',
     ],
   },
   {
     id: 'fonts',
     group: 'ai',
-    order: 3,
+    order: 6,
     keywords: [
       '字体',
       'font',
@@ -307,9 +373,70 @@ export const HELP_TOPICS: HelpTopicMeta[] = [
     ],
   },
   {
-    id: 'settings-integrations',
+    id: 'wps-export',
     group: 'manage',
     order: 2,
+    keywords: [
+      'wps',
+      'et',
+      'dps',
+      '副本',
+      '兼容',
+      'compatibility',
+      '导出',
+      'export',
+      'word',
+      'excel',
+      'powerpoint',
+      'xls',
+      'xlsb',
+      'csv',
+    ],
+  },
+  {
+    id: 'mobile',
+    group: 'manage',
+    order: 3,
+    keywords: [
+      '手机',
+      'android',
+      'mobile',
+      '配对',
+      '扫码',
+      '二维码',
+      '跨网',
+      '加密中继',
+      'remote',
+      '附件',
+      '推送',
+    ],
+  },
+  {
+    id: 'cloud-space',
+    group: 'manage',
+    order: 4,
+    keywords: [
+      '个人空间',
+      '个人云',
+      '云空间',
+      '云功能',
+      'cloud',
+      'personal space',
+      '分享',
+      'share',
+      '邀请',
+      'invite',
+      '好友',
+      '协同编辑',
+      '协作组',
+      '下载',
+      '版本历史',
+    ],
+  },
+  {
+    id: 'settings-integrations',
+    group: 'manage',
+    order: 5,
     keywords: [
       '重排',
       'rerank',
@@ -330,13 +457,13 @@ export const HELP_TOPICS: HelpTopicMeta[] = [
   {
     id: 'cli',
     group: 'manage',
-    order: 3,
-    keywords: ['命令行', 'cli', 'bigdogoffice', 'convert', 'render', '命令行工具', '终端'],
+    order: 5,
+    keywords: ['命令行', 'cli', 'bigdogoffice', 'convert', 'render', 'merge', 'compare', 'office run', '命令行工具', '终端'],
   },
   {
     id: 'mcp',
     group: 'manage',
-    order: 4,
+    order: 6,
     keywords: [
       'mcp',
       'model context protocol',
@@ -344,15 +471,12 @@ export const HELP_TOPICS: HelpTopicMeta[] = [
       'coding agent',
       'claude',
       'codex',
+      'orca',
+      'opencode',
+      'workbuddy',
       'cursor',
       '智能体',
     ],
-  },
-  {
-    id: 'remote-setup',
-    group: 'manage',
-    order: 5,
-    keywords: ['手机协作', '自部署', '配对', 'mobile', 'remote', 'self-hosted', 'pairing'],
   },
 ]
 
@@ -364,13 +488,38 @@ export const HELP_TOPICS: HelpTopicMeta[] = [
  * every launch to open a screen most sessions never reach. Each body is its
  * own chunk now, fetched when its topic is opened.
  */
-const bodies: Record<string, () => Promise<string>> = {
-  ...import.meta.glob<string>('./topics/*.md', {
-    query: '?raw',
-    import: 'default',
-  }),
-  './topics/remote-setup.en.md': () =>
-    import('../../../../../../../docs/REMOTE.md?raw').then((module) => module.default),
+const bodies = import.meta.glob<string>('./topics/*.md', {
+  query: '?raw',
+  import: 'default',
+})
+
+/** screenshots referenced from topic bodies as ![alt](img/<name>.png) */
+const images = import.meta.glob<string>('./topics/img/*.png', {
+  query: '?url',
+  import: 'default',
+  eager: true,
+})
+
+/**
+ * Bundled asset URL for a topic image href, or undefined when absent.
+ *
+ * A body writes `img/<name>.png` and never names a language: the figures are
+ * the running UI, so a body in a language with no figure of its own falls back
+ * to the English one rather than to a broken image. Where a figure *was*
+ * captured per language (`<name>.<lang>.png`) that one wins, so a reader whose
+ * language has real UI in the shot is not shown the English chrome instead.
+ */
+export function helpImage(href: string, lang?: string): string | undefined {
+  const name = href.replace(/^\.\//, '')
+  const suffix = '.png'
+  if (!name.endsWith(suffix)) return images[`./topics/${name}`]
+  const stem = name.slice(0, -suffix.length)
+  const suffixLang = lang ? helpLangSuffix(lang) : null
+  if (suffixLang) {
+    const localized = images[`./topics/${stem}.${suffixLang}${suffix}`]
+    if (localized !== undefined) return localized
+  }
+  return images[`./topics/${stem}.en${suffix}`] ?? images[`./topics/${name}`]
 }
 
 /**

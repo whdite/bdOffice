@@ -145,32 +145,7 @@ const GROUP_TITLES: Record<HelpGroupId, Record<HelpTitleLang, string>> = {
 
 /** Article titles, per language, keyed by topic id. A language lands here when
  *  its bodies land in ./topics; until then the title falls back to English. */
-const TOPIC_TITLES: Record<string, Record<HelpTitleLang, string>> = {
-  'remote-setup': {
-    hu: 'Mobil együttműködés beállítása',
-    zh: '手机协作配置',
-    'zh-TW': '手機協作設定',
-    en: 'Mobile collaboration setup',
-    ja: 'モバイル連携の設定',
-    ko: '모바일 협업 설정',
-    fr: 'Configurer la collaboration mobile',
-    de: 'Mobile Zusammenarbeit einrichten',
-    es: 'Configurar la colaboración móvil',
-    th: 'ตั้งค่าการทำงานร่วมกันบนมือถือ',
-    id: 'Menyiapkan kolaborasi seluler',
-    ru: 'Настройка совместной работы с телефоном',
-    ar: 'إعداد التعاون عبر الهاتف',
-    pt: 'Configurar a colaboração móvel',
-    it: 'Configurare la collaborazione mobile',
-    pl: 'Konfiguracja współpracy mobilnej',
-    cs: 'Nastavení spolupráce s mobilem',
-    nl: 'Mobiele samenwerking instellen',
-    ms: 'Menyediakan kerjasama mudah alih',
-    he: 'הגדרת שיתוף פעולה בנייד',
-    hi: 'मोबाइल सहयोग सेटअप',
-    vi: 'Thiết lập cộng tác trên điện thoại',
-    tr: 'Mobil iş birliğini kurma',
-  },
+const TOPIC_TITLES: Record<string, Partial<Record<HelpTitleLang, string>> & { en: string }> = {
   'getting-started': {
     zh: '快速入门：界面与基本操作',
     'zh-TW': '快速上手：介面與基本操作',
@@ -620,6 +595,48 @@ const TOPIC_TITLES: Record<string, Record<HelpTitleLang, string>> = {
     vi: 'Kết nối tác nhân lập trình',
     tr: 'Kodlama aracısı bağlama',
     hu: 'Fejlesztői ügynök csatlakoztatása',
+  },
+  'desktop-pet': {
+    zh: '大狗桌宠助手',
+    'zh-TW': '大狗桌寵助手',
+    en: 'Desktop companion (BigDog Pet)',
+    ja: 'デスクトップコンパニオン（大狗ペット）',
+    ko: '데스크톱 컴패니언(빅독 펫)',
+  },
+  'workspace-files': {
+    zh: 'AI 大狗会话与工作区文件',
+    'zh-TW': 'AI 大狗工作階段與工作區檔案',
+    en: 'AI BigDog sessions & workspace files',
+    ja: 'AI BigDog セッションとワークスペースファイル',
+    ko: 'AI BigDog 세션 및 작업 공간 파일',
+  },
+  bot: {
+    zh: '大狗 Bot：待办、微信收件与交付',
+    'zh-TW': '大狗 Bot：待辦、微信收件與交付',
+    en: 'BigDog Bot: tasks, WeChat intake & delivery',
+    ja: 'BigDog Bot：タスク・WeChat受信・納品',
+    ko: 'BigDog Bot: 할 일, 위챗 수신 및 납품',
+  },
+  mobile: {
+    zh: 'Android 手机跨网协作',
+    'zh-TW': 'Android 手機跨網協作',
+    en: 'Android mobile collaboration',
+    ja: 'Android モバイル連携',
+    ko: 'Android 모바일 협업',
+  },
+  'wps-export': {
+    zh: '跨端文档兼容与导出 WPS 副本',
+    'zh-TW': '跨端文件相容與匯出 WPS 副本',
+    en: 'Cross-app compatibility & WPS export',
+    ja: 'ドキュメント互換と WPS 書き出し',
+    ko: '문서 호환 및 WPS 내보내기',
+  },
+  'cloud-space': {
+    zh: '个人云空间：随时下载、分享与好友协同编辑',
+    'zh-TW': '個人雲端空間：隨時下載、分享與好友協同編輯',
+    en: 'Personal cloud space: download, share & co-edit',
+    ja: '個人クラウド空間：ダウンロード・共有・共同編集',
+    ko: '개인 클라우드 공간: 다운로드, 공유 및 공동 편집',
   },
 }
 

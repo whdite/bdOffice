@@ -129,12 +129,12 @@ type Args = Parameters<CommandDef['run']>[0]
 /** Findings never fail the command: the exit code is 0 and the agent decides what to fix. */
 async function check(file: string | undefined, ctx: CommandContext): Promise<CommandResult> {
   const path = resolveInput(file, ctx)
-  const { issues } = await checkWorkbook(readInput(path))
+  const { issues } = await checkWorkbook(readInput(path), path)
   return checkResult(
     path,
     issues,
     SHEET_CHECKS,
-    'cached values are read from the file, nothing is recalculated; number_overflow widths are approximate (Calibri metrics)',
+    'Local recalculation checks formula caches unless a structural error prevents it. Width checks use approximate Calibri metrics.',
   )
 }
 

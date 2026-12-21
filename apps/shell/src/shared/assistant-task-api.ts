@@ -31,6 +31,10 @@ export interface TaskTargetVersion {
   complete?: boolean
 }
 export interface AssistantTaskRequest {
+  /** Host-only admission hint for a new, separate session; never a tool authorization. */
+  independentIntake?: boolean
+  /** The trusted desktop host sets the reply surface. It never grants file access. */
+  desktopPet?: true
   requestId: string
   sessionId: string
   entry: 'workspace' | 'file'

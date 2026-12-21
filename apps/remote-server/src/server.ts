@@ -35,6 +35,7 @@ export interface Config {
   password: string
   dataFile: string
   publicUrl: string
+  managedSpace?: string
   trustedProxyIps?: readonly string[]
   helloTimeoutMs?: number
   heartbeatIntervalMs?: number
@@ -205,7 +206,10 @@ export function createRemoteServer(config: Config) {
   const ice = config.ice ?? parseIceConfig({})
   const store = new Store(config.dataFile, config.account.trim(), config.password)
   const courier = new Courier(config.dataFile + '.courier.sqlite', store)
-  const pairing = new PairingInvitations(store, url.origin)
+  const pairing = new PairingInvitations(
+    store,
+    config.managedSpace ? url.origin + '/relay/' + config.managedSpace : url.origin,
+  )
   let pushing = false
   const pushTimer = setInterval(() => {
     if (pushing) return
@@ -215,7 +219,7 @@ export function createRemoteServer(config: Config) {
     })
   }, 5000)
   pushTimer.unref()
-  const assets = readAssets()
+  const assets = config.managedSpace ? new Map<string, Buffer>() : readAssets()
   const sessions = new Map<string, number>()
   const limits = new Map<string, { count: number; until: number }>()
   function rate(key: string, max: number) {
@@ -345,6 +349,13 @@ export function createRemoteServer(config: Config) {
     }
     const client = clientAddress(req, trustedProxyIps)
     rate(`api:${client}`, 240)
+    if (
+      config.managedSpace &&
+      (path === '/api/v1/auth/login' ||
+        path.startsWith('/api/v1/account/') ||
+        path.startsWith('/api/v1/devices/register'))
+    )
+      throw new ApiError('MEMBERSHIP_REQUIRED', 403)
     if (method === 'POST' && path === '/api/v1/pairing/create') {
       const actor = deviceAuth(req)
       rate(`pair-create:${actor.descriptor.deviceId}`, 10)
@@ -371,6 +382,9 @@ export function createRemoteServer(config: Config) {
         switch (action) {
           case 'enqueue':
             value = courier.enqueue(actor, input)
+            break
+          case 'leases':
+            value = courier.leases(actor, input)
             break
           case 'lease':
             value = courier.lease(actor, input)

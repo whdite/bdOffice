@@ -85,7 +85,14 @@ export function lineLeadPx(el: HTMLElement): number {
   const cs = getComputedStyle(el)
   // typed line grids centre the multiple's extra in the snapped cell (unprobed at
   // the page bottom): keep charging the full box there
-  if (cs.getPropertyValue('--doc-grid-pitch').trim()) return 0
+  // Paragraph and section opt-outs keep a tiny pitch for CSS round(). Their
+  // natural line multiple still has the usual page-bottom leading allowance.
+  if (
+    cs.getPropertyValue('--doc-grid-pitch').trim() &&
+    cs.getPropertyValue('--doc-lead-grid').trim() !== '0' &&
+    !el.classList.contains('doc-nosnap')
+  )
+    return 0
   // a picture line's extra is the bottom padding past its effectExtent (styles.css --doc-pic-extra)
   if (el.classList.contains('doc-img-para')) {
     const effect = parseFloat(el.style.getPropertyValue('--doc-pic-effect-b')) || 0

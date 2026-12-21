@@ -1,3 +1,4 @@
+import { PAPER_TWIPS } from './table-geometry'
 import JSZip from 'jszip'
 import {
   APP_PROPERTIES_CONTENT_TYPE,
@@ -129,6 +130,32 @@ const QUICK_STYLES_XML =
   '<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/>' +
   '<w:uiPriority w:val="34"/><w:qFormat/><w:pPr><w:ind w:left="720"/><w:contextualSpacing/></w:pPr></w:style>'
 
+// Keep the language and font paired. Only choose an East Asian slot for a
+// specified locale or actual CJK text; Latin-only content keeps its own fallback.
+export function eastAsianDefaults(
+  locale?: string,
+): { eastAsiaFont: string; eastAsiaLang: string } | undefined {
+  const language = locale?.replaceAll('_', '-').toLowerCase()
+  if (!language) return undefined
+  if (/^zh-(hant|tw|hk|mo)\b/.test(language))
+    return { eastAsiaFont: 'PMingLiU', eastAsiaLang: 'zh-TW' }
+  if (/^zh\b/.test(language)) return { eastAsiaFont: '宋体', eastAsiaLang: 'zh-CN' }
+  if (/^ja\b/.test(language)) return { eastAsiaFont: 'Yu Mincho', eastAsiaLang: 'ja-JP' }
+  if (/^ko\b/.test(language)) return { eastAsiaFont: 'Malgun Gothic', eastAsiaLang: 'ko-KR' }
+  return undefined
+}
+
+export function documentDefaultsForText(text: string): BlankDocxOptions {
+  const locale = /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text)
+    ? 'ja'
+    : /\p{Script=Hangul}/u.test(text)
+      ? 'ko'
+      : /\p{Script=Han}/u.test(text)
+        ? 'zh'
+        : undefined
+  return { wordDefaults: true, lang: 'en-US', ...eastAsianDefaults(locale) }
+}
+
 // A document without w:compat is laid out in Word's oldest table mode: a table's
 // indent is measured to its cell text, so its border hangs into the left margin.
 // New documents start in the current mode, as Word's own do.
@@ -170,14 +197,46 @@ export const WORD_THEME_COLORS: Readonly<ThemeColors> = {
 
 export const WORD_THEME_FONTS: Readonly<ThemeFonts> = { major: 'Aptos Display', minor: 'Aptos' }
 
-const stylesXml = (eastAsiaFont?: string, lang?: string, wordDefaults = false): string =>
+// Supply names and real alternate names without bundling or embedding fonts.
+// A font table keeps the East Asian slot discoverable to non-Chinese Office.
+function defaultFontTable(eastAsiaFont?: string): string {
+  const entries = new Set(['Calibri', 'Aptos', 'Aptos Display', 'Cambria Math', 'Symbol'])
+  if (eastAsiaFont) entries.add(eastAsiaFont)
+  return (
+    XML_DECL +
+    '<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    [...entries]
+      .map((name) => {
+        const alt = name === '宋体' ? 'SimSun' : name === 'SimSun' ? '宋体' : undefined
+        const hint = alt ? `<w:altName w:val="${alt}"/><w:charset w:val="86"/>` : ''
+        return `<w:font w:name="${escapeXmlAttr(name)}">${hint}</w:font>`
+      })
+      .join('') +
+    '</w:fonts>'
+  )
+}
+
+const stylesXml = (
+  eastAsiaFont?: string,
+  lang?: string,
+  wordDefaults = false,
+  eastAsiaLang?: string,
+): string =>
   XML_DECL +
   '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
   '<w:docDefaults><w:rPrDefault><w:rPr>' +
-  `<w:rFonts w:ascii="Calibri"${eastAsiaFont ? ` w:eastAsia="${eastAsiaFont}"` : ''} w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/>` +
-  (lang ? `<w:lang w:val="${lang}"/>` : '') +
+  `<w:rFonts w:ascii="Calibri"${eastAsiaFont ? ` w:eastAsia="${escapeXmlAttr(eastAsiaFont)}"` : ''} w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/>` +
+  (lang || eastAsiaLang
+    ? `<w:lang w:val="${escapeXmlAttr(lang ?? 'en-US')}"${eastAsiaLang ? ` w:eastAsia="${escapeXmlAttr(eastAsiaLang)}"` : ''}/>`
+    : '') +
   '</w:rPr></w:rPrDefault>' +
-  '<w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+  '<w:pPrDefault><w:pPr>' +
+  // At a CJK/Latin line boundary Word and WPS disagree about hanging the last
+  // punctuation mark. Reserve the glyph's advance in new Chinese documents.
+  (wordDefaults && eastAsiaLang?.startsWith('zh')
+    ? '<w:kinsoku/><w:overflowPunct w:val="0"/>'
+    : '') +
+  '<w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
   '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
   (wordDefaults ? TABLE_NORMAL_XML : '') +
   headingStyle(1, 32) +
@@ -687,11 +746,6 @@ export function paperSizeForLocale(locale: string | null | undefined): BlankPape
   return paperSizeForRegion(region)
 }
 
-const PAPER_TWIPS: Record<BlankPaperSize, { w: number; h: number }> = {
-  A4: { w: 11906, h: 16838 },
-  Letter: { w: 12240, h: 15840 },
-}
-
 export interface BlankDocxOptions {
   /**
    * docDefaults East Asian font (w:eastAsia); pick per UI language so e.g.
@@ -700,6 +754,8 @@ export interface BlankDocxOptions {
    * Word/our renderer then substitute per script when CJK text appears.
    */
   eastAsiaFont?: string
+  /** CJK language slot independent of the Latin hyphenation language. */
+  eastAsiaLang?: string
   /**
    * docDefaults w:lang w:val (BCP-47). Word hyphenates only text that declares a
    * language; omitted, none is written.
@@ -717,7 +773,7 @@ export interface BlankDocxOptions {
   template?: string
   /** start like a document Word creates: the current compatibility mode
    *  (settings.xml), the Normal Table style and the current Office theme. Converters that write their own
-   *  settings part, or keep an older mode, leave it off; defaults to false. */
+   *  settings part or preserve an older mode must explicitly pass false. Defaults to true. */
   wordDefaults?: boolean
   /** drop the Application / AppVersion generator fields from docProps/app.xml
    *  (the Word-default Template stays); defaults to false. */
@@ -727,6 +783,10 @@ export interface BlankDocxOptions {
 /** Build a minimal valid .docx: one empty paragraph, portrait page, standard styles. */
 export async function buildBlankDocx(options?: BlankDocxOptions): Promise<Uint8Array> {
   const zip = new JSZip()
+  const wordDefaults = options?.wordDefaults !== false
+  const defaults = eastAsianDefaults(options?.lang)
+  const eastAsiaFont = options?.eastAsiaFont ?? defaults?.eastAsiaFont
+  const eastAsiaLang = options?.eastAsiaLang ?? defaults?.eastAsiaLang
 
   zip.file(
     '[Content_Types].xml',
@@ -736,8 +796,9 @@ export async function buildBlankDocx(options?: BlankDocxOptions): Promise<Uint8A
       '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
       '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
       '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>' +
-      (options?.wordDefaults
+      (wordDefaults
         ? '<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>' +
+          '<Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/>' +
           `<Override PartName="/${THEME_PART_PATH}" ContentType="${THEME_CONTENT_TYPE}"/>`
         : '') +
       `<Override PartName="/${CORE_PROPERTIES_PATH}" ContentType="${CORE_PROPERTIES_CONTENT_TYPE}"/>` +
@@ -759,21 +820,31 @@ export async function buildBlankDocx(options?: BlankDocxOptions): Promise<Uint8A
     `${XML_DECL}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
       '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
       '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>' +
-      (options?.wordDefaults
+      (wordDefaults
         ? '<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>' +
-          `<Relationship Id="rId4" Type="${THEME_REL_TYPE}" Target="theme/theme1.xml"/>`
+          `<Relationship Id="rId4" Type="${THEME_REL_TYPE}" Target="theme/theme1.xml"/>` +
+          '<Relationship Id="rId5" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/>'
         : '') +
       '</Relationships>',
   )
 
-  const wordDefaults = options?.wordDefaults === true
-  zip.file('word/styles.xml', stylesXml(options?.eastAsiaFont, options?.lang, wordDefaults))
+  zip.file('word/styles.xml', stylesXml(eastAsiaFont, options?.lang, wordDefaults, eastAsiaLang))
   zip.file('word/numbering.xml', NUMBERING_XML)
   if (wordDefaults) {
-    zip.file('word/settings.xml', SETTINGS_XML)
+    const settings = eastAsiaLang
+      ? SETTINGS_XML.replace(
+          '</w:settings>',
+          `<w:themeFontLang w:val="${escapeXmlAttr(options?.lang ?? 'en-US')}" w:eastAsia="${escapeXmlAttr(eastAsiaLang)}"/></w:settings>`,
+        )
+      : SETTINGS_XML
+    zip.file('word/settings.xml', settings)
+    zip.file('word/fontTable.xml', defaultFontTable(eastAsiaFont))
     zip.file(
       THEME_PART_PATH,
-      buildThemeXml({ ...WORD_THEME_FONTS, eastAsia: options?.eastAsiaFont }, WORD_THEME_COLORS),
+      buildThemeXml(
+        { ...WORD_THEME_FONTS, eastAsia: eastAsiaFont, majorEastAsia: eastAsiaFont },
+        WORD_THEME_COLORS,
+      ),
     )
   }
 

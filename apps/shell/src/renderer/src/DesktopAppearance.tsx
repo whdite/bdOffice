@@ -7,6 +7,7 @@ import {
 } from '@fluentui/react-icons'
 import type { UiTheme } from '../../shared/home-api'
 import {
+  DEFAULT_DESKTOP_PALETTE,
   DESKTOP_PALETTES,
   isDesktopPalette,
   type DesktopPalette,
@@ -14,6 +15,7 @@ import {
 import { useI18n } from './locale'
 
 const swatches: Record<DesktopPalette, [string, string]> = {
+  ink: ['墨炭琥珀', 'Ink'],
   ocean: ['海湾蓝', 'Ocean'],
   teal: ['松石青', 'Jade'],
   iris: ['鸢尾紫', 'Iris'],
@@ -35,7 +37,7 @@ export function DesktopAppearance({
     zh = lang.startsWith('zh')
   const [palette, setPalette] = useState<DesktopPalette>(() => {
     const value = document.documentElement.dataset.desktopPalette
-    return isDesktopPalette(value) ? value : 'ocean'
+    return isDesktopPalette(value) ? value : DEFAULT_DESKTOP_PALETTE
   })
   const [pending, setPending] = useState(false)
   const [error, setError] = useState(false)

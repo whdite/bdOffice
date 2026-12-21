@@ -1,0 +1,83 @@
+.mobile-pair-choices {
+  display: grid;
+  gap: 12px;
+  margin-block: 14px;
+}
+.mobile-pair-option,
+.mobile-pair-login {
+  padding: 15px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--desk-tint-line, var(--border));
+  border-radius: 14px;
+  background: var(--desk-fill, var(--surface));
+}
+.mobile-pair-option + .mobile-pair-option {
+  background: var(--surface);
+  border-color: var(--border);
+}
+.mobile-pair-option .set-btn {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mobile-pair-option strong {
+  font-size: 14px;
+  color: var(--text-primary);
+}
+.mobile-pair-option p.set-field-desc {
+  margin: 5px 0 0;
+}
+.mobile-pair-preference {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.mobile-pair-preference select.set-input {
+  max-width: 190px;
+}
+.mobile-pair-preference input {
+  accent-color: var(--accent);
+}
+.mobile-pair-login {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+}
+.mobile-pair-login p {
+  margin: 0;
+  width: 100%;
+}
+.mobile-pair-login strong {
+  font-size: 22px;
+  letter-spacing: 0.16em;
+  font-variant-numeric: tabular-nums;
+  user-select: text;
+  color: var(--accent);
+}
+.set-remote .remote-code .set-remote-qr.wifi-pair-qr {
+  width: min(328px, 100%);
+  height: auto;
+  max-width: 100%;
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+}
+@media (max-width: 850px) {
+  .mobile-pair-option {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}
+.mobile-pair-adapters summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 12px;
+  margin: 0 0 6px;
+}
+.set-remote .mobile-pair-login button {
+  min-height: 32px;
+}

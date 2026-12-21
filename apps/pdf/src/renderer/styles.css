@@ -1186,8 +1186,15 @@ button {
 }
 
 /* Night reading: invert only the page bitmap; overlays (markup/form/drawing) are separate in the DOM */
-.pdf-night .pdf-page-content canvas {
-  filter: invert(1) hue-rotate(180deg);
+.pdf-night .pdf-page-content canvas,
+.pdf-night .pdf-thumb-box > canvas,
+.pdf-night .pdf-thumb-livepreview {
+  filter: invert(1) hue-rotate(180deg) contrast(0.82);
+}
+
+.pdf-night .pdf-thumb-box,
+.pdf-night .pdf-page {
+  background: #171717;
 }
 
 .pdf-night {
@@ -2947,7 +2954,7 @@ button {
 }
 
 .pdf-night .pdf-page-livepreview {
-  filter: invert(1) hue-rotate(180deg);
+  filter: invert(1) hue-rotate(180deg) contrast(0.82);
 }
 
 .pdf-imgedit-handle {

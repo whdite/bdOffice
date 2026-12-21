@@ -2,7 +2,13 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
 import { PdfLoadError } from '@genoffice/pdf2docx'
-import { FILE_CAPABILITIES } from '@genoffice/file-parse/file-types'
+import {
+  FILE_CAPABILITIES,
+  isWpsFormat,
+  WPS_INTERCHANGE,
+  wpsTargets,
+} from '@genoffice/file-parse/file-types'
+import { exportWithWps } from '../formats/wps-export'
 import { rewriteDelimitedSource } from '@genoffice/xlsx-gateway/gateway/delimited-save'
 import { flagBool, flagString, type ParsedArgs } from '../args'
 import { csvToXlsx, sheetNameFromStem } from '../formats/csv'
@@ -58,7 +64,7 @@ const APP_ROUTES: Record<string, readonly AppExportTarget[]> = {
 const ROUTES: Record<string, readonly string[]> = Object.fromEntries(
   [...new Set([...Object.keys(NODE_ROUTES), ...Object.keys(APP_ROUTES)])].map((from) => [
     from,
-    [...(NODE_ROUTES[from] ?? []), ...(APP_ROUTES[from] ?? [])],
+    [...(NODE_ROUTES[from] ?? []), ...(APP_ROUTES[from] ?? []), ...wpsTargets(from)],
   ]),
 )
 
@@ -69,7 +75,8 @@ function appTarget(from: string, to: string): AppExportTarget | null {
 
 export const convertCommand: CommandDef = {
   name: 'convert',
-  summary: 'Convert a document to another format using the BigDogOffice engines.',
+  summary:
+    'Convert or export a document. Native .wps, .et and .dps copies require WPS Office for Windows.',
   usage: 'convert <file> --to <format> [--out <path>] [--force] [--password <pw>] [--sheet <name>]',
   options: [
     { name: 'to', value: 'format', description: 'target format: ' + describeRoutes() },
@@ -121,7 +128,13 @@ export const convertCommand: CommandDef = {
         },
       )
     const result = await run(input, from, to, output, args, ctx)
-    if (result.bytes) writeOutput(output, result.bytes)
+    if (result.bytes) {
+      // A WPS round trip may take several seconds. Recheck the destination
+      // and GUI-open protections immediately before committing its bytes.
+      if (isWpsFormat(to))
+        resolveOutput(output, ctx, { fresh: true, force: flagBool(args, 'force') })
+      writeOutput(output, result.bytes)
+    }
     return {
       summary: `converted ${basename(input)} → ${basename(output)}`,
       outputPath: output,
@@ -155,6 +168,31 @@ async function run(
   args: ParsedArgs,
   ctx: CommandContext,
 ): Promise<Produced> {
+  if (isWpsFormat(to)) {
+    if (extension(output) !== to) {
+      throw new CliError(EXIT.usage, 'The WPS output extension must match --to.', undefined, {
+        reason: 'invalid_argument',
+      })
+    }
+    const standard = WPS_INTERCHANGE[to]
+    const dir = mkdtempSync(join(dirname(output), '.bigdog-wps-'))
+    try {
+      // PDF, Markdown and HTML use exactly the same rendering/conversion paths as
+      // ordinary exports. Only the intermediate snapshot is handed to WPS.
+      const intermediate = join(dir, 'export.' + standard)
+      const generated =
+        from === standard
+          ? { bytes: readInput(input), detail: {} }
+          : await run(input, from, standard, intermediate, args, ctx)
+      const bytes = await exportWithWps(generated.bytes ?? readInput(intermediate), to)
+      return {
+        bytes,
+        detail: { ...generated.detail, via: 'wps-office', intermediate: standard, verified: true },
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
+    }
+  }
   const password = flagString(args, 'password')
   if (from === 'pdf' && (to === 'md' || to === 'html')) {
     return convertPdfViaDocx(input, to, output, password, ctx)
@@ -236,7 +274,14 @@ async function run(
     return { bytes: r.bytes, detail: r.detail }
   }
   const r = await convertLegacyWorkbook(input, output)
-  return { detail: { sheets: r.sheets, cells: r.cells } }
+  const audit = r.formulaAudit
+  if (audit && audit.status !== 'verified' && audit.status !== 'no_formulas') {
+    ctx.warn({
+      code: 'formula_verification_incomplete',
+      message: `Legacy conversion: ${audit.stale} stale, ${audit.skipped} skipped and ${audit.unverified} unverified formulas. Review before using totals.`,
+    })
+  }
+  return { detail: { sheets: r.sheets, cells: r.cells, ...(audit ? { formulaAudit: audit } : {}) } }
 }
 
 function describeRoutes(): string {

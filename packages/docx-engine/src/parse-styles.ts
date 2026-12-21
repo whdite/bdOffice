@@ -1,3 +1,4 @@
+import { settingsXml as readSettings, wordPart } from './word-parts'
 // styles.xml: paragraph / character / table style resolution into the
 // ParsedDoc style tables.
 import JSZip from 'jszip'
@@ -86,9 +87,8 @@ const NORMAL_TEMPLATE_DEFAULTS: Pick<
 }
 
 async function linksNormalTemplate(zip: JSZip): Promise<boolean> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return false
-  const xml = await file.async('string')
+  const xml = await readSettings(zip)
+  if (!xml) return false
   return xmlFlagOn(xml, 'w:linkStyles') && !/<w:attachedTemplate\b/.test(xml)
 }
 
@@ -160,7 +160,7 @@ export async function parseStyles(
 }> {
   const styles = new Map<string, StyleInfo>()
   const listStyles: Array<Omit<ListStyleInfo, 'levels'>> = []
-  const file = zip.file('word/styles.xml')
+  const file = zip.file((await wordPart(zip, 'styles')).path)
   if (!file) return { styles, docDefaults: { ...BUILT_IN_DOC_DEFAULTS }, listStyles }
   let parsed: XNode[]
   try {
@@ -237,6 +237,17 @@ export async function parseStyles(
     if (!pPrDefault) Object.assign(dd, BUILT_IN_PARA_DEFAULTS)
     else declaredPPrDefault = true
     const pPr = findChild(pPrDefault ?? {}, 'w:pPr')
+    if (pPr) {
+      const snap = onOffOf(pPr, 'w:snapToGrid')
+      if (snap !== undefined) dd.paragraphSnapToGrid = snap
+      const auto = autoSpaceFlagsOf(pPr)
+      if (auto.de !== undefined) dd.autoSpaceDE = auto.de
+      if (auto.dn !== undefined) dd.autoSpaceDN = auto.dn
+      const wrap = onOffOf(pPr, 'w:wordWrap')
+      if (wrap !== undefined) dd.wordWrap = wrap
+      const overflow = onOffOf(pPr, 'w:overflowPunct')
+      if (overflow !== undefined) dd.overflowPunct = overflow
+    }
     const spacingAttrs = pPr ? attrsOf(findChild(pPr, 'w:spacing') ?? {}) : {}
     if (spacingAttrs['w:line']) {
       const line = lineTwipsOf(spacingAttrs['w:line'])
@@ -865,6 +876,8 @@ function styleDisplayOf(
       const ctx = onOffOf(pPr, 'w:contextualSpacing')
       if (ctx !== undefined) display.contextualSpacing = ctx
     }
+    const snap = onOffOf(pPr, 'w:snapToGrid')
+    if (snap !== undefined) display.paragraphSnapToGrid = snap
     const autoSpace = autoSpaceFlagsOf(pPr)
     if (autoSpace.de !== undefined) display.autoSpaceDE = autoSpace.de
     if (autoSpace.dn !== undefined) display.autoSpaceDN = autoSpace.dn

@@ -14,8 +14,8 @@
   overflow: auto;
   padding: 26px 30px 24px;
   border-radius: 20px;
-  background: var(--bg, #fff);
-  color: var(--text, #243248);
+  background: var(--surface, light-dark(#fff, #1d2432));
+  color: var(--text-primary, light-dark(#243248, #e9edf5));
   border: 1px solid var(--border, #dce4ed);
   box-shadow: 0 24px 80px #09142540;
   outline: none;
@@ -23,7 +23,7 @@
 .telemetry-symbol {
   width: 44px;
   height: 44px;
-  color: #3274be;
+  color: light-dark(#2367b7, #8fbdff);
 }
 .telemetry-symbol svg {
   width: 100%;
@@ -57,8 +57,8 @@
 }
 .telemetry-row-title span {
   font-size: 11px;
-  color: #4278a8;
-  background: #4278a816;
+  color: light-dark(#275d95, #a5ceff);
+  background: light-dark(#4278a815, #74aaff1a);
   border-radius: 6px;
   padding: 4px 7px;
   white-space: nowrap;
@@ -126,9 +126,4 @@
 .telemetry-card input:focus-visible {
   outline: 3px solid #5c9ce9;
   outline-offset: 2px;
-}
-[data-theme='dark'] .telemetry-card {
-  background: #202833;
-  color: #e9edf5;
-  border-color: #374250;
 }

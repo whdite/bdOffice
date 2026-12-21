@@ -825,7 +825,9 @@ export interface ParaFormat {
   suppressLineNumbers?: boolean
   /** widow/orphan control (w:widowControl; Word default=true) */
   widowControl?: boolean
-  /** snap lines to the section docGrid (w:snapToGrid; default on) — false only when explicitly off */
+  /** Display fallback only. Never serialize an inherited paragraph setting as a direct override. */
+  inheritedSnapToGrid?: boolean
+  /** Direct w:pPr/w:snapToGrid. True and false both override the style chain. */
   snapToGrid?: boolean
   /** w:adjustRightInd on the pPr itself (tri-state; Word default on) */
   adjustRightInd?: boolean
@@ -1670,7 +1672,7 @@ export interface FormulaDisplay {
   sizeHalfPoints?: number
   /** m:oMathParaPr/m:jc; absent = centred like Word's default */
   align?: 'left' | 'right' | 'center' | 'centerGroup'
-  /** an m:oMathPara: the document's math margins apply (a bare math-only paragraph is inline maths) */
+  /** Display equation (oMathPara or a solitary oMath). Apply document math margins. */
   mathPara?: boolean
   /** the m:oMathPara has no m:jc of its own and follows settings.xml m:defJc */
   jcDefault?: boolean
@@ -2843,6 +2845,8 @@ export interface StyleDisplay {
   lang?: string
   /** style-level w:vanish (hidden text, e.g. z-TopofForm/z-BottomofForm HTML form markers) */
   vanish?: boolean
+  /** Paragraph line grid and run character grid have independent inheritance. */
+  paragraphSnapToGrid?: boolean
   /** style rPr w:snapToGrid: false takes the style's runs off the character grid */
   snapToGrid?: boolean
 }
@@ -2951,6 +2955,12 @@ export interface StyleInfo {
 
 /** document-wide defaults from styles.xml w:docDefaults (display-only) */
 export interface DocDefaults {
+  /** Paragraph defaults from w:docDefaults/w:pPrDefault. */
+  paragraphSnapToGrid?: boolean
+  autoSpaceDE?: boolean
+  autoSpaceDN?: boolean
+  wordWrap?: boolean
+  overflowPunct?: boolean
   sizeHalfPoints?: number
   /** rPrDefault Cs twins (w:szCs / w:bCs / w:iCs) */
   sizeCsHalfPoints?: number

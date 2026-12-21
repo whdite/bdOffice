@@ -7,10 +7,15 @@ import {
 } from '@genoffice/xlsx-gateway/gateway/xlsx-structure'
 import { loadUserZip } from './gated-zip'
 import { excerpt, PLACEHOLDER, textWidthPx, type IssueDraft } from '../check'
-import { displayText } from './xlsx'
+import { posix } from 'node:path'
+import { auditWorkbookCache, displayText } from './xlsx'
 
 export const SHEET_CHECKS = [
   'formula_error',
+  'reference_out_of_bounds',
+  'missing_relationship',
+  'stale_cache',
+  'recalculation_unverified',
   'formula_not_evaluated',
   'missing_sheet_ref',
   'defined_name_broken',
@@ -60,7 +65,10 @@ export interface WorkbookCheck {
   sheets: string[]
 }
 
-export async function checkWorkbook(bytes: Uint8Array): Promise<WorkbookCheck> {
+export async function checkWorkbook(
+  bytes: Uint8Array,
+  pathForAudit?: string,
+): Promise<WorkbookCheck> {
   const zip = await loadUserZip(bytes)
   const text = async (path: string) => (await zip.file(path)?.async('string')) ?? ''
   const workbook = await text('xl/workbook.xml')
@@ -79,8 +87,41 @@ export async function checkWorkbook(bytes: Uint8Array): Promise<WorkbookCheck> {
   const date1904 = /<workbookPr\b[^>]*\bdate1904="(?:1|true)"/.test(workbook)
   const issues: IssueDraft[] = []
 
+  for (const el of parseSheetElements(workbook)) {
+    const target = el.relationshipId && targets.get(el.relationshipId)
+    if (!target || !zip.file(target))
+      issues.push({
+        code: 'missing_relationship',
+        level: 'error',
+        sheet: el.name,
+        path: el.name,
+        message: 'Worksheet relationship or target missing.',
+      })
+  }
+  let hasFormulas = false
   for (const sheet of sheets) {
     const cells = parseCells(sheet.xml)
+    hasFormulas ||= cells.some((c) => c.hasFormula)
+    if (/<(?:\w+:)?drawing\b/.test(sheet.xml)) {
+      const folder = posix.dirname(sheet.path)
+      const relsPath = posix.join(folder, '_rels', posix.basename(sheet.path) + '.rels')
+      const rels = parseRelationships(await text(relsPath))
+      for (const m of sheet.xml.matchAll(
+        /<(?:\w+:)?drawing\b[^>]*\br:id\s*=\s*["']([^"']+)["']/g,
+      )) {
+        const rel = rels.find((r) => r.id === m[1] && !r.external && r.type.endsWith('/drawing'))
+        const dest = rel && posix.resolve('/', folder, rel.target).slice(1)
+        if (!dest || !zip.file(dest))
+          issues.push({
+            code: 'missing_relationship',
+            level: 'error',
+            path: sheet.name,
+            sheet: sheet.name,
+            part: relsPath,
+            message: `Missing drawing relationship or target ${m[1]}`,
+          })
+      }
+    }
     checkFormulas(sheet.name, cells, names, issues)
     checkOverflow(sheet, cells, styles, shared, date1904, issues)
     checkPlaceholders(sheet.name, cells, shared, issues)
@@ -89,6 +130,50 @@ export async function checkWorkbook(bytes: Uint8Array): Promise<WorkbookCheck> {
   checkDefinedNames(workbook, names, issues)
   for (const path of Object.keys(zip.files).filter((f) => /^xl\/charts\/chart\d*\.xml$/.test(f))) {
     checkChart(path, await text(path), sheets, issues)
+  }
+  if (
+    hasFormulas &&
+    pathForAudit &&
+    !issues.some((i) =>
+      [
+        'reference_out_of_bounds',
+        'missing_relationship',
+        'missing_sheet_ref',
+        'defined_name_broken',
+      ].includes(i.code),
+    )
+  ) {
+    try {
+      const audit = await auditWorkbookCache(pathForAudit)
+      for (const cell of [...(audit.stale ?? []), ...(audit.staleSpillCells ?? [])]) {
+        const ref = columnLabel(cell.column) + String(cell.row + 1)
+        issues.push({
+          code: 'stale_cache',
+          level: 'error',
+          sheet: cell.sheet,
+          cell: ref,
+          path: `${cell.sheet}!${ref}`,
+          message: `Recalculation differs from the saved value. Calculated: ${excerpt(cell.formatted)}`,
+        })
+      }
+      if (audit.auditSkipped || audit.stale === undefined || audit.staleUnrefreshed?.length) {
+        issues.push({
+          code: 'recalculation_unverified',
+          level: 'warning',
+          path: 'workbook',
+          message: audit.auditSkipped
+            ? `Recalculation unavailable: ${audit.auditSkipped}`
+            : `Cached formula results could not all be verified (${audit.staleUnrefreshed?.length ?? 'unknown'}).`,
+        })
+      }
+    } catch {
+      issues.push({
+        code: 'recalculation_unverified',
+        level: 'warning',
+        path: 'workbook',
+        message: 'Formula recalculation was unavailable.',
+      })
+    }
   }
   return { issues, sheets: names }
 }
@@ -232,6 +317,29 @@ function checkFormulas(
       unevaluated.push(c.ref)
     }
     if (c.formula) {
+      // Quoted strings, sheet names, structured references and named ranges
+      // are not necessarily addresses. Four-letter columns in explicit range
+      // endpoints or $-anchored coordinates are corrupt BIFF flag bits.
+      const expr = c.formula.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'!|\[[^\]]*]/g, ' ')
+      for (const match of expr.matchAll(
+        /(?<![\p{L}\d_.])(\$?)([A-Z]{1,4})(\$?)([1-9]\d{0,7})(?![\p{L}\d_.!(])/giu,
+      )) {
+        const [, absCol, col, absRow, row] = match
+        const i = match.index!
+        if (!absCol && !absRow && expr[i - 1] !== ':' && expr[i + match[0].length] !== ':') continue
+        const number = [...col!.toUpperCase()].reduce((n, c) => 26 * n + c.charCodeAt(0) - 64, 0)
+        if (number > 16384 || Number(row) > 1048576) {
+          issues.push({
+            code: 'reference_out_of_bounds',
+            level: 'error',
+            sheet,
+            cell: c.ref,
+            path: at,
+            message: `Formula reference ${match[0]} is outside the Excel grid.`,
+          })
+          break
+        }
+      }
       for (const q of missingSheets(c.formula, names)) {
         issues.push({
           code: 'missing_sheet_ref',

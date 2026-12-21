@@ -15,6 +15,8 @@ import type { ActionCommandId } from '../../shared/commands'
 import { CUSTOM_STYLE_SET, CUSTOM_THEME, NONE } from '../commands/menu-commands'
 import type { SavedTheme } from '../saved-themes'
 import { cssFontFamily } from '../text-layout/font-rules'
+import { useSystemFontFamilies } from '../system-fonts'
+import { isEastAsianFontName } from '../font-list'
 import { RbCommand, useRunCommand } from './ribbon-command'
 import {
   IconCaret,
@@ -199,6 +201,7 @@ export function DesignTab({
   }
   const watermarkPresets = watermarkPresetsOf(t, lang)
   const runCommand = useRunCommand()
+  const { families, load: loadFonts } = useSystemFontFamilies()
   /** a pick from a gallery: run the command, close the gallery */
   const pick = (id: ActionCommandId, payload?: string) => {
     runCommand(id, payload)
@@ -452,7 +455,10 @@ export function DesignTab({
               className="rb-big"
               disabled={!hasDoc}
               data-tip={t('ribbonThemeFontsTip')}
-              onClick={() => toggleDropdown(setDropdown, 'themefonts')}
+              onClick={() => {
+                if (dropdown !== 'themefonts') loadFonts()
+                toggleDropdown(setDropdown, 'themefonts')
+              }}
             >
               <span className="rb-big-icon">
                 <IconThemeFonts size={BIG} />
@@ -462,6 +468,30 @@ export function DesignTab({
             </button>
             {dropdown === 'themefonts' && (
               <div data-rb-panel="" className="layout-menu theme-list" onKeyDown={galleryKeys}>
+                {families.length > 0 && (
+                  <label className="theme-system-family">
+                    {t('ribbonFontsSystem')}
+                    <select
+                      aria-label={t('ribbonFontsSystem')}
+                      value=""
+                      onKeyDown={(event) => {
+                        if (event.key !== 'Escape') event.stopPropagation()
+                      }}
+                      onChange={(event) => {
+                        const name = event.target.value
+                        if (!families.includes(name)) return
+                        // A single installed face is a heading/body pair. Preserve unrelated
+                        // script defaults, as in the Home font picker.
+                        const fonts = { ...themeFonts, name, major: name, minor: name }
+                        if (isEastAsianFontName(name)) fonts.eastAsia = fonts.majorEastAsia = name
+                        pick('theme-fonts', JSON.stringify({ fonts }))
+                      }}
+                    >
+                      <option value="" disabled>{t('ribbonFonts')}</option>
+                      {families.map((name) => <option key={name} value={name}>{name}</option>)}
+                    </select>
+                  </label>
+                )}
                 {OFFICE_THEME_FONTS.map((scheme) => (
                   <button
                     key={scheme.id}

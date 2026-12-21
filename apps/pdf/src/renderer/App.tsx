@@ -605,7 +605,21 @@ export default function App() {
   const [aiPreset, setAiPreset] = useState<{ text: string; nonce: number } | null>(null)
   const [ribbonTab, setRibbonTab] = useState<RibbonTab>('home')
   const [spread, setSpread] = useState<1 | 2>(1)
-  const [nightMode, setNightMode] = useState(false)
+  const [nightMode, setNightMode] = useState(pdfPageIsDark)
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const sync = () => setNightMode(pdfPageIsDark())
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'data-doc-theme'],
+    })
+    media.addEventListener('change', sync)
+    return () => {
+      observer.disconnect()
+      media.removeEventListener('change', sync)
+    }
+  }, [])
   const [outline, setOutline] = useState<OutlineNode[] | null>(null)
   const [outlineGenerated, setOutlineGenerated] = useState(false)
   /** Edited bookmark tree (user add/rename/delete over the file's own outline).
@@ -8454,6 +8468,7 @@ export default function App() {
         <button
           className={`rb-big${nightMode ? ' active' : ''}`}
           data-tip={t('nightMode')}
+          aria-pressed={nightMode}
           onClick={() => setNightMode((v) => !v)}
         >
           <span className="rb-big-icon">
@@ -9577,7 +9592,7 @@ export default function App() {
               </button>
             </div>
           )}
-          <div className="pdf-body">
+          <div className={`pdf-body${nightMode ? ' pdf-night' : ''}`}>
             {sidebar === 'outline' && outline && (
               <div className="pdf-thumbs pdf-outline-pane" style={{ width: sidebarW }}>
                 <div className="pdf-outline-header">
@@ -12302,4 +12317,11 @@ export default function App() {
       </div>
     </div>
   )
+}
+
+/** Screen-only reading mode. An explicit document theme outranks the window. */
+function pdfPageIsDark(): boolean {
+  const { docTheme, theme } = document.documentElement.dataset
+  const effective = docTheme ?? theme
+  return effective ? effective === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches
 }

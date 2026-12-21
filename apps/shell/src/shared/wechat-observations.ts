@@ -33,6 +33,7 @@ export interface WechatQuery {
 }
 export interface WechatMessage {
   sequence: number
+  itemId?: string
   messageId: string
   account: string
   conversation: string

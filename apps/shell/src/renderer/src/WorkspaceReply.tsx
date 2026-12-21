@@ -1,4 +1,3 @@
-import { useId, useState } from 'react'
 import { WorkspaceMarkdown } from './WorkspaceMarkdown'
 
 /** Extract a short lead locally. Never truncate the stored answer or re-request it. */
@@ -22,30 +21,18 @@ export function replyPreview(value: string) {
 
 export function WorkspaceReply({
   value,
-  zh,
-  showFull = false,
+  streaming = false,
 }: {
   value: string
-  zh: boolean
+  zh?: boolean
   showFull?: boolean
+  expandRequest?: number
+  streaming?: boolean
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const id = useId()
-  if (showFull || (value.length <= 260 && value.split('\n').length <= 6))
-    return <WorkspaceMarkdown value={value} />
   return (
-    <div className="agent-reply">
-      <div id={id}>
-        {expanded ? <WorkspaceMarkdown value={value} /> : <span>{replyPreview(value)}</span>}
-      </div>
-      <button
-        type="button"
-        aria-controls={id}
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-      >
-        {expanded ? (zh ? '收起全文' : 'Collapse') : zh ? '展开全文' : 'Show full answer'}
-      </button>
+    <div className={`agent-reply${streaming ? ' is-streaming' : ''}`}>
+      <WorkspaceMarkdown value={value} />
+      {streaming && <span className="agent-stream-caret" aria-hidden="true" />}
     </div>
   )
 }

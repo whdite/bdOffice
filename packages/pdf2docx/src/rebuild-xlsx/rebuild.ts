@@ -224,6 +224,22 @@ function planColumnSlots(
   pages: readonly IrPage[],
   boundsFor?: Map<TableBlock, number[]>,
 ): number[] {
+  // A caption offset must not introduce an empty worksheet column inside
+  // a regular data grid. Use the real cell boundaries for these pages.
+  const grids = pages.flatMap((p) => p.blocks.filter((b): b is TableBlock => b.kind === 'table'))
+  if (grids.length && grids.every((g) => g.regularGrid)) {
+    const boundaries = boundsFor?.get(grids[0]!) ?? tableBounds(grids[0]!)
+    if (
+      grids.every((g) => {
+        const other = boundsFor?.get(g) ?? tableBounds(g)
+        return (
+          other.length === boundaries.length &&
+          other.every((v, i) => Math.abs(v - boundaries[i]!) <= SLOT_TOL_PT)
+        )
+      })
+    )
+      return boundaries
+  }
   const xs: number[] = []
   for (const page of pages) {
     for (const block of page.blocks) {

@@ -4,7 +4,7 @@ The mobile application is a uni-app Vue interface hosted by a native Android con
 
 ## Current companion
 
-[Android 0.2.0](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) uses version code 200. Windows 1.3.1 reuses the signed APK from the 1.3.0 release. The current source adds messages for unverified results, output limits and interrupted responses. The unchanged APK may show a generic message for these cases.
+[Android 1.3.5](https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk) uses version code 10305. Update desktop and Android together. Scan the desktop pairing code on the same LAN without signing in. The official distribution also supports an account-based relay. Private cloud services are outside this source tree.
 
 ## Build
 

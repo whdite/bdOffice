@@ -178,7 +178,12 @@ export function useRibbonCollapse(
   const onTabsDoubleClick = useCallback(
     (e: MouseEvent) => {
       const btn = (e.target as Element | null)?.closest('button')
-      if (!btn || btn.classList.contains('qa-btn') || btn.classList.contains('ribbon-tab-file'))
+      if (
+        !btn ||
+        btn.classList.contains('qa-btn') ||
+        btn.classList.contains('ribbon-tab-file') ||
+        btn.classList.contains('ribbon-density-btn')
+      )
         return
       const before = pressHistory.current[0] ?? densityRef.current
       pressHistory.current = []
@@ -275,6 +280,75 @@ export function RibbonCollapseButton({ state, label }: { state: RibbonCollapse; 
     >
       <ChevronUp />
     </button>
+  )
+}
+
+function DensityIcon({ compact }: { compact: boolean }) {
+  return (
+    <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+      {compact ? (
+        <>
+          <rect x="1.5" y="2" width="11" height="3.2" rx="1" stroke="currentColor" strokeWidth="1.25" />
+          <rect x="1.5" y="7.5" width="11" height="4.5" rx="1" stroke="currentColor" strokeWidth="1.25" />
+        </>
+      ) : (
+        <>
+          <rect x="1.5" y="4.5" width="11" height="5" rx="1.2" stroke="currentColor" strokeWidth="1.25" />
+          <path d="M4.5 7h5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+        </>
+      )}
+    </svg>
+  )
+}
+
+/** Explicit right-aligned tab-row control to toggle compact ↔ full band density and collapse/expand. */
+export function RibbonDensityToggle({
+  state,
+  compactLabel,
+  fullLabel,
+  collapseLabel,
+  expandLabel,
+}: {
+  state: RibbonCollapse
+  compactLabel: string
+  fullLabel: string
+  collapseLabel: string
+  expandLabel: string
+}) {
+  const isCompact = state.density === 'compact'
+  const densityTip = isCompact
+    ? `${fullLabel} (${RIBBON_COMPACT_SHORTCUT})`
+    : `${compactLabel} (${RIBBON_COMPACT_SHORTCUT})`
+  const collapseTip = state.collapsed
+    ? `${expandLabel} (${RIBBON_TOGGLE_SHORTCUT})`
+    : `${collapseLabel} (${RIBBON_TOGGLE_SHORTCUT})`
+  return (
+    <div className="ribbon-density-group">
+      {state.compactEnabled && (
+        <button
+          type="button"
+          className={`ribbon-density-btn${isCompact ? ' active' : ''}`}
+          aria-pressed={isCompact}
+          aria-label={densityTip}
+          data-tip={densityTip}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={state.toggleCompact}
+        >
+          <DensityIcon compact={isCompact} />
+        </button>
+      )}
+      <button
+        type="button"
+        className="ribbon-density-btn"
+        aria-expanded={!state.collapsed}
+        aria-label={collapseTip}
+        data-tip={collapseTip}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={state.toggle}
+      >
+        {state.collapsed ? <ChevronDown /> : <ChevronUp />}
+      </button>
+    </div>
   )
 }
 

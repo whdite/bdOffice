@@ -7,8 +7,16 @@ export default defineConfig({
   // imported docs/sheets main modules are TS source with no build artifacts,
   // so externalizing them would break Node ESM resolution at runtime.
   main: {
+    // Retain function names and permission markers inspected by release tooling.
+    esbuild: {
+      minifyIdentifiers: false,
+      minifySyntax: false,
+      minifyWhitespace: true,
+      legalComments: 'eof',
+    },
     // node:sqlite is a Node 22+ builtin the bundler's builtin list may predate
     build: {
+      minify: 'esbuild',
       // These workspace packages export TypeScript source, including subpath exports.
       // electron-vite 5 externalizes production dependencies by default.
       externalizeDeps: {
@@ -43,6 +51,7 @@ export default defineConfig({
           // dedicated preload for the PDF password prompt window
           'pdf-password': resolve(__dirname, 'src/preload/pdf-password.ts'),
           'file-preview': resolve(__dirname, 'src/preload/file-preview.ts'),
+          'desktop-pet': resolve(__dirname, 'src/preload/desktop-pet.ts'),
         },
       },
     },
@@ -58,6 +67,7 @@ export default defineConfig({
           // PDF password prompt window (see src/main/pdf-password-dialog.ts)
           'pdf-password': resolve(__dirname, 'src/renderer/pdf-password.html'),
           'file-preview': resolve(__dirname, 'src/renderer/file-preview.html'),
+          'desktop-pet': resolve(__dirname, 'src/renderer/desktop-pet.html'),
         },
       },
     },

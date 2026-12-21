@@ -68,7 +68,16 @@ final class NativeQr {
                 Map<DecodeHintType, Object> hints = new EnumMap<>(DecodeHintType.class);
                 hints.put(DecodeHintType.POSSIBLE_FORMATS, Collections.singletonList(BarcodeFormat.QR_CODE));
                 hints.put(DecodeHintType.TRY_HARDER, Boolean.TRUE);
-                String text = new MultiFormatReader().decode(new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(width, height, pixels))), hints).getText();
+                BinaryBitmap frame = new BinaryBitmap(new HybridBinarizer(new RGBLuminanceSource(width, height, pixels)));
+                Result decoded;
+                try {
+                    decoded = new MultiFormatReader().decode(frame, hints);
+                } catch (NotFoundException miss) {
+                    // An exported QR graphic has no camera perspective or background.
+                    hints.put(DecodeHintType.PURE_BARCODE, Boolean.TRUE);
+                    decoded = new MultiFormatReader().decode(frame, hints);
+                }
+                final String text = decoded.getText();
                 activity.runOnUiThread(() -> finish(text, null));
             } catch (Exception e) { activity.runOnUiThread(() -> finish(null, "PAIRING_QR_NOT_FOUND")); }
             finally { if (bitmap != null) bitmap.recycle(); }

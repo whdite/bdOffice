@@ -1,3 +1,10 @@
+import {
+  settingsXml as readSettings,
+  wordPart,
+  relationshipPart,
+  documentGraph,
+  compatibilityMode as parseCompatibilityMode,
+} from './word-parts'
 import { drawingRelSizeOf } from './relative-size'
 import JSZip from 'jszip'
 import { isEastAsianLangTag } from './char-class'
@@ -16,12 +23,7 @@ import { equationNumberFields, mayHaveMathTypeNumbering } from './equation-numbe
 import { readMathPr, type MathLimits, type MathPr } from './math-pr'
 import { splitXmlChildren } from './generate'
 import { dropStoryOwnedRecords, readPropChangeXml, readTrackedChangeRecords } from './revision-xml'
-import {
-  NOTE_PART_PATH,
-  parseNoteSeparator,
-  parseNotesXml,
-  type NoteParagraphReader,
-} from './notes'
+import { parseNoteSeparator, parseNotesXml, type NoteParagraphReader } from './notes'
 import { scanBody, type BodyElement } from './scan'
 import { LINK_SOURCE_PREFIX, linkFieldRewrites, pictureLinkTarget } from './link-fields'
 import {
@@ -42,8 +44,8 @@ import { decodeSymbolText, symbolGlyph } from './symbol-fonts'
 import { readZoteroDocumentData } from './zotero-doc-props'
 import { emptyDocumentProperties, readDocumentProperties } from './doc-properties'
 import { computeListMarkerInfos, type ListItemRef } from './list-markers'
-import { FONT_TABLE_PART_PATH, parseFontTable, readEmbeddedFonts } from './font-table'
-import { DEFAULT_THEME_COLORS, THEME_PART_PATH, readThemeColors, readThemeFonts } from './theme'
+import { parseFontTable, readEmbeddedFonts } from './font-table'
+import { DEFAULT_THEME_COLORS, readThemeColors, readThemeFonts } from './theme'
 import {
   COMBINE_BRACKETS,
   PAGE_MARK,
@@ -201,7 +203,6 @@ import {
   type ResolvedAnchorPos,
 } from './parse-drawing-geometry'
 import {
-  IMAGE_RUN_CHILDREN,
   JC_ALIGN,
   MERGEFIELD_INSTR_RE,
   MERGE_RULE_INSTR_RE,
@@ -461,7 +462,7 @@ export async function parseDocx(
     }
   }
 
-  const rels = await parseRels(zip, docPath.replace(/([^/]+)$/, '_rels/$1.rels'))
+  const { rels } = await documentGraph(zip)
   const { formats: numFormats, defs: numbering, picBullets } = await parseNumbering(zip)
   await resolvePicBullets(zip, numbering, picBullets)
   const listStyles: ListStyleInfo[] = listStyleHeads.map((head) => ({
@@ -479,7 +480,7 @@ export async function parseDocx(
   const keyCustomizations = await readKeyCustomizations(zip).catch(() => undefined)
   // the same goes for the other docProps parts: a broken one is simply empty
   const properties = await readDocumentProperties(zip).catch(() => emptyDocumentProperties())
-  const fontTableFile = zip.file(FONT_TABLE_PART_PATH)
+  const fontTableFile = zip.file((await wordPart(zip, 'fontTable')).path)
   const fontTable = fontTableFile ? parseFontTable(await fontTableFile.async('string')) : []
   const embeddedFonts = await readEmbeddedFonts(zip, fontTable)
 
@@ -1494,16 +1495,20 @@ async function buildBlockOf(
     (detect.includes('<m:oMathPara') || plainText(detect).trim() === '')
   ) {
     const tokens = mathTokens(detect)
-    const omml = ommlFragmentsOf(detect).join('')
+    const formulas = ommlFragmentsOf(detect)
+    const omml = formulas.join('')
     // 2D MathML only for pure equations; an oMathPara paragraph that also has
     // plain runs keeps the flat token strip so the surrounding text stays visible
     const mathml = plainText(detect).trim() === '' ? ommlToMathML(omml, ctx.mathLimits) : ''
     const latex = omml ? ommlToLatex(omml) : null
     const pPr = /<w:pPr>[\s\S]*?<\/w:pPr>/.exec(xml)?.[0] ?? ''
     const styleId = tagAttr(pPr, 'w:pStyle', 'w:val')
-    const align = mathParaAlign(detect, pPr)
+    // Word and WPS centre a solitary oMath just like an oMathPara, even
+    // when w:jc is right. Keep its original OMML and apply display layout
+    // only in the view. Mixed text/equations stay inline.
+    const mathPara = detect.includes('<m:oMathPara') || formulas.length === 1
+    const align = mathParaAlign(detect, pPr, mathPara)
     const eff = resolveParagraphPropsXml(xml, resolverOf(ctx))
-    const mathPara = detect.includes('<m:oMathPara')
     const jcDefault = mathPara && tagAttr(detect, 'm:jc', 'm:val') === undefined
     const paraAlign = eff.align === 'center' || eff.align === 'right' ? eff.align : 'left'
     return {
@@ -2294,11 +2299,14 @@ function normalSizeHalfPoints(ctx: BuildContext): number {
   )
 }
 
-/** an oMathPara follows its m:jc (Word default centerGroup, emitted explicitly so the
- *  paragraph style's alignment cannot win); a bare math-only paragraph is inline maths
- *  in Word and follows the paragraph's own w:jc (default left) */
-function mathParaAlign(paragraphXml: string, pPr: string): FormulaDisplay['align'] {
-  if (paragraphXml.includes('<m:oMathPara')) {
+/** Display math follows m:jc or document defaults. Several inline equations
+ * on one line still use the surrounding paragraph alignment. */
+function mathParaAlign(
+  paragraphXml: string,
+  pPr: string,
+  display: boolean,
+): FormulaDisplay['align'] {
+  if (display) {
     const jc = tagAttr(paragraphXml, 'm:jc', 'm:val')
     return jc === 'left' || jc === 'right' || jc === 'center' ? jc : 'centerGroup'
   }
@@ -2442,6 +2450,7 @@ function foldEffectiveFormat(
     if (out.align === 'left' || out.align === 'right')
       out.align = out.align === 'left' ? 'right' : 'left'
   }
+  if (!eff.snapToGrid && out.snapToGrid === undefined) out.inheritedSnapToGrid = false
   const autoSpace = autoSpaceMode(eff.autoSpaceDE, eff.autoSpaceDN)
   if (autoSpace !== undefined && autoSpace !== true) out.autoSpace = autoSpace
   if (!eff.wordWrap && out.wordWrap === undefined) out.wordWrap = false
@@ -4533,8 +4542,8 @@ function extractParaFormat(
     if (sln !== undefined) format.suppressLineNumbers = sln
   }
   unresolvedFlags(pPr, format)
-  // snapToGrid: default ON; only store when explicitly set to OFF
-  if (onOffOf(pPr, 'w:snapToGrid') === false) format.snapToGrid = false
+  const snap = onOffOf(pPr, 'w:snapToGrid')
+  if (snap !== undefined) format.snapToGrid = snap
   // widowControl: Word default is ON; tri-state so an explicit on overrides a
   // style chain that turns it off
   const wc = onOffOf(pPr, 'w:widowControl')
@@ -5294,15 +5303,9 @@ function extractRuns(
         else pendingRefIds.push(id)
       }
     }
-    // Run.image is singular: a run carrying several drawings/picts must split
-    // into one run per picture, or every picture past the first is dropped —
-    // and permanently lost from the file once the paragraph is edited
-    const nodes = (
-      withImages &&
-      childrenOf(node).filter((c) => IMAGE_RUN_CHILDREN.has(nameOf(c) ?? '')).length > 1
-        ? splitImageRun(node)
-        : [node]
-    ).flatMap(splitSymRun)
+    // Keep text, symbols and drawings in their original order, including
+    // a single picture followed by text in the same producer run.
+    const nodes = (withImages ? splitImageRun(node) : [node]).flatMap(splitSymRun)
     for (const part of nodes) {
       const run = buildRun(
         part,
@@ -5927,7 +5930,6 @@ function buildRun(
   }
   return run
 }
-
 
 /** shadow mode: extractRun's former direct rPr reader for the keys the resolver now owns */
 function legacyDirectRunFormat(
@@ -7428,20 +7430,6 @@ async function hfTableMedia(
   return out.size > 0 ? out : undefined
 }
 
-/** settings.xml compatSetting compatibilityMode (0 when absent = legacy layout) */
-async function parseCompatibilityMode(zip: JSZip): Promise<number> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return 0
-  const xml = await file.async('string')
-  // attribute order is generator-specific (w:val may precede w:name)
-  for (const tag of xml.match(/<w:compatSetting\b[^>]*>/g) ?? []) {
-    if (!/\sw:name="compatibilityMode"/.test(tag)) continue
-    const val = /\sw:val="(\d+)"/.exec(tag)
-    if (val) return parseInt(val[1], 10)
-  }
-  return 0
-}
-
 /** settings.xml w:autoHyphenation + w:defaultTabStop (absent = Word's 720 twips) */
 function readKinsokuCustom(xml: string): KinsokuCustom | undefined {
   const read = (name: string) => {
@@ -7502,9 +7490,8 @@ async function parseLayoutSettings(zip: JSZip): Promise<{
   trackBottomHyphenation?: boolean
   mathPr?: MathPr
 }> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return {}
-  const xml = await file.async('string')
+  const xml = await readSettings(zip)
+  if (!xml) return {}
   const compatOn = (name: string) =>
     (xml.match(/<w:compatSetting\b[^>]*>/g) ?? []).some(
       (tag) => tag.includes(` w:name="${name}"`) && /\sw:val="(?:1|true|on)"/.test(tag),
@@ -7562,7 +7549,7 @@ async function parseNoteProps(
   endnoteProps?: NoteProps
   settingsNoteProps: { footnote?: NoteProps; endnote?: NoteProps }
 }> {
-  const settingsXml = (await zip.file('word/settings.xml')?.async('string')) ?? ''
+  const settingsXml = await readSettings(zip)
   // a tracked w:sectPrChange embeds the previous sectPr after the live one
   const bodyXml = documentXml.replace(/<w:sectPrChange\b[\s\S]*?<\/w:sectPrChange>/g, '')
   const at = bodyXml.lastIndexOf('<w:sectPr')
@@ -7687,15 +7674,15 @@ const MAIL_MERGE_MAIN_TYPES: readonly MailMergeMainType[] = [
 
 /** settings.xml w:mailMerge w:mainDocumentType, when the document is a mail-merge main document */
 async function parseMailMergeMainType(zip: JSZip): Promise<MailMergeMainType | undefined> {
-  const xml = (await zip.file('word/settings.xml')?.async('string')) ?? ''
+  const xml = await readSettings(zip)
   const val = /<w:mailMerge[\s>][\s\S]*?<w:mainDocumentType\b[^>]*\bw:val="([^"]*)"/.exec(xml)?.[1]
   return MAIL_MERGE_MAIN_TYPES.find((type) => type === val)
 }
 
 async function parseSettingsFlag(zip: JSZip, tag: string): Promise<boolean> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return false
-  return xmlFlagOn(await file.async('string'), tag)
+  const xml = await readSettings(zip)
+  if (!xml) return false
+  return xmlFlagOn(xml, tag)
 }
 
 /** A complex field in the part XML: its own span, its own instruction text and
@@ -7974,8 +7961,14 @@ async function readHeaderFooterPart(
       : typed
   if (!ref) return null
   const rId = hfReferenceRId(ref)
-  const target = rId ? rels.get(rId)?.target : undefined
-  if (!target) return null
+  const relation = rId ? rels.get(rId) : undefined
+  if (
+    !relation ||
+    relation.targetMode?.toLowerCase() === 'external' ||
+    !relation.type.endsWith('/' + kind)
+  )
+    return null
+  const target = relation.target
   const path = resolveRelationshipTargetPath(sourcePath, target)
   if (!path) return null
   const file = zip.file(path)
@@ -8013,7 +8006,7 @@ async function parseAllHfParts(
       : rel.type.endsWith('/footer')
         ? 'footer'
         : null
-    if (!kind) continue
+    if (!kind || rel.targetMode?.toLowerCase() === 'external') continue
     const path = resolveRelationshipTargetPath(sourcePath, rel.target)
     if (!path) continue
     const file = zip.file(path)
@@ -8801,7 +8794,7 @@ async function parseNotesPart(
   kind: 'footnote' | 'endnote',
   ctx: BuildContext,
 ): Promise<{ notes: NoteInfo[]; separator?: NoteSeparator }> {
-  const file = zip.file(NOTE_PART_PATH[kind])
+  const file = zip.file((await wordPart(zip, kind === 'footnote' ? 'footnotes' : 'endnotes')).path)
   if (!file) return { notes: [] }
   const xml = await file.async('string')
   const read = noteParagraphReader(ctx)
@@ -8899,7 +8892,7 @@ async function parseTheme(
   // no theme part: Word still resolves schemeClr/themeColor references
   // against the built-in Office palette, so a missing part must not null out
   // the color context (themeless docx4j/mc test docs, sample real_run2 09/10)
-  const file = zip.file(THEME_PART_PATH)
+  const file = zip.file((await wordPart(zip, 'theme')).path)
   if (!file) return { fonts: null, colors: { ...DEFAULT_THEME_COLORS } }
   const xml = await file.async('string')
   const fonts = readThemeFonts(xml)
@@ -8913,9 +8906,9 @@ async function parseTheme(
 
 /** settings.xml w:themeFontLang w:eastAsia / w:bidi */
 async function readThemeFontLang(zip: JSZip): Promise<{ eaLang?: string; bidiLang?: string }> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return {}
-  const tag = /<w:themeFontLang\b[^>]*>/.exec(await file.async('string'))?.[0]
+  const xml = await readSettings(zip)
+  if (!xml) return {}
+  const tag = /<w:themeFontLang\b[^>]*>/.exec(xml)?.[0]
   if (!tag) return {}
   return {
     eaLang: /\bw:eastAsia="([^"]+)"/.exec(tag)?.[1],
@@ -9517,10 +9510,11 @@ async function resolvePicBullets(
   picBullets: Map<number, string>,
 ): Promise<void> {
   if (picBullets.size === 0) return
-  const rels = await parseRels(zip, 'word/_rels/numbering.xml.rels')
+  const numberingPart = await wordPart(zip, 'numbering')
+  const rels = await parseRels(zip, relationshipPart(numberingPart.path))
   const srcById = new Map<number, string>()
   for (const [id, rId] of picBullets) {
-    const src = await mediaDataUrl(zip, rels, rId, 'word/numbering.xml')
+    const src = await mediaDataUrl(zip, rels, rId, numberingPart.path)
     if (src) srcById.set(id, src)
   }
   for (const def of numbering.values()) {

@@ -848,7 +848,16 @@
   border-radius: 9px;
   box-shadow: var(--shadow-pill);
 }
+.app-frame :is(.desk-tour, .set-dialog) .set-runtime-card .set-runtime-mark {
+  align-self: start;
+  margin: 2px 0 0;
+  display: grid;
+  place-items: center;
+}
 .app-frame :is(.desk-tour, .set-dialog) .set-runtime-mark .set-provider-logo {
+  display: grid;
+  place-items: center;
+  margin: 0;
   width: 20px;
   height: 20px;
   color: inherit;

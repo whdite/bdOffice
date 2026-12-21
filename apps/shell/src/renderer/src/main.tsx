@@ -36,7 +36,7 @@ void Promise.all([
   window.aiOffice.getTheme().catch(() => 'system' as const),
   window.aiOffice
     .desktopPresentation()
-    .catch(() => ({ palette: 'ocean' as const, showRelease: false, version: '' })),
+    .catch(() => ({ palette: 'ink' as const, showRelease: false, version: '' })),
 ]).then(([lang, onboardingSeen, theme, desktop]) => {
   document.documentElement.dataset.desktopPalette = desktop.palette
   document.documentElement.lang = htmlLang(lang)

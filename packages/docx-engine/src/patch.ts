@@ -23,7 +23,6 @@ import {
 } from './generate'
 import {
   NOTE_CONTENT_TYPE,
-  NOTE_PART_PATH,
   NOTE_REL_TYPE,
   buildNotesXml,
   rootAttributes,
@@ -36,6 +35,7 @@ import {
   stripInkRuns,
 } from './ink'
 import { resolveRelationshipTargetPath } from './parse-package'
+import { settingsXml as readSettings, wordPart, relationshipPart, partTarget } from './word-parts'
 import {
   applyRemoveParts,
   planRemoveParts,
@@ -88,13 +88,7 @@ import {
   findSourcesPart,
   type CitationStyleId,
 } from './sources'
-import {
-  THEME_CONTENT_TYPE,
-  THEME_PART_PATH,
-  THEME_REL_TYPE,
-  editedThemeXml,
-  type ThemeFormat,
-} from './theme'
+import { THEME_CONTENT_TYPE, THEME_REL_TYPE, editedThemeXml, type ThemeFormat } from './theme'
 import {
   buildChartPartXml,
   buildChartWorkbookXlsxBase64,
@@ -1224,7 +1218,7 @@ export async function saveDocx(
       newRels.push({
         rId,
         type: IMAGE_REL_TYPE,
-        target: mediaPath.replace(/^word\//, ''),
+        target: partTarget(docPath, mediaPath),
         external: false,
       })
       mediaRelByContent.set(contentKey, rId)
@@ -1256,7 +1250,7 @@ export async function saveDocx(
       newRels.push({
         rId,
         type: IMAGE_REL_TYPE,
-        target: mediaPath.replace(/^word\//, ''),
+        target: partTarget(docPath, mediaPath),
         external: false,
       })
       svgRelByContent.set(svgBase64, rId)
@@ -1463,7 +1457,7 @@ export async function saveDocx(
     newRels.push({
       rId,
       type: IMAGE_REL_TYPE,
-      target: mediaPath.replace(/^word\//, ''),
+      target: partTarget(docPath, mediaPath),
       external: false,
     })
     newMedia.push({ path: mediaPath, base64: ink.base64 })
@@ -1479,7 +1473,7 @@ export async function saveDocx(
     for (const tag of relsXml.match(RELATIONSHIP_TAG) ?? []) {
       const id = RELATIONSHIP_ID.exec(tag)?.[2]
       const target = RELATIONSHIP_TARGET.exec(tag)?.[2]
-      if (id && target) relTargets.set(id, target)
+      if (id && target && !/\bTargetMode\s*=\s*["']External["']/i.test(tag)) relTargets.set(id, target)
     }
   }
   const hfParts: Array<{ path: string; xml: string }> = []
@@ -1487,7 +1481,7 @@ export async function saveDocx(
   const hfOverrides: string[] = []
   /** Relationships of new/edited header and footer parts. */
   const hfRelsOut = new Map<string, string>()
-  const hfRelsPath = (path: string) => path.replace(/([^/]+)$/, '_rels/$1.rels')
+  const hfRelsPath = relationshipPart
   const hfPartPath = (id: string | undefined) => {
     const target = id ? relTargets.get(id) : undefined
     return target ? resolveRelationshipTargetPath(docPath, target) : null
@@ -1551,7 +1545,7 @@ export async function saveDocx(
     originalXml: string | null,
   ): Promise<string | undefined> => {
     if (watermark === undefined) return undefined
-    const relsPath = partPath.replace(/^word\/([^/]+)$/, 'word/_rels/$1.rels')
+    const relsPath = relationshipPart(partPath)
     const relsFile = zip.file(relsPath)
     let relsXml =
       (await relsFile?.async('string')) ??
@@ -1575,7 +1569,7 @@ export async function saveDocx(
       const rId = nextFreeRelId(relsXml)
       relsXml = relsXml.replace(
         '</Relationships>',
-        `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${mediaPath.replace(/^word\//, '')}"/></Relationships>`,
+        `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${partTarget(partPath, mediaPath)}"/></Relationships>`,
       )
       relsChanged = true
       xml = pictureWatermarkParagraphXml(watermark, rId, marginBoxPt)
@@ -1766,7 +1760,10 @@ export async function saveDocx(
 
   // ---- numbering: append numbering definitions (create the part from the blank
   // template when missing) ----
-  const numberingPath = 'word/numbering.xml'
+  const numberingPart = await wordPart(zip, 'numbering')
+  const numberingPath = numberingPart.path
+  const stylesPart = await wordPart(zip, 'styles')
+  const stylesPath = stylesPart.path
   const styleNums = options.numbering?.styleNums ?? []
   const styleDefs = options.numbering?.styleDefs ?? []
   const removedListStyles = options.numbering?.removedStyles ?? []
@@ -1787,12 +1784,13 @@ export async function saveDocx(
     if (xml === null) {
       xml = BLANK_NUMBERING_XML
       numberingIsNew = true
-      newRels.push({
-        rId: `rId${nextRelNum++}`,
-        type: NUMBERING_REL_TYPE,
-        target: 'numbering.xml',
-        external: false,
-      })
+      if (!numberingPart.linked)
+        newRels.push({
+          rId: `rId${nextRelNum++}`,
+          type: NUMBERING_REL_TYPE,
+          target: numberingPart.target,
+          external: false,
+        })
     }
     // New abstractNum ids are assigned by the engine (the App only ever sees abstracts
     // referenced by a w:num)
@@ -1811,7 +1809,7 @@ export async function saveDocx(
       numXmls.push(`<w:num w:numId="${def.numId}"><w:abstractNumId w:val="${absId}"/></w:num>`)
     }
     if (styleNums.length > 0 || styleDefs.length > 0) {
-      const stylesXml = (await zip.file('word/styles.xml')?.async('string')) ?? ''
+      const stylesXml = (await zip.file(stylesPath)?.async('string')) ?? ''
       const defined = new Set<string>()
       const defineStyle = (
         styleId: string,
@@ -1852,7 +1850,7 @@ export async function saveDocx(
       xml = replaceAbstractNumLevel(xml, edit.abstractNumId, edit.ilvl, edit.level)
     }
     if ((options.numbering?.picBullets?.length ?? 0) > 0) {
-      const relsPath = 'word/_rels/numbering.xml.rels'
+      const relsPath = relationshipPart(numberingPath)
       const relsFile = zip.file(relsPath)
       let relsXml = relsFile
         ? await relsFile.async('string')
@@ -1866,7 +1864,7 @@ export async function saveDocx(
         const rId = `rId${relNum++}`
         relsXml = relsXml.replace(
           '</Relationships>',
-          `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${escapeXmlAttr(mediaPath.replace(/^word\//, ''))}"/></Relationships>`,
+          `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${partTarget(numberingPath, mediaPath)}"/></Relationships>`,
         )
         picXmls.push(numPicBulletXml(pic.id, rId))
       }
@@ -1894,7 +1892,6 @@ export async function saveDocx(
   }
 
   // ---- styles: surgical upsert of word/styles.xml (create/modify styles) ----
-  const stylesPath = 'word/styles.xml'
   let stylesXmlOut: string | null = null
   let stylesIsNew = false
   const removedStyleIds: string[] = []
@@ -1907,12 +1904,13 @@ export async function saveDocx(
     const file = zip.file(stylesPath)
     if (!file) {
       stylesIsNew = true
-      newRels.push({
-        rId: `rId${nextRelNum++}`,
-        type: STYLES_REL_TYPE,
-        target: 'styles.xml',
-        external: false,
-      })
+      if (!stylesPart.linked)
+        newRels.push({
+          rId: `rId${nextRelNum++}`,
+          type: STYLES_REL_TYPE,
+          target: stylesPart.target,
+          external: false,
+        })
     }
     let xml = file
       ? await file.async('string')
@@ -1929,7 +1927,9 @@ export async function saveDocx(
   }
 
   // ---- comments: regenerate word/comments.xml from the full desired list ----
-  const commentsPath = 'word/comments.xml'
+  const commentsPart = await wordPart(zip, 'comments')
+  const commentsPath = commentsPart.path
+  const commentsRelsPath = relationshipPart(commentsPath)
   const commentsExtPath = 'word/commentsExtended.xml'
   let commentsXml: string | null = null
   let commentsIsNew = false
@@ -1964,7 +1964,7 @@ export async function saveDocx(
     const keptImageRuns = new Map<string, string>()
     const originalCommentsXml = commentsFile ? await commentsFile.async('string') : null
     if (originalCommentsXml) {
-      const origRelsFile = zip.file('word/_rels/comments.xml.rels')
+      const origRelsFile = zip.file(commentsRelsPath)
       const origRels = origRelsFile ? await origRelsFile.async('string') : null
       for (const m of originalCommentsXml.match(/<w:comment\s[^>]*>[\s\S]*?<\/w:comment>/g) ?? []) {
         const id = /w:id="([^"]+)"/.exec(m)?.[1]
@@ -1975,14 +1975,17 @@ export async function saveDocx(
             ? new RegExp(`<Relationship\\b[^>]*Id="${blipRel}"[^>]*/>`).exec(origRels)?.[0]
             : undefined
         const target = rel ? /Target="([^"]+)"/.exec(rel)?.[1] : undefined
-        const mediaFile = target ? zip.file(`word/${target.replace(/^\/?(?:word\/)?/, '')}`) : null
+        const part =
+          target && !/\bTargetMode\s*=\s*["']External["']/i.test(rel ?? '')
+            ? resolveRelationshipTargetPath(commentsPath, target)
+            : null
+        const mediaFile = part ? zip.file(part) : null
         originalImageBytesOf.set(id, mediaFile ? await mediaFile.async('base64') : null)
         const drawing = /<w:drawing>[\s\S]*?<\/w:drawing>/.exec(m)?.[0]
         if (drawing) keptImageRuns.set(id, `<w:r>${drawing}</w:r>`)
       }
     }
     if (imageComments.length > 0) {
-      const commentsRelsPath = 'word/_rels/comments.xml.rels'
       const relsFile = zip.file(commentsRelsPath)
       const relsXml: string | null = relsFile ? await relsFile.async('string') : null
       if (!relsXml) commentsRelsIsNew = true
@@ -1998,7 +2001,7 @@ export async function saveDocx(
         usedExtensions.add(IMAGE_EXT[image.mime])
         const rId = `rId${++relSeq}`
         added.push(
-          `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${mediaPath.replace(/^word\//, '')}"/>`,
+          `<Relationship Id="${rId}" Type="${IMAGE_REL_TYPE}" Target="${partTarget(commentsPath, mediaPath)}"/>`,
         )
         const drawing = inlinePictureDrawingXml({
           rId,
@@ -2021,12 +2024,13 @@ export async function saveDocx(
     )
     if (!zip.file(commentsPath)) {
       commentsIsNew = true
-      newRels.push({
-        rId: `rId${nextRelNum++}`,
-        type: COMMENTS_REL_TYPE,
-        target: 'comments.xml',
-        external: false,
-      })
+      if (!commentsPart.linked)
+        newRels.push({
+          rId: `rId${nextRelNum++}`,
+          type: COMMENTS_REL_TYPE,
+          target: commentsPart.target,
+          external: false,
+        })
     }
     // Regenerate commentsExtended.xml in step when replies/resolved flags exist, or the
     // part already exists
@@ -2051,15 +2055,16 @@ export async function saveDocx(
   const notesParts: Array<{ path: string; xml: string; isNew: boolean; kind: NoteKind }> = []
   const planNotes = async (kind: NoteKind, notes: NoteInfo[] | undefined) => {
     if (!notes) return
-    const path = NOTE_PART_PATH[kind]
+    const part = await wordPart(zip, kind === 'footnote' ? 'footnotes' : 'endnotes')
+    const path = part.path
     const file = zip.file(path)
     const originalXml = file ? await file.async('string') : null
     const otherXml = notes.some((n) => n.origin && n.origin.kind !== kind)
       ? ((await zip
-          .file(NOTE_PART_PATH[kind === 'footnote' ? 'endnote' : 'footnote'])
+          .file((await wordPart(zip, kind === 'footnote' ? 'endnotes' : 'footnotes')).path)
           ?.async('string')) ?? null)
       : null
-    const stylesXml = otherXml ? ((await zip.file('word/styles.xml')?.async('string')) ?? '') : ''
+    const stylesXml = otherXml ? ((await zip.file(stylesPath)?.async('string')) ?? '') : ''
     const styleIds = new Set([...stylesXml.matchAll(/w:styleId="([^"]+)"/g)].map((m) => m[1]))
     notesParts.push({
       path,
@@ -2067,11 +2072,11 @@ export async function saveDocx(
       isNew: !file,
       kind,
     })
-    if (!file) {
+    if (!file && !part.linked) {
       newRels.push({
         rId: `rId${nextRelNum++}`,
         type: NOTE_REL_TYPE[kind],
-        target: path.replace(/^word\//, ''),
+        target: part.target,
         external: false,
       })
     }
@@ -2111,8 +2116,10 @@ export async function saveDocx(
 
   // ---- theme fonts / colors: patch or create word/theme/theme1.xml ----
   let themePart: { xml: string; isNew: boolean } | null = null
+  const themeSource = await wordPart(zip, 'theme')
+  const themePath = themeSource.path
   if (options.themeFonts || options.themeColors || options.themeFormat) {
-    const themeFile = zip.file(THEME_PART_PATH)
+    const themeFile = zip.file(themePath)
     themePart = {
       xml: editedThemeXml(await themeFile?.async('string'), {
         fonts: options.themeFonts,
@@ -2122,12 +2129,13 @@ export async function saveDocx(
       isNew: !themeFile,
     }
     if (!themeFile) {
-      newRels.push({
-        rId: `rId${nextRelNum++}`,
-        type: THEME_REL_TYPE,
-        target: 'theme/theme1.xml',
-        external: false,
-      })
+      if (!themeSource.linked)
+        newRels.push({
+          rId: `rId${nextRelNum++}`,
+          type: THEME_REL_TYPE,
+          target: themeSource.target,
+          external: false,
+        })
     }
   }
 
@@ -2704,7 +2712,8 @@ export async function saveDocx(
     newDocumentXml = ignorePrefix(newDocumentXml, 'w15')
   newDocumentXml = bindUnboundPrefixes(newDocumentXml)
 
-  const settingsPath = 'word/settings.xml'
+  const settingsPart = await wordPart(zip, 'settings')
+  const settingsPath = settingsPart.path
   let settingsXml: string | null = null
   let settingsIsNew = false
   if (
@@ -2733,20 +2742,33 @@ export async function saveDocx(
     const file = zip.file(settingsPath)
     let xml: string
     let touched = false
+    let defaultWordNamespace = false
     if (file) {
-      xml = await file.async('string')
+      const normalized = await readSettings(zip)
+      if (!normalized) throw new Error('Cannot edit an invalid Word settings part')
+      const original = await file.async('string')
+      defaultWordNamespace =
+        /<settings[\s/>]/.test(original) &&
+        /xmlns\s*=\s*["']http:\/\/schemas.openxmlformats.org\/wordprocessingml\/2006\/main["']/.test(
+          original,
+        )
+      // Already canonical Word names can be patched without renaming math prefixes.
+      const editable =
+        /<w:settings[\s/>]/.test(original) && !/=\s*'/.test(original) ? original : normalized
+      xml = editable.replace(/<w:settings\b([^>]*)\/\s*>/, '<w:settings$1></w:settings>')
     } else {
       xml =
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n' +
         '<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:settings>'
       settingsIsNew = true
       touched = true
-      newRels.push({
-        rId: `rId${nextRelNum++}`,
-        type: SETTINGS_REL_TYPE,
-        target: 'settings.xml',
-        external: false,
-      })
+      if (!settingsPart.linked)
+        newRels.push({
+          rId: `rId${nextRelNum++}`,
+          type: SETTINGS_REL_TYPE,
+          target: settingsPart.target,
+          external: false,
+        })
     }
     // Word only renders w:background when settings.xml opts in.
     if (options.pageColor && !xml.includes('<w:displayBackgroundShape')) {
@@ -2889,7 +2911,10 @@ export async function saveDocx(
         touched = true
       }
     }
-    if (touched) settingsXml = xml
+    if (touched) {
+      // In a default namespace only elements lose their prefix; attributes must keep w:.
+      settingsXml = defaultWordNamespace ? xml.replace(/(<\/?)(?:w:)(?=[A-Za-z_])/g, '$1') : xml
+    }
   }
 
   let relsChanged = false
@@ -2900,7 +2925,9 @@ export async function saveDocx(
           `<Relationship Id="${escapeXmlAttr(r.rId)}" Type="${r.type}" Target="${escapeXmlAttr(r.target)}"${r.external ? ' TargetMode="External"' : ''}/>`,
       )
       .join('')
-    relsXml = relsXml.replace('</Relationships>', () => `${inserts}</Relationships>`)
+    relsXml = relsXml
+      .replace(/<Relationships\b([^>]*)\/\s*>/, '<Relationships$1></Relationships>')
+      .replace('</Relationships>', () => `${inserts}</Relationships>`)
     relsChanged = true
   }
 
@@ -2950,7 +2977,7 @@ export async function saveDocx(
       }
       if (commentsIsNew) {
         addOverride(
-          '/word/comments.xml',
+          `/${commentsPath}`,
           'application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml',
         )
       }
@@ -2962,19 +2989,19 @@ export async function saveDocx(
       }
       if (settingsIsNew) {
         addOverride(
-          '/word/settings.xml',
+          `/${settingsPath}`,
           'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml',
         )
       }
       if (numberingIsNew) {
         addOverride(
-          '/word/numbering.xml',
+          `/${numberingPath}`,
           'application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml',
         )
       }
       if (stylesIsNew) {
         addOverride(
-          '/word/styles.xml',
+          `/${stylesPath}`,
           'application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml',
         )
       }
@@ -2989,7 +3016,7 @@ export async function saveDocx(
           'application/vnd.openxmlformats-officedocument.customXmlProperties+xml',
         )
       }
-      if (themePart?.isNew) addOverride(`/${THEME_PART_PATH}`, THEME_CONTENT_TYPE)
+      if (themePart?.isNew) addOverride(`/${themePath}`, THEME_CONTENT_TYPE)
       if (keysPart?.isNew) addOverride(`/${keysPart.path}`, KEY_CUSTOMIZATIONS_CONTENT_TYPE)
       if (customPropertiesIsNew) {
         addOverride(`/${CUSTOM_PROPERTIES_PATH}`, CUSTOM_PROPERTIES_CONTENT_TYPE)
@@ -3038,7 +3065,7 @@ export async function saveDocx(
       out.file(name, commentsXml, { date: entry.date })
     } else if (name === commentsExtPath && commentsExtXml !== null) {
       out.file(name, commentsExtXml, { date: entry.date })
-    } else if (name === 'word/_rels/comments.xml.rels' && commentsRelsXml !== null) {
+    } else if (name === commentsRelsPath && commentsRelsXml !== null) {
       out.file(name, commentsRelsXml, { date: entry.date })
     } else if (name === numberingPath && numberingXmlOut !== null) {
       out.file(name, numberingXmlOut, { date: entry.date })
@@ -3050,7 +3077,7 @@ export async function saveDocx(
       out.file(name, notesParts.find((p) => p.path === name)!.xml, { date: entry.date })
     } else if (sourcesPart && name === sourcesPart.path) {
       out.file(name, sourcesPart.xml, { date: entry.date })
-    } else if (themePart && name === THEME_PART_PATH) {
+    } else if (themePart && name === themePath) {
       out.file(name, themePart.xml, { date: entry.date })
     } else if (keysPart && name === keysPart.path) {
       out.file(name, keysPart.xml, { date: entry.date })
@@ -3085,7 +3112,7 @@ export async function saveDocx(
     out.file(commentsExtPath, commentsExtXml)
   }
   if (commentsRelsIsNew && commentsRelsXml !== null) {
-    out.file('word/_rels/comments.xml.rels', commentsRelsXml)
+    out.file(commentsRelsPath, commentsRelsXml)
   }
   if (numberingIsNew && numberingXmlOut !== null) {
     out.file(numberingPath, numberingXmlOut)
@@ -3124,7 +3151,7 @@ export async function saveDocx(
     )
   }
   if (themePart?.isNew) {
-    out.file(THEME_PART_PATH, themePart.xml)
+    out.file(themePath, themePart.xml)
   }
   if (keysPart?.isNew) out.file(keysPart.path, keysPart.xml)
   if (customPropertiesIsNew && customPropertiesXml !== null) {

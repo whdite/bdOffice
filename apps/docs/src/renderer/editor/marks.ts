@@ -808,10 +808,17 @@ export const TextStyleMark = Mark.create({
     const charSpacingTwips = mark.attrs.charSpacingTwips ?? tbl?.charSpacingTwips
     const spacingPt = charSpacingTwips ? Number(charSpacingTwips) / 20 : 0
     const scaleEm = mark.attrs.charScaleEm ? Number(mark.attrs.charScaleEm) : 0
-    if (spacingPt && scaleEm) styles.push(`letter-spacing:calc(${spacingPt}pt + ${scaleEm}em)`)
-    else if (spacingPt) styles.push(`letter-spacing:${spacingPt}pt`)
-    else if (scaleEm) styles.push(`letter-spacing:${scaleEm}em`)
-    else if (charSpacingTwips === 0) styles.push('letter-spacing:0')
+    if (spacingPt || scaleEm || charSpacingTwips === 0) {
+      const tracking =
+        spacingPt && scaleEm
+          ? `calc(${spacingPt}pt + ${scaleEm}em)`
+          : scaleEm
+            ? `${scaleEm}em`
+            : `${spacingPt}pt`
+      // An explicit w:spacing takes precedence over character-grid tracking,
+      // even when correcting a full-width glyph's rasterized advance.
+      styles.push(`letter-spacing:${tracking}`, `--doc-run-tracking:${tracking}`)
+    }
     if (mark.attrs.kern != null) styles.push(`font-kerning:${mark.attrs.kern ? 'normal' : 'none'}`)
     const shading = (mark.attrs.shadingDisplay ?? mark.attrs.shading) as string | null
     // shading first: when both are set the later highlight declaration wins (Word behavior)

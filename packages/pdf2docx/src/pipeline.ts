@@ -19,7 +19,7 @@ import {
 import type { ExtractedPage, PdfiumModule } from './extract'
 import type { IrPage, PageBlock, PageRender, TextBlock } from './ir'
 import { coverageRatio, type Rect } from './geometry'
-import { tryOcrScannedPage, type OcrEngine } from './ocr'
+import { ocrReviewFields, tryOcrScannedPage, type OcrEngine } from './ocr'
 
 export interface ConvertOptions {
   /** initialized @embedpdf/pdfium module (see package header comment) */
@@ -372,7 +372,12 @@ export function extractIrDocument(pdf: Uint8Array, opts: ConvertOptions): IrDocu
           const recovered = tryOcrScannedPage(extracted, opts.ocr, hiRender, listSeq)
           if (recovered) {
             page = recovered.page
-            ocrConfidence = recovered.confidence
+            ocrConfidence = recovered.unscored ? undefined : recovered.confidence
+            const review = ocrReviewFields(recovered.text)
+            if (review.length)
+              warnings.push(
+                `page ${i + 1}: OCR fields requiring verification: ${review.join(', ')}`,
+              )
           }
         }
 
@@ -468,9 +473,11 @@ export function extractIrDocument(pdf: Uint8Array, opts: ConvertOptions): IrDocu
 
         if (page.ocrRecovered) {
           warnings.push(
-            `page ${i + 1}: scanned page, text recovered via local OCR (confidence ${(
-              ocrConfidence ?? 0
-            ).toFixed(2)})`,
+            `page ${i + 1}: scanned page, text recovered via local OCR` +
+              (ocrConfidence === undefined
+                ? ' (confidence unavailable)'
+                : ` (confidence ${ocrConfidence.toFixed(2)})`) +
+              '. Verify amounts, dates, identifiers and checkbox values against the original image.',
           )
         } else if (page.scanned) {
           warnings.push(`page ${i + 1}: scanned page, exported as full-page image`)

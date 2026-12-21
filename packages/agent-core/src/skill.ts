@@ -52,7 +52,7 @@ export interface AgentSkill {
   verifyResponse?(
     finalText: string,
     executed: readonly ExecutedToolCall[],
-  ): string | { correction: string; fallback: string } | null
+  ): string | { correction: string; fallback: string; required?: boolean } | null
 }
 
 /**

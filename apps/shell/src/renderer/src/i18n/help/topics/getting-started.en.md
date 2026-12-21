@@ -10,6 +10,7 @@ The window has three parts:
 - **Content area**: the editor (or Home) belonging to the active tab.
 - **Menu bar**: in the system menu bar on macOS, at the window top on Windows/Linux. File/Edit/View menus switch to match the active editor.
 - **Interface scale**: **View ▸ Interface Zoom In / Interface Zoom Out / Reset Interface Zoom** scales the whole window between 80% and 150% (⌘⌃= / ⌘⌃- / ⌘⌃0 on macOS; ctrl+alt+= / ctrl+alt+- / ctrl+alt+0 elsewhere).
+- **Ribbon density & folding**: Docs, Sheets, Slides and PDF share a compact/classic ribbon toggle and fold button on the right of the tab strip, remembered per editor.
 
 ## Creating a document
 
@@ -86,5 +87,11 @@ That leaves ⌥⌘D free for BigDogOffice to use on macOS, if a future command w
 
 - Where files live: [The Home screen](help://home-screen).
 - Managing many open files: [Tabs and window management](help://tabs-and-windows).
-- Having the AI do the work: [The AI assistant panel](help://ai-panel).
-- Language, theme, default apps: [Settings, language, theme and MCP integrations](help://settings-integrations).
+- Multi-file chats and drag gestures: [AI BigDog sessions & workspace files](help://workspace-files).
+- Always-on desktop companion: [Desktop companion (BigDog Pet)](help://desktop-pet).
+- Tasks, WeChat intake and delivery: [BigDog Bot: tasks, WeChat intake & delivery](help://bot).
+- Document-scoped editor assistants: [The AI assistant panel](help://ai-panel).
+- Download, share and co-edit with friends anywhere: [Personal cloud space: download, share & co-edit](help://cloud-space).
+- Office / WPS compatibility and export: [Cross-app compatibility & WPS export](help://wps-export).
+- Phone pairing across networks: [Android mobile collaboration](help://mobile).
+- Language, theme, default apps and MCP: [Settings, language, theme and MCP integrations](help://settings-integrations).

@@ -66,7 +66,7 @@ import {
 import { CliError, EXIT } from '../result'
 import { readImageSource } from './image-source'
 import { imageSize } from './image-size'
-import { applySectionEdits, pageSetupAccess } from './docx-sections'
+import { applySectionEdits, pageSetupAccess, liveSectionInfo } from './docx-sections'
 
 /**
  * The Word editing surface lives in the docs renderer (Tiptap document,
@@ -298,7 +298,10 @@ export async function blankDocument(options?: {
 export async function saveDocument(doc: OpenDocument): Promise<Uint8Array> {
   // caption numbers are saved as results; page fields wait for Word, there being no layout here
   doc.mods.fieldResults.settleFieldResults(doc.editor, doc.parsed.blocks)
-  const plan = doc.mods.convert.pmDocToSavePlan(doc.editor.getJSON() as never, doc.parsed.blocks)
+  const plan = doc.mods.convert.pmDocToSavePlan(doc.editor.getJSON() as never, doc.parsed.blocks, {
+    sections: liveSectionInfo(doc),
+    liveIndexes: true,
+  })
   const { side } = doc
   const hf = (slot: HfSlot) => (side.hfDirty.has(slot) ? (side.hf[slot] ?? undefined) : undefined)
   const sectionHf = [...side.hfSection.values()].map((edit) => ({

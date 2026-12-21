@@ -215,7 +215,7 @@ export function moveOnDisk(from: string, to: string): void {
  * Files go through copyFileExclusiveSync, which still works on a mount that
  * refuses the platform copy and the chmod that cpSync gives each folder.
  */
-function copyTreeExclusiveSync(from: string, to: string): void {
+export function copyTreeExclusiveSync(from: string, to: string): void {
   // `real` is where an entry was created, with links resolved. In a shared
   // folder someone else can swap a folder this move made for a link, and what
   // lies behind that link must be neither removed nor given a mode.

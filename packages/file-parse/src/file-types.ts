@@ -390,3 +390,5 @@ export function mobileDocumentType(name: string, mime?: string) {
     : undefined
   return fromMime?.mobileDocument ?? fileCapability(name).mobileDocument ?? null
 }
+
+export { isWpsFormat, WPS_INTERCHANGE, wpsTargets, type WpsFormat } from './wps-formats'

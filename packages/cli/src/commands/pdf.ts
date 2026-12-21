@@ -85,13 +85,34 @@ async function read(
   const first = doc.pages_read[0]?.page
   const last = doc.pages_read.at(-1)?.page
   const detail: Record<string, unknown> = { ...doc }
+  const blank = doc.pages_read.filter((p) => p.needs_review && !p.text.trim()).map((p) => p.page)
+  const recovered = doc.pages_read.filter((p) => p.text_source === 'ocr').map((p) => p.page)
+  if (blank.length) {
+    detail.pages_without_text = blank
+    ctx.warn({
+      code: 'pdf_no_text',
+      message: `No text recovered on pages ${blank.join(', ')}. Check the page images before relying on this result.`,
+    })
+  }
+  if (recovered.length) {
+    detail.ocr_pages = recovered
+    ctx.warn({
+      code: 'pdf_ocr_review',
+      message: `Local OCR on pages ${recovered.join(', ')}. Verify numbers, IDs and checkbox values against the images.`,
+    })
+  }
   if (first !== undefined && last !== undefined) detail.range = `${first}-${last}`
   if (windowed && last !== undefined) {
     const next = `${last + 1}-${Math.min(last + PDF_DEFAULT_PAGES, doc.pages)}`
     detail.truncated = `pages ${last + 1}-${doc.pages} not read; pass --range ${next} for the next ${PDF_DEFAULT_PAGES}, --page n for one, or --full for every page`
   }
   const read = detail.range ? `, read ${detail.range}` : ''
-  return { summary: `${basename(path)}: ${doc.pages} pages${read}`, detail }
+  const status = blank.length
+    ? `, ${blank.length} without text`
+    : recovered.length
+      ? `, ${recovered.length} via OCR`
+      : ''
+  return { summary: `${basename(path)}: ${doc.pages} pages${read}${status}`, detail }
 }
 
 function parseSpan(spec: string, count: number, usage: string): [number, number] {

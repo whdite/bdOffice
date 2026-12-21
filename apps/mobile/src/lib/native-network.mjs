@@ -49,6 +49,7 @@ export function installNativeNetwork() {
         JSON.stringify({
           id,
           method: 'http',
+          ...(options.lanCertificate ? { lanCertificate: options.lanCertificate } : {}),
           url: String(url),
           verb: options.method || 'GET',
           headers,

@@ -1,3 +1,4 @@
+import { DEFAULT_BODY_TWIPS, distributeTableWidths } from './table-geometry'
 import { sdtCheckboxGlyphs, sdtCheckboxIsChecked, syncSdtCheckbox } from './checkbox-control'
 import { setDrawingRelSize, setVmlRelSize, type RelSize } from './relative-size'
 import type {
@@ -42,6 +43,8 @@ import {
 } from './revision-xml'
 
 export interface GenerateContext {
+  /** Usable width of the current section column or containing cell. */
+  availableWidthTwips?: number
   /** heading level -> styleId existing in the original styles.xml */
   headingStyleIds: Map<number, string>
   /** styleId for list paragraphs, if present in the original doc */
@@ -2802,6 +2805,7 @@ function bookmarksXml(
 }
 
 export interface TableGenOptions {
+  availableWidthTwips?: number
   /**
    * Style the first row as a header: light shading plus an empty bold run.
    * The bold run matters because patchTableCellTexts reuses the first run's
@@ -2917,7 +2921,7 @@ function tableCellXml(
   width: number,
   tableWidth: number,
   verticalMerge?: 'restart' | 'continue',
-  ctx?: Pick<GenerateContext, 'allocateBookmarkId'>,
+  ctx?: Pick<GenerateContext, 'allocateBookmarkId' | 'availableWidthTwips'>,
 ): string {
   // Surgical rawTcPr patch: modeled children are replaced/inserted in schema order;
   // unmodeled ones (tcMar/textDirection/noWrap…) keep their original bytes
@@ -3100,7 +3104,7 @@ function originalTblPrOf(tableXml: string): string | undefined {
 export function generateTableModelXml(
   model: TableModel,
   originalTableXml?: string,
-  ctx?: Pick<GenerateContext, 'allocateBookmarkId'>,
+  ctx?: Pick<GenerateContext, 'allocateBookmarkId' | 'availableWidthTwips'>,
 ): string {
   const xml = tableModelXml(model, originalTableXml, ctx)
   return originalTableXml ? restoreTablePermMarkers(originalTableXml, xml) : xml
@@ -3191,11 +3195,11 @@ export function restoreTablePermMarkers(originalXml: string, rebuiltXml: string)
 function tableModelXml(
   model: TableModel,
   originalTableXml?: string,
-  ctx?: Pick<GenerateContext, 'allocateBookmarkId'>,
+  ctx?: Pick<GenerateContext, 'allocateBookmarkId' | 'availableWidthTwips'>,
 ): string {
   // the widest row decides the column count; folding it in a loop keeps the
   // argument count off the call (a spread here blew the stack past ~125k rows)
-  let columnCount = Math.max(1, model.colWidthsPct?.length ?? 0)
+  let columnCount = Math.max(1, model.colWidthsPct?.length ?? 0, model.colWidthsTwips?.length ?? 0)
   for (const row of model.rows) {
     const span = row.reduce((sum, cell) => sum + cellSpan(cell), 0)
     if (span > columnCount) columnCount = span
@@ -3204,11 +3208,17 @@ function tableModelXml(
     model.colWidthsPct?.length === columnCount
       ? model.colWidthsPct
       : Array.from({ length: columnCount }, () => 100 / columnCount)
-  const totalPct = percentages.reduce((sum, value) => sum + value, 0) || 100
+  const container = ctx?.availableWidthTwips ?? DEFAULT_BODY_TWIPS
+  const available = Math.max(1, container - Math.max(0, model.indentTwips ?? 0))
+  const preferred =
+    model.widthPct && model.widthPct > 0 ? (available * model.widthPct) / 100 : available
+  // Explicit absolute widths include intentional over-wide legacy tables. Only
+  // an unmeasured grid is derived from the current page or enclosing cell.
   const widths =
-    model.colWidthsTwips?.length === columnCount
+    model.colWidthsTwips?.length === columnCount &&
+    model.colWidthsTwips.every((w) => Number.isFinite(w) && w > 0)
       ? model.colWidthsTwips.map((value) => Math.max(1, Math.round(value)))
-      : percentages.map((value) => Math.max(1, Math.round((value / totalPct) * 9360)))
+      : distributeTableWidths(preferred, percentages)
   const totalWidth = widths.reduce((sum, value) => sum + value, 0)
   const border = (name: string) => `<w:${name} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`
   const sides = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'] as const
@@ -3268,7 +3278,18 @@ function tableModelXml(
           }
           continue
         }
-        cells.push(tableCellXml(cell, width, totalWidth, undefined, ctx))
+        const left = cell.cellMarTwips?.left ?? model.cellMarTwips?.left ?? 108
+        const right = cell.cellMarTwips?.right ?? model.cellMarTwips?.right ?? 108
+        const contentWidth = Math.max(1, width - left - right)
+        cells.push(
+          tableCellXml(
+            cell,
+            width,
+            totalWidth,
+            undefined,
+            cell.nestedTables?.length ? { ...ctx, availableWidthTwips: contentWidth } : ctx,
+          ),
+        )
       }
       // trPr: original bytes passed through (tblHeader/cantSplit etc.); row height is
       // replaced/inserted/removed per the model
@@ -3357,8 +3378,8 @@ function tableModelXml(
   // Floating positioning + wrapping. null explicitly returns the table to the
   // text flow; undefined leaves an imported tblpPr byte-for-byte intact.
   const requestedFloatSide =
-    model.floatSide === undefined && model.floatPos
-      ? model.floatPos.xTwips > 4680
+    model.floatSide === undefined && model.floatPos && !originalTblPr
+      ? model.floatPos.xTwips > container / 2
         ? 'right'
         : 'left'
       : model.floatSide
@@ -3368,7 +3389,7 @@ function tableModelXml(
       tblPr = setTblPrChild(tblPr, 'w:tblOverlap', null)
     } else {
       const pos = model.floatPos ?? {
-        xTwips: requestedFloatSide === 'right' ? Math.max(0, 9360 - totalWidth) : 0,
+        xTwips: requestedFloatSide === 'right' ? Math.max(0, container - totalWidth) : 0,
         yTwips: 0,
       }
       const distance = pos.distanceTwips ?? {}
@@ -3386,6 +3407,21 @@ function tableModelXml(
   }
   const effectiveAutoFit =
     model.autoFit ?? (!originalTblPr ? (model.autoLayout ? 'contents' : 'fixed') : null)
+  if (!effectiveAutoFit && originalTblPr && model.colWidthsTwips?.length === columnCount) {
+    // Structural edits may change the grid without toggling AutoFit. Keep
+    // the table's declared width synchronized with the live fixed grid.
+    const layout = /<w:tblLayout\b[^>]*>/.exec(originalTblPr)?.[0]
+    const declared = /<w:tblW\b[^>]*>/.exec(originalTblPr)?.[0]
+    if (
+      layout &&
+      rawAttr(layout, 'w:type') === 'fixed' &&
+      declared &&
+      rawAttr(declared, 'w:type') === 'dxa' &&
+      Number(rawAttr(declared, 'w:w')) !== totalWidth
+    ) {
+      tblPr = setTblPrChild(tblPr, 'w:tblW', `<w:tblW w:w="${totalWidth}" w:type="dxa"/>`)
+    }
+  }
   if (effectiveAutoFit) {
     tblPr = setTblPrChild(
       tblPr,
@@ -3554,21 +3590,25 @@ export function inlinePictureDrawingXml(o: InlinePictureXmlOptions): string {
 export function generateTableXml(rows: number, cols: number, opts: TableGenOptions = {}): string {
   const safeRows = Math.min(Math.max(rows, 1), 50)
   const safeCols = Math.min(Math.max(cols, 1), 20)
-  const totalWidth = 9360 // 6.5in content width on US Letter
-  const colWidth = Math.floor(totalWidth / safeCols)
+  const widths = distributeTableWidths(
+    opts.availableWidthTwips ?? DEFAULT_BODY_TWIPS,
+    Array(safeCols).fill(1),
+  )
+  const totalWidth = widths.reduce((sum, w) => sum + w, 0)
   const border = (name: string) => `<w:${name} w:val="single" w:sz="4" w:space="0" w:color="auto"/>`
   const borders =
     '<w:tblBorders>' +
     ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map(border).join('') +
     '</w:tblBorders>'
-  const grid = `<w:tblGrid>${`<w:gridCol w:w="${colWidth}"/>`.repeat(safeCols)}</w:tblGrid>`
-  const cell = (header: boolean) =>
+  const grid = `<w:tblGrid>${widths.map((colWidth) => `<w:gridCol w:w="${colWidth}"/>`).join('')}</w:tblGrid>`
+  const cell = (header: boolean, colWidth: number) =>
     `<w:tc><w:tcPr><w:tcW w:w="${colWidth}" w:type="dxa"/>` +
     (header ? `<w:shd w:val="clear" w:color="auto" w:fill="${TABLE_HEADER_FILL}"/>` : '') +
     '</w:tcPr>' +
     (header ? '<w:p><w:r><w:rPr><w:b/></w:rPr></w:r></w:p>' : '<w:p/>') +
     '</w:tc>'
-  const row = (header: boolean) => `<w:tr>${cell(header).repeat(safeCols)}</w:tr>`
+  const row = (header: boolean) =>
+    `<w:tr>${widths.map((width) => cell(header, width)).join('')}</w:tr>`
   const body = opts.headerRow
     ? row(true) + row(false).repeat(Math.max(safeRows - 1, 0))
     : row(false).repeat(safeRows)

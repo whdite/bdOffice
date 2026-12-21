@@ -1,19 +1,25 @@
 import { useEffect, useRef } from 'react'
 import {
   Apps20Regular,
+  AnimalDog20Regular,
+  Bot20Regular,
+  Chat20Regular,
+  Cloud20Regular,
+  DocumentMultiple20Regular,
+  Phone20Regular,
   Color20Regular,
   Dismiss20Regular,
-  PlugConnected20Regular,
-  CompassNorthwest20Regular,
 } from '@fluentui/react-icons'
 import { createPortal } from 'react-dom'
 import { useI18n } from './locale'
 import { useModalFocus } from './use-modal-focus'
 import { DogIllustration } from './DogIllustration'
 
-import { SlideText20Regular, Phone20Regular } from '@fluentui/react-icons'
 import { releaseHighlights } from './release-highlights'
-const symbols = [SlideText20Regular, Apps20Regular, PlugConnected20Regular, Color20Regular, CompassNorthwest20Regular, Phone20Regular]
+const symbols = [
+  Phone20Regular, Cloud20Regular, AnimalDog20Regular, Chat20Regular,
+  Bot20Regular, DocumentMultiple20Regular, Color20Regular,
+]
 
 export function WhatsNew({
   version,

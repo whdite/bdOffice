@@ -205,6 +205,10 @@ const TOGGLES = ['bold', 'italic', 'strike', 'vanish'] as const
 function docDefaultsPLayer(d: DocDefaults | undefined): PLayer {
   if (!d) return {}
   const out: PLayer = {}
+  if (d.paragraphSnapToGrid !== undefined) out.snapToGrid = d.paragraphSnapToGrid
+  for (const k of ['autoSpaceDE', 'autoSpaceDN', 'wordWrap', 'overflowPunct'] as const) {
+    if (d[k] !== undefined) out[k] = d[k]
+  }
   if (d.widowControl !== undefined) out.widowControl = d.widowControl
   if (d.bidi !== undefined) out.bidi = d.bidi
   if (d.indentLeftTwips !== undefined) out.indentLeft = d.indentLeftTwips
@@ -273,6 +277,7 @@ function stylePLayer(ctx: ResolveCtx, info: StyleInfo | undefined): PLayer {
   const d = info.display
   const out: PLayer = {}
   if (d) {
+    if (d.paragraphSnapToGrid !== undefined) out.snapToGrid = d.paragraphSnapToGrid
     if (d.align) out.align = d.align
     if (d.bidi !== undefined) out.bidi = d.bidi
     if (d.indentLeftTwips !== undefined) out.indentLeft = d.indentLeftTwips
@@ -950,7 +955,7 @@ export function directParaFormat(
   }
   if (direct('overflowPunct')) f.overflowPunctDirect = eff.overflowPunct
   if (direct('wordWrap')) f.wordWrapDirect = eff.wordWrap
-  if (direct('snapToGrid') && !eff.snapToGrid) f.snapToGrid = false
+  if (direct('snapToGrid')) f.snapToGrid = eff.snapToGrid
   const de = direct('autoSpaceDE') ? eff.autoSpaceDE : undefined
   const dn = direct('autoSpaceDN') ? eff.autoSpaceDN : undefined
   if (de !== undefined) f.autoSpaceDE = de

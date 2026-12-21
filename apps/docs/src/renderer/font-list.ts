@@ -1,3 +1,4 @@
+import { eastAsianDefaults } from '@genoffice/docx-engine'
 import type { Lang } from '@genoffice/i18n'
 
 /**
@@ -38,16 +39,5 @@ export const fontFamilyMarkAttrs = (name: string): Record<string, unknown> =>
  * Latin default stays Calibri for every language.
  */
 export function defaultEastAsiaFontFor(lang: Lang): string | undefined {
-  switch (lang) {
-    case 'zh':
-      return '宋体'
-    case 'ja':
-      return 'Yu Mincho'
-    case 'ko':
-      return 'Malgun Gothic'
-    case 'zh-TW':
-      return 'PMingLiU'
-    default:
-      return undefined
-  }
+  return eastAsianDefaults(lang)?.eastAsiaFont
 }

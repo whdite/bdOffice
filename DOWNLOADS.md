@@ -1,24 +1,24 @@
 # 下载与完整性校验
 
-## Windows 1.3.1 · Android 0.2.0
+## Windows 1.3.5 · Android 1.3.5
 
 | 平台 | 安装包 | 升级说明 |
 | --- | --- | --- |
-| Windows x64 | [下载 1.3.1](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.1/BigDogOffice-1.3.1-windows-x64.exe.minisig) | 已安装用户可在「设置 → 关于」检查更新，下载后保存正在编辑的文件，再按提示安装。 |
-| Android | [下载 0.2.0](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.1/AI-BigDog-0.2.0-android.apk.minisig) | 沿用 1.3.0 随附的同一份 APK。已安装 0.2.0 的用户无需重装。 |
+| Windows x64 | [下载 1.3.5](https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe.minisig) | 已安装用户可在「设置 → 关于」检查更新，下载后保存正在编辑的文件，再按提示安装。 |
+| Android | [下载 1.3.5](https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk.minisig) | 移动端独立更新，安装前请核对 APK 签名。 |
 
-[1.3.1 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.3.1) · [更新日志](CHANGELOG.md) · [GitHub 最新发行版](https://github.com/whdite/bdOffice/releases/latest) · [官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)
+[1.3.5 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.3.5) · [更新日志](CHANGELOG.md) · [GitHub 最新发行版](https://github.com/whdite/bdOffice/releases/latest) · [官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)
 
 官网和 GitHub 分别发布。校验时请选用与文件版本和下载渠道匹配的清单。macOS 和 Linux 可查阅[历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3)或[源码构建说明](docs/BUILD.md)。
 
-| 1.3.1 所附文件 | SHA-256 |
+| 1.3.5 所附文件 | SHA-256 |
 | --- | --- |
-| `BigDogOffice-1.3.1-windows-x64.exe` | `478f52bbd9cb9571afcb1758890801452850ad8beec3a3959f7b8cf1042b6266` |
-| `AI-BigDog-0.2.0-android.apk` | `ee7a77ea012a3578d555285f49f2a679854fc7000323168ee2457b07a8387c3a` |
+| `BigDogOffice-1.3.5-windows-x64.exe` | `d5df0e85062b8f641617e55f09383869de3e07dc521bf6e2a4451d38140e1577` |
+| `AI-BigDog-1.3.5-android.apk` | `695c9fa391492081145ab6f1d92d949cf942d6e1d0ce65563cd0e6b1667b93ca` |
 
 ## Minisign 签名与 SHA-256 校验
 
-把文件与同名的 `.minisig` 放在一起。GitHub 的 [SHA256SUMS.txt](https://github.com/whdite/bdOffice/releases/download/v1.3.1/SHA256SUMS.txt) 和 [release-manifest.json](https://github.com/whdite/bdOffice/releases/download/v1.3.1/release-manifest.json) 也提供独立签名。
+把文件与同名的 `.minisig` 放在一起。GitHub 的 [SHA256SUMS.txt](https://github.com/whdite/bdOffice/releases/download/v1.3.5/SHA256SUMS.txt) 和 [release-manifest.json](https://github.com/whdite/bdOffice/releases/download/v1.3.5/release-manifest.json) 也提供独立签名。
 
 从 0.9.2 开始使用以下发布公钥。历史密钥轮换见 [SIGNING-KEYS.md](SIGNING-KEYS.md)。
 
@@ -29,7 +29,7 @@ RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 使用 [Minisign 官方工具](https://jedisct1.github.io/minisign/) 验证 Windows 安装包和清单。
 
 ```sh
-minisign -Vm BigDogOffice-1.3.1-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.3.5-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 minisign -Vm release-manifest.json -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 

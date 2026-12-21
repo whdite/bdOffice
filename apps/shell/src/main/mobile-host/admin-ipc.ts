@@ -1,7 +1,7 @@
 import { dialog, ipcMain, type WebContents } from 'electron'
 import { writeFile } from 'node:fs/promises'
 import QRCode from 'qrcode'
-import { encodePairingInvitation } from '@bigdogoffice/remote-core/pairing'
+import { encodePairingInvitation, encodeWifiInvitation } from '@bigdogoffice/remote-core/pairing'
 import { assertTrustedSettingsSender } from '../trusted-settings-sender'
 import { REMOTE_ADMIN_CHANNELS } from '../../shared/mobile-host-api'
 import { remoteAdminError, type DesktopRemoteService } from './desktop-service'
@@ -37,6 +37,31 @@ export function registerRemoteAdmin(options: {
     const host = runtime?.gateway
     if (!runtime || !host) throw new Error('REMOTE_DISABLED')
     const remote = runtime.remote
+    if (runtime.wifi) {
+      if (issuing) throw Error('REMOTE_UNAVAILABLE')
+      issuing = true
+      try {
+        latestQr = undefined
+        const { code, expiresAt } = host.createInvitation()
+        const encoded = encodeWifiInvitation({
+          v: 1,
+          host: host.identities!.hostId,
+          ...runtime.wifi,
+          code,
+          expires: expiresAt,
+        })
+        const qrDataUrl = await QRCode.toDataURL(encoded, {
+          scale: 8,
+          margin: 4,
+          errorCorrectionLevel: 'M',
+        })
+        if (service.mounted !== runtime) throw Error('REMOTE_DISCONNECTED')
+        latestQr = { png: qrDataUrl, expiresAt, runtime }
+        return { code: encoded, expiresAt, qrDataUrl }
+      } finally {
+        issuing = false
+      }
+    }
     if (!remote) return host.createInvitation()
     if (!remote.host.isOnline()) throw new Error('REMOTE_DISCONNECTED')
     if (issuing) throw new Error('REMOTE_UNAVAILABLE')

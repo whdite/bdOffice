@@ -724,6 +724,13 @@ export class AssistantTaskService {
       },
       prepareTool: async (call, signal) => {
         signal.throwIfAborted()
+        if (lease.deferredOffice) {
+          while (!this.store.acquireForTool(lease)) {
+            if (this.closed || !binding.alive()) throw new Error('task_editor_unavailable')
+            await sleep(120)
+            signal.throwIfAborted()
+          }
+        }
         if (!binding.alive() || !this.options.isActiveSession(request.sessionId))
           throw new Error('task_session_inactive')
         const recovery = binding.classify(call)
@@ -923,10 +930,28 @@ export class AssistantTaskService {
             )
             const unfulfilled =
               result.state === 'completed' ? this.store.unfulfilledOperation(id) : undefined
+            // A committed Bot preference is stored in SQLite, not a document.
+            // Keep checking every separate file claim and explicit file requirement.
+            const answer = result.text ?? ''
+            const saveClaims =
+              /(?:偏好|记忆|preference|memory)/iu.test(answer) &&
+              this.store
+                .get(id)
+                .steps.some(
+                  (step) =>
+                    step.label === 'bot.remember' &&
+                    step.state === 'verified' &&
+                    step.effect === 'applied',
+                )
+                ? answer.replace(
+                    /已(?:经)?(?:成功)?保存了?(?:你[的]?|您[的]?|此|这[一条项]*)?(?:的)?(?:工作区)?(?:偏好(?:设置)?|记忆)(?=$|[ \n，。！,.:：])|\bI(?:'ve| have)? saved (?:your |this |the )?(?:workspace )?(?:preferences?|memory)\b(?!\s+(?:file|document))/giu,
+                    '',
+                  )
+                : answer
             const claimsSave =
               request.entry === 'workspace' &&
               /(?:^|[，。！\s])(?:我|文件|文档|报告|结果)?已(?:经)?(?:成功)?(?:保存|另存为|存盘)|\b(?:I(?:'ve| have)? saved|(?:file|document|report) (?:was|has been) saved)\b/iu.test(
-                result.text ?? '',
+                saveClaims,
               )
             const resultMissing =
               result.state === 'completed' &&

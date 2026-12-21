@@ -2294,6 +2294,7 @@ export class AgentLoop<TSnapshot = unknown> {
       }
       if (correction && typeof correction !== 'string') {
         this.turnText = correction.fallback
+        if (correction.required) this.completionError = 'result_not_verified'
         events?.onText?.(this.turnText)
       }
     }

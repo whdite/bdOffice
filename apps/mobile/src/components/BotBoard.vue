@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onUnmounted, ref, watch } from 'vue'
-import { BOT_LANES, botChoices } from '@genoffice/project-store/bot-board'
+import { BOT_LANES, botChoices, botItemStatus } from '@genoffice/project-store/bot-board'
 import { botError } from '../lib/bot-board.mjs'
 import AppIcon from './AppIcon.vue'
 const props = defineProps({
@@ -310,6 +310,14 @@ const stamp = (t) => new Date(t).toLocaleString()
         {{ a.supported === false ? '已记录文件名' : a.ready ? '原件已核验' : '待补文件' }}</text
       >
       <text v-if="detail.remindAt" class="muted">提醒 {{ stamp(detail.remindAt) }}</text>
+      <text v-if="botItemStatus(detail)" class="muted">{{ botItemStatus(detail) }}</text>
+      <text v-if="detail.question" class="phone-bot-body">{{ detail.question }}</text>
+      <text v-if="detail.savedFiles?.length" class="muted"
+        >已保存 · {{ detail.savedFiles.join('、') }}</text
+      >
+      <text v-if="detail.pendingFiles?.length" class="muted"
+        >保存待核对 · {{ detail.pendingFiles.join('、') }}</text
+      >
       <view class="phone-bot-tabs">
         <button
           v-for="c in botChoices(detail)"
@@ -319,11 +327,18 @@ const stamp = (t) => new Date(t).toLocaleString()
         >
           {{ labels[c] }}
         </button>
-        <button v-if="detail.sessionId" :disabled="busy || !online" @click="office(detail)">
+        <button
+          v-if="detail.sessionId && detail.reason !== 'waiting_attachment'"
+          :disabled="busy || !online"
+          @click="office(detail)"
+        >
           打开办公会话
         </button>
         <button
-          v-if="detail.taskId && detail.state === 'completed'"
+          v-if="
+            detail.taskId &&
+            (detail.state === 'completed' || detail.reason === 'collaboration_ready')
+          "
           :disabled="busy || !online"
           @click="office(detail, true)"
         >
@@ -370,6 +385,7 @@ const stamp = (t) => new Date(t).toLocaleString()
           >{{ item.source === 'wechat' ? '微信' : '本地'
           }}{{ item.remindAt ? ' · ' + stamp(item.remindAt) : '' }}</text
         >
+        <text v-if="botItemStatus(item)" class="muted">{{ botItemStatus(item) }}</text>
       </button>
       <text v-if="result && !result.items.length" class="muted">此栏暂无事项</text>
       <button

@@ -30,6 +30,7 @@ import {
 } from '../formats/docx'
 import { deliveryInstruction, hasOfficeTemplate, wordLayout } from '@genoffice/agent-core'
 import { markdownToDocx } from '../formats/markdown'
+import { documentDefaultsForText } from '@genoffice/docx-engine'
 import { runWorkbookDsl } from '../formats/xlsx-dsl'
 import { columnLabel } from '@genoffice/xlsx-gateway/domain/cell-address'
 import { sheetNameFromStem } from '../formats/csv'
@@ -76,12 +77,17 @@ export const createCommand: CommandDef = {
       name: 'from',
       value: 'file',
       description:
-        'xlsx: a .csv, or a .json holding a 2-D array of cell values or { "sheets": [{ "name", "rows" }] }; strings starting with "=" are formulas. docx: a .md file, or a .html file holding a restricted-HTML fragment (see `bigdogoffice guide docs`). pdf: any .md/.html/.docx/.xlsx/.pptx file, printed by the BigDogOffice renderer',
+        'xlsx: literal CSV/TSV text with numeric inference, or a .json holding a 2-D array of cell values or { "sheets": [{ "name", "rows" }] }. Only JSON strings starting with "=" are formulas. docx: a .md file, or a .html file holding a restricted-HTML fragment (see `bigdogoffice guide docs`). pdf: any .md/.html/.docx/.xlsx/.pptx file, printed by the BigDogOffice renderer',
     },
     {
       name: 'header',
       description:
         'xlsx: treat row 1 of every sheet as a header — freeze it and put an AutoFilter on the used range',
+    },
+    {
+      name: 'infer-dates',
+      description:
+        'xlsx: convert ISO date text in CSV or TSV to date cells. By default it remains text.',
     },
     {
       name: 'decimal',
@@ -301,11 +307,14 @@ async function createXlsx(
       reason: 'invalid_argument',
     })
   }
-  const tables = readTables(source, basename(source, extname(source)), { decimal })
+  const tables = readTables(source, basename(source, extname(source)), {
+    decimal,
+    inferDates: flagBool(args, 'infer-dates'),
+  })
   const [first, ...rest] = tables
   if (!first)
     throw new CliError(EXIT.usage, `${from}: no sheets`, undefined, { reason: 'invalid_argument' })
-  const edits = tables.flatMap((t) => cellEditsFromTable(t.name, t.rows, t.formats))
+  const edits = tables.flatMap((t) => cellEditsFromTable(t.name, t.rows, t.formats, t.literal))
   let r = await writeWorkbook(await blankWorkbook(first.name), edits, output, {
     plan: additionPlan(
       first.name,
@@ -361,8 +370,13 @@ function readTables(
   opts: CsvTableOptions = {},
 ): TableInput[] {
   const sheetName = sheetNameFromStem(fallbackName)
-  if (extname(source).toLowerCase() === '.csv') {
-    return [csvTable(readFileSync(source), sheetName, opts)]
+  if (['.csv', '.tsv'].includes(extname(source).toLowerCase())) {
+    return [
+      csvTable(readFileSync(source), sheetName, {
+        ...opts,
+        delimiter: extname(source).toLowerCase() === '.tsv' ? '\t' : undefined,
+      }),
+    ]
   }
   let parsed: unknown
   try {
@@ -435,7 +449,7 @@ async function createDocx(
     }
   }
   if (ext === '.html' || ext === '.htm') {
-    const doc = await blankDocument(blankOptions)
+    const doc = await blankDocument({ ...documentDefaultsForText(text), ...blankOptions })
     try {
       const blocks = fillFromHtml(doc, text, layout)
       return { bytes: await saveDocument(doc), detail: { source: 'html', blocks } }

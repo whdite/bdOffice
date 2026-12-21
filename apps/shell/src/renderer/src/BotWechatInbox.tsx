@@ -11,11 +11,13 @@ export function BotWechatInbox({
   bot,
   zh,
   onSettings,
+  onItem,
 }: {
   api: BotApi
   bot: string
   zh: boolean
   onSettings: () => void
+  onItem: (id: string) => void
 }) {
   const [data, setData] = useState<WechatObservation>()
   const [search, setSearch] = useState(''),
@@ -23,6 +25,7 @@ export function BotWechatInbox({
     [account, setAccount] = useState('')
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
+  const [capturing, setCapturing] = useState<number>()
   const version = useRef(0),
     applied = useRef<WechatQuery>({})
   const mounted = useRef(false)
@@ -94,6 +97,24 @@ export function BotWechatInbox({
       ...(chat.trim() ? { conversation: chat.trim() } : {}),
       ...(account.trim() ? { account: account.trim() } : {}),
     })
+  }
+  const capture = async (sequence: number) => {
+    if (capturing !== undefined) return
+    setError('')
+    setCapturing(sequence)
+    try {
+      const item = await api.captureWechat(bot, sequence)
+      if (mounted.current) onItem(item.id)
+    } catch {
+      if (mounted.current)
+        setError(
+          zh
+            ? '无法关联这条收件，请刷新后再试。'
+            : 'Could not link this message. Refresh and try again.',
+        )
+    } finally {
+      if (mounted.current) setCapturing(undefined)
+    }
   }
   const localTime = (stamp: number) => new Date(stamp).toLocaleString(zh ? 'zh-CN' : undefined)
   return (
@@ -193,6 +214,25 @@ export function BotWechatInbox({
                 {row.attachments.map((name, i) => (
                   <small key={i}>{name} </small>
                 ))}
+                <div className="bot-actions">
+                  <button
+                    type="button"
+                    disabled={capturing !== undefined}
+                    onClick={() => (row.itemId ? onItem(row.itemId) : void capture(row.sequence))}
+                  >
+                    {row.itemId
+                      ? zh
+                        ? '查看待办'
+                        : 'Open task'
+                      : capturing === row.sequence
+                        ? zh
+                          ? '正在关联…'
+                          : 'Linking…'
+                        : zh
+                          ? '转为待办'
+                          : 'Create task'}
+                  </button>
+                </div>
               </article>
             ))}
             {!data.inbox.messages.length && (

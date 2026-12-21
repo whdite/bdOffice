@@ -12,10 +12,14 @@ export async function submitAssistantMessage(
   sessionId: string,
   input: AgentInput,
   waitForCompletion: boolean | 'composer' = true,
+  expectedQuestion?: { taskId: string; revision: number; confirmationId: string },
+  independent = false,
+  surface?: 'desktop-pet',
 ): Promise<{ taskId: string; duplicate: boolean; executionError?: string }> {
   const requestId = input.requestId ?? randomUUID()
   const previous = tasks.store.replyReceipt(requestId)
   if (previous) {
+    tasks.store.assertVisible(previous.task.id)
     if (previous.task.sessionId !== sessionId || previous.digest !== taskHash(input))
       throw new Error('request_conflict')
     return { taskId: previous.task.id, duplicate: true }
@@ -28,6 +32,13 @@ export async function submitAssistantMessage(
         item.state === 'waiting_user' &&
         item.confirmation?.kind === 'clarification',
     )
+  if (
+    expectedQuestion &&
+    (question?.id !== expectedQuestion.taskId ||
+      question.revision !== expectedQuestion.revision ||
+      question.confirmation?.id !== expectedQuestion.confirmationId)
+  )
+    throw new Error('bot_question_changed')
   if (question) {
     const submitted = tasks.store.receiptForRequest(requestId)
     if (submitted) {
@@ -63,11 +74,14 @@ export async function submitAssistantMessage(
         requestId,
         sessionId,
         entry: 'workspace',
+        ...(independent ? { independentIntake: true } : {}),
+        ...(surface === 'desktop-pet' ? { desktopPet: true as const } : {}),
         input,
         document: await runtime.assistantTaskDocument(sessionId, input, tasks.bootId),
-        requiredResult: explicitlyRequestsSave(input.text)
-          ? 'saved_artifact'
-          : (input.requiredResult ?? 'answer'),
+        requiredResult:
+          explicitlyRequestsSave(input.text) && !runtime.isBotBoardRequest?.(sessionId, input.text)
+            ? 'saved_artifact'
+            : (input.requiredResult ?? 'answer'),
       })
   const accepted = { taskId: receipt.task.id, duplicate: receipt.duplicate }
   try {

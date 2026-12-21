@@ -399,7 +399,7 @@ export interface HomeApi {
   /** move a folder (and everything inside) to the trash */
   deleteFolder(dir: string): Promise<void>
   /** a folder under the root changed on disk (created/renamed/deleted/moved, from anywhere) */
-  onFolderChanged(handler: (dirs: string[]) => void): () => void
+  onFolderChanged(handler: (dirs: string[], change?:{from:string; to?:string; affected:{id:string; paths:string[]}[]}) => void): () => void
   /** current UI language (persisted in userData/app-settings.json) */
   getLanguage(): Promise<UiLanguage>
   /** switch + persist the UI language; main rebuilds its menus to match */
@@ -535,9 +535,9 @@ export interface HomeApi {
   openRemoteGuide(): Promise<void>
   /** @deprecated Always null in the BigDog fork; no network request. */
   githubStars(): Promise<number | null>
-  /** @deprecated Always show:false in the BigDog fork; no prompt counting. */
+  /** Claim the three-day invitation when the home screen is ready. */
   starPromptShouldShow(): Promise<StarPromptShow>
-  /** @deprecated Inert compatibility method in the BigDog fork. */
+  /** Save the explicit local reminder preference. */
   starPromptAction(action: StarPromptAction): Promise<void>
   /** OpenAI-compatible settings (userData/ai-settings.json, shared by every editor) */
   getAiSettings(): Promise<AiSettings>
@@ -602,15 +602,12 @@ export interface AiCatalogEntry extends AiProviderMeta {
   defaultBaseUrl: string
 }
 
-/** 'starred' = went to GitHub or said "already starred" (never prompt again);
- * 'later' = dismissed this time (already counted as shown by the query) */
-export type StarPromptAction = 'starred' | 'later'
+export type StarPromptAction = 'never' | 'remind'
 
-/** answer to starPromptShouldShow */
 export interface StarPromptShow {
   show: boolean
-  /** lifetime documents opened — drives the personalized card title */
-  docOpens: number
+  /** No timer should be scheduled when reminders have been disabled. */
+  retryAfterMs?: number
 }
 
 /** Cloud project kinds returned by the optional Genspark project sync. */

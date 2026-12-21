@@ -174,7 +174,7 @@ export function appendRelationship(
 }
 
 /** Ensure a notesMaster exists and return its part path. Created and registered in the presentation if missing. */
-function ensureNotesMaster(archive: PackageArchive): string | null {
+function ensureNotesMaster(archive: PackageArchive, slidePath: string): string | null {
   for (const path of archive.entries.keys()) {
     if (/^ppt\/notesMasters\/notesMaster\d+\.xml$/.test(path)) return path
   }
@@ -192,9 +192,34 @@ function ensureNotesMaster(archive: PackageArchive): string | null {
     '</p:notesMaster>'
   setEntry(archive, path, xml)
   addContentTypeOverride(archive, path, NOTES_MASTER_CT)
-  // rels: reuse an existing theme part (valid: multiple parts may point to the same theme)
-  const theme = [...archive.entries.keys()].find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
-  if (theme) appendRelationship(archive, path, THEME_REL, `../${theme.slice(4)}`)
+  // PowerPoint can reject a new notes master sharing a slide master's
+  // theme. Keep an existing template untouched, but give a newly created
+  // master its own part. A theme can also have its own image relationships.
+  const inherited = archive.resolveSlideChain(slidePath).themePath
+  const fallback = [...archive.entries.keys()].find((p) => /^ppt\/theme\/theme\d+\.xml$/.test(p))
+  const source = inherited && archive.entries.has(inherited) ? inherited : fallback
+  if (source?.startsWith('ppt/')) {
+    const folder = source.slice(0, source.lastIndexOf('/') + 1)
+    const ct = archive.readText('[Content_Types].xml') ?? ''
+    let index = 1
+    let target = folder + 'theme' + index + '.xml'
+    while (
+      archive.entries.has(target) ||
+      archive.entries.has(relsPathFor(target)) ||
+      hasContentTypeOverride(ct, target)
+    ) {
+      target = folder + 'theme' + ++index + '.xml'
+    }
+    archive.entries.set(target, archive.entries.get(source)!.slice())
+    const themeRels = archive.entries.get(relsPathFor(source))
+    if (themeRels) archive.entries.set(relsPathFor(target), themeRels.slice())
+    addContentTypeOverride(
+      archive,
+      target,
+      'application/vnd.openxmlformats-officedocument.theme+xml',
+    )
+    appendRelationship(archive, path, THEME_REL, `../${target.slice(4)}`)
+  }
   // Register notesMasterIdLst in presentation.xml
   const presPath = 'ppt/presentation.xml'
   const pres = archive.readText(presPath)
@@ -224,7 +249,8 @@ function ensureNotesMaster(archive: PackageArchive): string | null {
 /** Create an empty notesSlide for a slide (part + rels + CT + slide rels); returns the part path. */
 function createNotesSlide(opened: OpenedPptx, slidePath: string): string | null {
   const { archive } = opened
-  if (!ensureNotesMaster(archive)) return null
+  const master = ensureNotesMaster(archive, slidePath)
+  if (!master) return null
 
   let maxNum = 0
   for (const path of archive.entries.keys()) {
@@ -250,9 +276,6 @@ function createNotesSlide(opened: OpenedPptx, slidePath: string): string | null 
   addContentTypeOverride(archive, notesPath, NOTES_SLIDE_CT)
 
   // notesSlide rels: notesMaster + owning slide
-  const master = [...archive.entries.keys()].find((p) =>
-    /^ppt\/notesMasters\/notesMaster\d+\.xml$/.test(p),
-  )!
   appendRelationship(archive, notesPath, NOTES_MASTER_REL, `../${master.slice(4)}`)
   appendRelationship(archive, notesPath, SLIDE_REL, `../${slidePath.slice(4)}`)
 

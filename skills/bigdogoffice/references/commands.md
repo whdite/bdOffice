@@ -35,7 +35,7 @@ bigdogoffice sheet apply budget.xlsx --cells cells.json --out updated.xlsx --jso
 bigdogoffice sheet check updated.xlsx --json
 ```
 
-Use `{"sheets":[{"name":"Budget","rows":[["Item","Qty","Price","Amount"],["Apples",2,3,"=B2*C2"]]}]}` as a table input and `[{"sheet":"Budget","cell":"B2","value":4}]` for an edit. Read the resulting values and formulas. For charts, filters or formatting use `sheet apply --ops` and the sheets guide. For CSV input check `--header` and `--decimal` against the actual data. Read large sheets selectively with `--cols A,C:E`, `--where formula`, `--max-rows` or `--stats` where supported. Check the truncation indicator. Preserve identifiers and leading zeros.
+Use `{"sheets":[{"name":"Budget","rows":[["Item","Qty","Price","Amount"],["Apples",2,3,"=B2*C2"]]}]}` as a table input and `[{"sheet":"Budget","cell":"B2","value":4}]` for an edit. Read the resulting values and formulas. For charts, filters or formatting use `sheet apply --ops` and the sheets guide. CSV and TSV retain date text, identifiers and strings starting with `=`. Set `--infer-dates` on create only when ISO date cells are requested. Use JSON to supply formulas. Check `--header` and `--decimal` against the data. Inspect `formulaAudit` after binary import and address any `stale_cache` or missing relationship findings before reporting totals. Read large sheets selectively with `--cols A,C:E`, `--where formula`, `--max-rows` or `--stats` where supported. Check the truncation indicator. Preserve identifiers and leading zeros.
 
 `bigdogoffice sheet links budget.xlsx --json` lists external references. Only use `--update` when access to the linked files is intended. `--break` permanently substitutes cached values for the specified one-based link indexes. For an output CSV use `--neutralize-formulas` when required for untrusted cell contents.
 
@@ -81,6 +81,8 @@ bigdogoffice office run --ops plan.json --json
 ```
 
 Use `convert --help` for available pairs. Convert old formats to a supported working copy first. A Markdown export is a text source and does not preserve all layout or media. `merge` fills named `{{key}}` placeholders. Use `create --type pdf --from` or `convert --to pdf` for a rendered output. Some conversions and all page renders require the installed desktop on that host.
+
+For WPS compatibility, prefer standard DOCX, XLSX and PPTX. When the user explicitly requests a WPS extension, check `convert --help` first. Windows with local WPS Office supports DOCX/Markdown/HTML → `wps`, XLSX → `et`, PPTX → `dps` and PDF → `wps`, `et` or `dps`. Use a new output path and check `detail.verified`. If WPS is unavailable, explain the requirement and offer the corresponding standard format. Never just rename the file.
 
 `office run` accepts an ordered JSON array of argument arrays. Use paths for inputs, omit the executable and the per-step `--json`. Example `[["create","--type","docx","--from","brief.md","--out","report.docx"],["docs","read","report.docx","--full"]]`. Earlier writes remain if a later step fails. Read `detail.completed`, `failedStep` and `unstarted` before continuing. Older builds can run the equivalent commands separately.
 

@@ -32,6 +32,7 @@ const savedDeviceSchema = z.object({
   descriptor: accountDeviceDescriptorSchema,
   revoked: z.boolean(),
   lastSeenAt: z.number(),
+  authorizedUntil: z.number().optional(),
   allowedHosts: z.array(z.string()).optional(),
 })
 const stateSchema = z.object({
@@ -85,13 +86,20 @@ export class Store {
   get(id: string): SavedDevice {
     const d = Object.hasOwn(this.state.devices, id) ? this.state.devices[id] : undefined
     if (!d) throw new ApiError('DEVICE_NOT_FOUND', 404)
-    if (d.revoked) throw new ApiError('DEVICE_REVOKED', 403)
+    if (d.revoked || (d.authorizedUntil !== undefined && d.authorizedUntil <= Date.now()))
+      throw new ApiError('DEVICE_REVOKED', 403)
     return d
   }
   list(): SavedDevice[] {
-    return Object.values(this.state.devices).filter((d) => !d.revoked)
+    return Object.values(this.state.devices).filter(
+      (d) => !d.revoked && (!d.authorizedUntil || d.authorizedUntil > Date.now()),
+    )
   }
-  register(descriptor: AccountDeviceDescriptor, pairedHost?: string): ReturnType<Store['issue']> {
+  register(
+    descriptor: AccountDeviceDescriptor,
+    pairedHost?: string,
+    authorizedUntil?: number,
+  ): ReturnType<Store['issue']> {
     const old = this.state.devices[descriptor.deviceId]
     if (old?.revoked) throw new ApiError('DEVICE_REVOKED', 403)
     if (
@@ -105,13 +113,14 @@ export class Store {
     this.state.devices[descriptor.deviceId] = {
       descriptor,
       revoked: false,
+      ...(authorizedUntil ? { authorizedUntil } : {}),
       lastSeenAt: old?.lastSeenAt ?? 0,
       ...(pairedHost && (!old || old.allowedHosts)
         ? { allowedHosts: [...new Set([...(old?.allowedHosts ?? []), pairedHost])] }
         : {}),
     }
     this.invalidate(descriptor.deviceId)
-    return this.issue(descriptor.deviceId)
+    return this.issue(descriptor.deviceId, authorizedUntil)
   }
   canLink(first: string, second: string): boolean {
     const a = this.get(first),
@@ -130,7 +139,7 @@ export class Store {
     for (const [key, value] of Object.entries(tokens))
       if (value.expires <= Date.now()) delete tokens[key]
     if (Object.keys(tokens).length + 2 > 16384) throw new ApiError('RATE_LIMITED', 429)
-    const accessTokenExpiresAt = Date.now() + 60 * 60_000
+    const accessTokenExpiresAt = Math.min(refreshTokenExpiresAt, Date.now() + 60 * 60_000)
     const nonce = secret()
     const { accessToken, refreshToken } = previous
       ? successor(previous.token, nonce, deviceId)

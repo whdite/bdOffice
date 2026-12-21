@@ -33,6 +33,7 @@ import { HIGHLIGHTER_ALPHA, isPenKind, type InkPenKind, type InkTool } from '../
 import { colorsFor, newInkPreset, widthsFor, type InkPreset } from '../editor/ink-presets'
 import { autoCaptionInserted } from '../editor/auto-caption'
 import { t, useI18n, type StringKey } from '../i18n/locale'
+import { confirmAiRewrite } from '../confirm-ai-rewrite'
 import iconEditor from '../assets/icon-editor.png'
 import iconTranslate from '../assets/icon-translate.png'
 import type { BalloonMode, RevisionDisplayMode } from '../editor/revision-view'
@@ -800,9 +801,6 @@ export interface InsertTabProps extends TabProps {
   commentsAllowed: boolean
 }
 
-/** One-time "AI rewrites the whole document" acknowledgement */
-export const AI_REWRITE_ACK_KEY = 'docs-ai-rewrite-ack'
-
 export type { BalloonMode, RevisionDisplayMode }
 
 interface ReviewTabProps extends TabProps {
@@ -904,15 +902,6 @@ export function ReviewTab({
       </div>
     )
   }
-  // One-time acknowledgement before whole-document AI rewrites:
-  // Editor / Translate send the full document to the agent, consume credits and
-  // may rewrite everything — say so once before the first run.
-  const confirmAiRewrite = () => {
-    if (localStorage.getItem(AI_REWRITE_ACK_KEY) === '1') return true
-    if (!window.confirm(t('ribbonAiRewriteConfirm'))) return false
-    localStorage.setItem(AI_REWRITE_ACK_KEY, '1')
-    return true
-  }
   // With a range selection the rewrite scopes to the selection (no whole-document ack needed)
   const hasRangeSelection = () => !editor.state.selection.empty
   return (
@@ -926,7 +915,7 @@ export function ReviewTab({
             data-tip={`${t('ribbonEditorTip')} — ${t('ribbonAiCreditNote')}`}
             onClick={() => {
               if (hasRangeSelection()) onAiPreset(t('ribbonEditorSelectionPrompt'))
-              else if (confirmAiRewrite()) onAiPreset(t('ribbonEditorPrompt'))
+              else confirmAiRewrite(() => onAiPreset(t('ribbonEditorPrompt')))
             }}
           >
             <span className="rb-big-icon">
@@ -987,8 +976,10 @@ export function ReviewTab({
                         onAiPreset(
                           t('ribbonTranslateSelectionPrompt', { lang: t(ribbonLangKey(code)) }),
                         )
-                      } else if (confirmAiRewrite()) {
-                        onAiPreset(t('ribbonTranslatePrompt', { lang: t(ribbonLangKey(code)) }))
+                      } else {
+                        confirmAiRewrite(() =>
+                          onAiPreset(t('ribbonTranslatePrompt', { lang: t(ribbonLangKey(code)) })),
+                        )
                       }
                     }}
                   >

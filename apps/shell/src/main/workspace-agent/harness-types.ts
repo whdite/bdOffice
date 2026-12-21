@@ -58,6 +58,8 @@ export interface HarnessToolRegistration {
 }
 
 export interface HarnessLoopOptions<TSnapshot = unknown> {
+  /** A per-turn restriction of the registered skill allow list. */
+  toolEnabled?(name: string): boolean
   taskExecution?(): import('@genoffice/agent-core').AgentTaskExecution | undefined
   skill: AgentSkill
   transport?: AgentTransport

@@ -37,7 +37,7 @@ import {
   parseAssistantTaskControl,
   registerFileTaskIpc,
 } from './agent-tasks/file-ipc'
-import { observeTaskDocument } from './agent-tasks/document-observation'
+import { observeTaskDocument, sameTaskTarget } from './agent-tasks/document-observation'
 import { wordPageLimit, pageMismatch, type EditorHarnessKind } from '@genoffice/agent-core'
 import { taskHash, taskId } from './agent-tasks/assistant-store'
 import {
@@ -64,6 +64,7 @@ import type { FSWatcher } from 'node:fs'
 import { basename, delimiter, dirname, extname, join, relative, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { exportViaApp } from '@genoffice/cli/app-export'
+import { runWpsConversion, wpsMenu } from './wps-export'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import {
@@ -189,6 +190,8 @@ import { createDefaultAppService, execFileRunner } from './default-app'
 import { registerIntegrationsIpc } from './integrations-ipc'
 import { testSearchProvider } from '@genoffice/ai-search'
 import { assertTrustedSettingsSender } from './trusted-settings-sender'
+import { DesktopPetHost } from './desktop-pet/host'
+import { assistantMemoryPrompt } from './assistant-memory'
 import { BotHost } from './experimental-bot/host'
 import { WindowsWechatDesktop } from './experimental-bot/wechat-desktop'
 import { registerBotIpc } from './experimental-bot/ipc'
@@ -367,7 +370,7 @@ import type {
   RecentPage,
   RenameResult,
   DocTheme,
-  StarPromptShow,
+  StarPromptAction,
   UiTheme,
   FileSearchPage,
   FileSearchQuery,
@@ -376,6 +379,7 @@ import type {
 } from '../shared/home-api'
 import { CSV_IMPORT_LIMIT_CHOICES_MB, HOME_CHANNELS } from '../shared/home-api'
 import { csvImportLimitMb } from './csv-import-limit'
+import { claimStarPrompt, setStarPromptPreference } from './star-prompt'
 import {
   normalizeAiPanelPrefs,
   sameAiPanelPrefs,
@@ -411,6 +415,7 @@ import {
 } from './app-routing'
 import {
   fileCapability,
+  isWpsFormat,
   OPENABLE_FILE_EXTENSIONS,
   IMAGE_FILE_EXTENSIONS,
   DIRECT_VISION_MIMES,
@@ -531,6 +536,7 @@ import type {
   WorkspaceProjectOption,
 } from '../shared/workspace-agent-api'
 import { WorkspaceAgentRuntime as WorkspaceAgentRuntimeImpl } from './workspace-agent/service'
+import { copyBrowserItem, dropPaths, runBrowserFileAction } from './workspace-browser'
 import { createLiveDocumentAdapter } from './workspace-agent/live-adapters'
 import { createPptxVisionCallbacks } from './workspace-agent/vision'
 import { RuntimeProviderManager } from './runtime-providers/manager'
@@ -739,6 +745,7 @@ function persistLang(lang: Lang): void {
   writeAppSettingThen(APP_SETTINGS_PATH(), 'language', lang, (persisted) => {
     uiLang = persisted
     setUiLang(persisted)
+    if (desktopPet?.enabled || botTray) syncBotDesktop()
   })
 }
 
@@ -4586,6 +4593,8 @@ function getWorkspaceAgentRuntime(): WorkspaceAgentRuntimeInstance {
   return (workspaceAgentRuntime ??= new WorkspaceAgentRuntimeImpl({
     slideFontMetrics: slidesFontMetrics,
     botContext: (id) => getExperimentalBot().context(id),
+    assistantMemory: () => assistantMemoryPrompt(APP_SETTINGS_PATH(), undefined),
+    onWorkspaceChanged: id => desktopPet?.workspaceChanged(id),
     botWechatReceipt: (id, mode, signal) => getExperimentalBot().preflightWechat(id, mode, signal),
     botHome: (id) => getExperimentalBot().isHome(id),
     botTool: (id, turn, call, signal, observed) => getExperimentalBot().runTool(id, turn, call, signal, observed),
@@ -4634,6 +4643,9 @@ function getWorkspaceAgentRuntime(): WorkspaceAgentRuntimeInstance {
     readLanguage: () => currentLang(),
     approvalMode: currentAgentApprovalMode,
     exportDocument: async ({ input, output, format, root, signal }) => {
+      if (isWpsFormat(format)) {
+        return runWpsConversion(bundledCliRunner(), input, output, format, signal)
+      }
       await exportViaApp(input, format, output, {
         signal,
         env: {
@@ -5042,12 +5054,31 @@ function applyPendingDir(wcId: number, filePath: string): string {
  * the AI chat history (project-store), the slides start-screen list and any
  * open tab (which re-grants the new path and refreshes its title).
  */
-function afterFileMoved(oldPath: string, newPath: string): void {
+function syncBrowserPaths(from: string, to?: string) {
+  const remap = (path: string) =>
+    insidePath(from, path) ? (to ? join(to, relative(from, path)) : undefined) : path
+  const entries = savedWorkspaceLocations(
+    readAppSettings(APP_SETTINGS_PATH())[WORKSPACE_LOCATIONS_KEY],
+  )
+  const next = entries.flatMap((entry) => {
+    const path = remap(entry.path)
+    return path ? [{ ...entry, path }] : []
+  })
+  if (entries.length !== next.length || entries.some((e, i) => e.path !== next[i]?.path))
+    writeAppSetting(APP_SETTINGS_PATH(), WORKSPACE_LOCATIONS_KEY, next)
+  const affected = getWorkspaceAgentRuntime().remapBrowserReferences(remap)
+  const dirs = [dirname(from), ...(to ? [dirname(to)] : [])]
+  shellWindow?.webContents.send(HOME_CHANNELS.folderChanged, dirs, { from, to, affected })
+  fileIndexer?.refresh()
+}
+
+function afterFileMoved(oldPath: string, newPath: string, updateBrowser = true): void {
   replaceRecentFile(oldPath, newPath)
   projectFileRenamed(oldPath, newPath)
   if (/\.pptx$/i.test(newPath)) void replaceSlidesRecentFile(oldPath, newPath)
   const affected = tabManager?.renameTabFile(oldPath, newPath) ?? []
   const detachedAffected = detachedRenameFile(oldPath, newPath)
+  if (updateBrowser) syncBrowserPaths(oldPath,newPath)
   if (detachedAffected) affected.push(detachedAffected)
   for (const t of affected) {
     if (t.kind === 'slides') slidesFileRenamed(t.webContents, oldPath, newPath)
@@ -5094,7 +5125,8 @@ function fileTargetSources(): FileTargetSources {
 
 /** a folder moved/renamed: re-key every tracked file that lived under it */
 function afterFolderMoved(oldDir: string, newDir: string, filesBefore: readonly string[]): void {
-  for (const file of filesBefore) afterFileMoved(file, rebasePath(file, oldDir, newDir))
+  for (const file of filesBefore) afterFileMoved(file, rebasePath(file, oldDir, newDir),false)
+  syncBrowserPaths(oldDir,newDir)
 }
 
 const folderWatchers = new Map<string, FolderWatcher>()
@@ -6687,6 +6719,7 @@ function registerHomeIpc(): void {
     for (const p of list) {
       try {
         await shell.trashItem(p)
+        syncBrowserPaths(p)
       } catch {
         // file already gone or trash unavailable; still drop it from the list
       }
@@ -7247,6 +7280,7 @@ function registerHomeIpc(): void {
     const files = trackedFilesUnder(dir)
     try {
       await shell.trashItem(dir)
+      syncBrowserPaths(dir)
     } catch {
       return
     }
@@ -7283,18 +7317,20 @@ function registerHomeIpc(): void {
     return picked
   })
 
-  // Upstream invitations and star telemetry remain inert. Repository navigation
-  // always targets our public distribution repository, never the private source.
+  // Navigation always targets the public project. No GitHub API request is needed.
   ipcMain.handle(HOME_CHANNELS.openGenTeam, () => {})
   ipcMain.handle(HOME_CHANNELS.openBigDogWebsite, () => shell.openExternal(BIGDOG_WEBSITE_URL))
   ipcMain.handle(HOME_CHANNELS.openGitHubRepo, () => shell.openExternal(BIGDOG_REPOSITORY_URL))
   ipcMain.handle(HOME_CHANNELS.openRemoteGuide, () => tabManager?.openHelpTab('remote-setup'))
   ipcMain.handle(HOME_CHANNELS.githubStars, () => null)
-  ipcMain.handle(HOME_CHANNELS.starPromptShouldShow, (): StarPromptShow => ({
-    show: false,
-    docOpens: 0,
-  }))
-  ipcMain.handle(HOME_CHANNELS.starPromptAction, () => {})
+  ipcMain.handle(HOME_CHANNELS.starPromptShouldShow, (event) => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    return claimStarPrompt(APP_SETTINGS_PATH())
+  })
+  ipcMain.handle(HOME_CHANNELS.starPromptAction, (event, action: StarPromptAction) => {
+    assertTrustedSettingsSender(event, shellWindow?.webContents)
+    setStarPromptPreference(APP_SETTINGS_PATH(), action)
+  })
 }
 
 function stringPaths(value: unknown): string[] {
@@ -7439,6 +7475,7 @@ let workspaceAgentIpcRegistered = false
 
 let experimentalBot: BotHost | undefined
 let botTray: Tray | undefined
+let trayLayout = ''
 let botOpenPending: 'home'|'notices'|null = null
 function showBotHome(): void {
   revealBot('home')
@@ -7449,21 +7486,38 @@ function revealBot(target:'home'|'notices'):void {
   shellWindow?.webContents.send(BOT_CHANNELS.open)
 }
 function syncBotDesktop(): void {
+  const bot = !!experimentalBot?.settings().enabled
+  desktopPet?.botChanged(bot)
   if (process.platform === 'win32') {
-    if (experimentalBot?.settings().enabled && !botTray) {
-      botTray = new Tray(nativeImage.createFromPath(botTrayIcon).resize({ width: 24, height: 24 }))
+    const pet = !!desktopPet?.enabled
+    const layout = [bot, pet, currentLang()].join(':')
+    if ((bot || pet) && (!botTray || trayLayout !== layout)) {
+      if (!botTray) {
+        botTray = new Tray(nativeImage.createFromPath(botTrayIcon).resize({ width: 24, height: 24 }))
+        botTray.on('click', () => {
+          if (experimentalBot?.settings().enabled) showBotHome()
+          else revealShellWindow()
+        })
+      }
+      trayLayout = layout
       const zh = currentLang().startsWith('zh')
-      botTray.setToolTip(zh ? '大狗 Bot' : 'BigDog Bot')
-      botTray.on('click', showBotHome)
+      botTray.setToolTip(pet ? (zh ? '大狗 Office' : 'BigDog Office') : (zh ? '大狗 Bot' : 'BigDog Bot'))
       botTray.setContextMenu(
         Menu.buildFromTemplate([
-          { label: zh ? '打开大狗 Bot' : 'Open BigDog Bot', click: showBotHome },
+          ...(pet ? [
+            { label: zh ? '打开大狗 Office' : 'Open BigDog Office', click: revealShellWindow },
+            { label: zh ? '找回桌宠' : 'Locate desktop pet', click: () => desktopPet?.locate() },
+          ] : []),
+          ...(bot ? [{ label: zh ? '打开大狗 Bot' : 'Open BigDog Bot', click: showBotHome }] : []),
           { label: zh ? '退出大狗' : 'Quit BigDog Office', click: () => app.quit() },
         ]),
       )
-    } else if (!experimentalBot?.settings().enabled && botTray) {
+    } else if (!bot && !pet && botTray) {
       botTray.destroy()
       botTray = undefined
+      trayLayout = ''
+      if (!shellWindow && !BrowserWindow.getAllWindows().length && quitIntent.shouldQuitWhenAllWindowsClosed())
+        app.quit()
     }
   }
   if (shellWindow && !shellWindow.isDestroyed()) shellWindow.webContents.send(BOT_CHANNELS.changed)
@@ -7472,8 +7526,9 @@ function getExperimentalBot(): BotHost {
   return (experimentalBot ??= new BotHost(
     join(app.getPath('userData'), 'experimental-bot'),
     {
-      accepted: (request, session) => {
-        const prior = getAssistantTaskService().store.receiptForRequest(request)
+      accepted: (request, session, kind) => {
+        const store = getAssistantTaskService().store
+        const prior = kind === 'reply' ? store.replyReceipt(request) : store.receiptForRequest(request)
         return prior?.task.sessionId === session ? prior.task.id : undefined
       },
       workspace: () => getWorkspaceAgentRuntime().getWorkspace(),
@@ -7489,7 +7544,7 @@ function getExperimentalBot(): BotHost {
           reservedId: id,
         })
       },
-      submit: async (session, input) => {
+      submit: async (session, input, expectedQuestion) => {
         const tasks = getAssistantTaskService()
         if (input.requestId) {
           const prior = tasks.store.receiptForRequest(input.requestId)
@@ -7502,26 +7557,65 @@ function getExperimentalBot(): BotHost {
             return { taskId: prior.task.id }
           }
         }
-        return submitAssistantMessage(tasks, getWorkspaceAgentRuntime(), session, input, false)
+        return submitAssistantMessage(
+          tasks,
+          getWorkspaceAgentRuntime(),
+          session,
+          input,
+          false,
+          expectedQuestion,
+        )
       },
       task: (id) => getAssistantTaskService().store.get(id),
+      openSaved: async (workspaceId, task, index) => {
+        const service = getAssistantTaskService()
+        const runtime = getWorkspaceAgentRuntime()
+        service.store.assertVisible(task.id)
+        const file = service.store.saveTargets(task.id)[index]?.saved
+        if (!file || basename(file.path).slice(0, 256) !== task.resolution?.savedFiles[index])
+          throw new Error('bot_result_changed')
+        const observed = await runtime.observeAssistantTarget(
+          task.sessionId,
+          file.path,
+          service.bootId,
+        )
+        const workspace = await runtime.getWorkspace()
+        const current = service.store.currentForSession(task.sessionId)
+        if (
+          !getExperimentalBot().settings().enabled ||
+          workspace?.id !== workspaceId ||
+          current?.id !== task.id ||
+          current.revision !== task.revision ||
+          observed.version.dirty ||
+          !sameTaskTarget(file, observed.version)
+        )
+          throw new Error('bot_result_changed')
+        await runtime.openFile(file.path, workspaceId)
+      },
+      onTaskChanged: (listener) => getAssistantTaskService().store.onTaskChanged(listener),
       stopSession: (id) => getAssistantTaskService().stopSession(id),
     },
     syncBotDesktop,
     (item, botId) => {
+      desktopPet?.botNotice(botId, item.kind === 'reminder' || item.kind === 'digest')
       if (BotNotification.isSupported() && !shellWindow?.isFocused()) {
-        const notification = new BotNotification({ title: item.kind==='message'?item.title:'大狗 Bot', body: item.kind==='message'?item.body:item.title })
+        const notification = new BotNotification({
+          title: item.kind === 'message' ? item.title : '大狗 Bot',
+          body: item.kind === 'message' ? item.body : item.title,
+        })
         notification.on('click', () => {
           void getExperimentalBot()
             .homeForNotice(botId)
             .then((session) => getWorkspaceAgentRuntime().resumeSession(session))
-            .then(()=>revealBot('notices'))
+            .then(() => revealBot('notices'))
             .catch(() => {})
         })
         notification.show()
       }
     },
-    process.platform === 'win32' && process.env.GENOFFICE_E2E !== '1' ? new WindowsWechatDesktop() : undefined,
+    process.platform === 'win32' && process.env.GENOFFICE_E2E !== '1'
+      ? new WindowsWechatDesktop()
+      : undefined,
   ))
 }
 
@@ -7620,6 +7714,79 @@ function registerWorkspaceAgentIpc(): void {
     guard(event)
     return runtime().chooseWorkspace()
   })
+  ipcMain.handle(WORKSPACE_AGENT_CHANNELS.folderConversation, async (event, value: unknown) => {
+    guard(event)
+    const paths = dropPaths.parse(value)
+    const catalog = getWorkspaceLocationCatalog()
+    const entries = await catalog.inspect(paths)
+    const dirs = entries.filter((e) => e.directory)
+    if (!dirs.length) return null
+    const files = entries.filter((e) => !e.directory).map((e) => e.path)
+    if (dirs.length > 1 && files.length) throw new Error('workspace_ambiguous_drop')
+    const newRoots = dirs.filter(
+      (d) =>
+        !insideAnyRoot(d.path) &&
+        !dirs.some((other) => other !== d && insidePath(other.path, d.path)),
+    )
+    if (newRoots.length) await catalog.register(newRoots.map((d) => d.path))
+    let selected
+    for (const dir of dirs) {
+      const ws = await runtime().setWorkspace(dir.path)
+      const titles = new Set((await runtime().listSessions(ws.id)).map((session) => session.title))
+      const base = ws.name.slice(0, 112)
+      let title = base
+      for (let n = 2; titles.has(title); n++) title = base + ' · ' + n
+      selected = await runtime().createSession(ws.id, { title })
+      if (files.length) await runtime().addContextFiles(selected.id, files)
+    }
+    return selected
+  })
+  ipcMain.handle(WORKSPACE_AGENT_CHANNELS.fileAction, async (event, action: unknown) => {
+    guard(event)
+    const ws = await runtime().getWorkspace()
+    if (!ws) throw new Error('workspace_browser_scope')
+    const roots = [...folderRootPaths(), ...(ws.source === 'project' ? [] : [ws.root])]
+    const files = savedWorkspaceLocations(
+      readAppSettings(APP_SETTINGS_PATH())[WORKSPACE_LOCATIONS_KEY],
+    )
+    const result = await runBrowserFileAction(action, {
+      workspaceId: ws.id,
+      roots,
+      current: () => runtime().browserActive(ws.id),
+      resolve: (p) => localUserFilePolicy().resolve(p, ws.root),
+      protectedFolder: (p) =>
+        runtime().containsWorkspaceRoot(p) || insidePath(p, app.getPath('userData')),
+      visibleFile: (p) =>
+        isUserVisibleFile(p, fileTargetSources()) ||
+        files.some((f) => !f.directory && !relative(f.path, p)),
+      openFiles: () => [...(tabManager?.openFilePaths() ?? []), ...detachedFilePaths()],
+      errors: {
+        badArgs: tm('errBadArgs'),
+        badName: tm('errBadName'),
+        missing: tm('errMissing'),
+        exists: tm('errExists'),
+        failed: tm('errRenameFailed'),
+      },
+      copy: (p) => copyBrowserItem(p, (format, data) => clipboard.writeBuffer(format, data)),
+      reveal: (p) => shell.showItemInFolder(p),
+      trash: (p) => shell.trashItem(p),
+      changed: (from, to, directory) => {
+        const paths = directory ? trackedFilesUnder(from) : [from]
+        if (to) {
+          if (directory) afterFolderMoved(from, to, paths)
+          else afterFileMoved(from, to)
+        } else {
+          removeRecentFiles(paths)
+          removeStarredFiles(paths)
+          syncBrowserPaths(from)
+        }
+      },
+    })
+    if (!result.changed && result.path)
+      shellWindow?.webContents.send(HOME_CHANNELS.folderChanged, [dirname(result.path)])
+    return result
+  })
+
   ipcMain.handle(WORKSPACE_AGENT_CHANNELS.setWorkspace, (event, path: unknown) => {
     guard(event)
     if (typeof path !== 'string' || !path.trim()) throw new Error('Workspace path is required.')
@@ -8253,6 +8420,19 @@ function registerTabsIpc(): void {
       canReopen: recentlyClosed.getEntries().length > 0,
       tm,
       actions: tabMenuActions(),
+      wpsItems: tab.filePath && existsSync(tab.filePath) ? wpsMenu({
+        path: tab.filePath,
+        window: shellWindow,
+        zh: currentLang().startsWith('zh'),
+        runner: bundledCliRunner,
+        allowed: () => true,
+        isCurrent: async () => {
+          const file = tab.filePath
+          if (!file || !tabManager || !tabManager.list().some((item) => item.id === id && item.filePath === file))
+            return false
+          return !getDocumentContextService().liveReference(file)?.dirty() && !(tabManager.isFileDirty(file))
+        },
+      }) : [],
     })
     Menu.buildFromTemplate(template).popup({
       window: shellWindow,
@@ -9361,7 +9541,7 @@ app.once('will-quit', () => {
   setModelUsageRecorder(undefined)
   modelUsageStore?.close()
 })
-const openHomeSettings = (section: 'aiModel' | 'skills'): void => {
+const openHomeSettings = (section: 'aiModel' | 'skills' | 'experiments'): void => {
   const win = shellWindow
   if (!win || win.isDestroyed()) return
   // the request may come from a detached window or while the shell is minimized
@@ -9383,7 +9563,7 @@ const projectChats = registerProjectIpc({
   senderFile: (id) =>
     tabManager?.describeWebContents(id)?.filePath ?? detachedFileForWebContents(id),
 })
-let pendingHomeConversation: string | null = null
+let pendingHomeConversation: import('../shared/workspace-agent-api').HomeConversationLink | null = null
 ipcMain.handle('home:pending-conversation', (event) => {
   assertTrustedSettingsSender(event, shellWindow?.webContents)
   const id = pendingHomeConversation
@@ -9462,6 +9642,112 @@ registerIntegrationsIpc({
 })
 registerTabsIpc()
 registerWorkspaceAgentIpc()
+const desktopPet = new DesktopPetHost({
+  modelConfigured: async () => (await connectionSetupService.inspect()).usable,
+  document: currentDocumentSource,
+  contexts: getDocumentContextService,
+  upcoming: (workspaceId, now) => experimentalBot?.upcoming(workspaceId, now),
+  settingsPath: APP_SETTINGS_PATH,
+  shell: () => shellWindow?.webContents,
+  store: () => getAssistantTaskService().store,
+  runtime: getWorkspaceAgentRuntime,
+  tasks: getAssistantTaskService,
+  domain: () => undefined,
+  lang: currentLang,
+  botEnabled: () => !!experimentalBot?.settings().enabled,
+  bot: getExperimentalBot,
+  onSessionsChanged: (listener) => sessionStoreFor(app.getPath('userData')).onChanged(listener),
+  syncTray: syncBotDesktop,
+  readSession(key) {
+    const ids = readAppSettings(APP_SETTINGS_PATH()).desktopPetSessions as
+      Record<string, unknown> | undefined
+    const value = ids?.[key]
+    return typeof value === 'string' && /^[a-f0-9-]{36}$/i.test(value) ? value : undefined
+  },
+  remember(key, id) {
+    const saved = readAppSettings(APP_SETTINGS_PATH()).desktopPetSessions
+    const ids = saved && typeof saved === 'object' ? ({ ...saved } as Record<string, string>) : {}
+    if (id) ids[key] = id
+    else delete ids[key]
+    writeAppSetting(APP_SETTINGS_PATH(), 'desktopPetSessions', ids)
+  },
+  active: (id) => {
+    try {
+      return (
+        mobileOwnership().allowed(id) &&
+        sessionStoreFor(app.getPath('userData')).info(id).state === 'active'
+      )
+    } catch {
+      return false
+    }
+  },
+  submit: (id, input, expectedQuestion, independent) =>
+    submitAssistantMessage(
+      getAssistantTaskService(),
+      getWorkspaceAgentRuntime(),
+      id,
+      parseAgentInput(input),
+      false,
+      expectedQuestion,
+      independent,
+      'desktop-pet',
+    ),
+  openHome: async (id) => {
+    if (id) {
+      if (sessionStoreFor(app.getPath('userData')).info(id).state !== 'active')
+        throw new Error('pet_context_changed')
+      await getWorkspaceAgentRuntime().resumeSession(id)
+    }
+    const result = id
+      ? getAssistantTaskService().store.currentForSession(id)?.resolution
+      : undefined
+    pendingHomeConversation =
+      id && result?.state === 'completed'
+        ? { id, reveal: { taskId: result.taskId, revision: result.revision } }
+        : (id ?? '')
+    revealShellWindow()
+    tabManager?.openHomeTab()
+    shellWindow?.webContents.send('home:open-conversation', pendingHomeConversation)
+  },
+  openSaved: async (id, workspaceId, task, file) => {
+    const runtime = getWorkspaceAgentRuntime()
+    const service = getAssistantTaskService()
+    const observed = await runtime.observeAssistantTarget(id, file.path, service.bootId)
+    service.store.assertVisible(task.id)
+    const current = service.store.currentForSession(id)
+    if (
+      current?.id !== task.id ||
+      current.revision !== task.revision ||
+      observed.version.dirty ||
+      !sameTaskTarget(file, observed.version)
+    )
+      throw new Error('pet_stale_file')
+    revealShellWindow()
+    await runtime.openFile(file.path, workspaceId)
+  },
+  openTask: async (id) => {
+    const store = getAssistantTaskService().store
+    store.assertVisible(id)
+    const session = store.get(id).sessionId
+    if (sessionStoreFor(app.getPath('userData')).info(session).state !== 'active')
+      throw new Error('pet_context_changed')
+    await sessionManagement.resume(session)
+  },
+  openBot: async (botId) => {
+    if (!experimentalBot?.settings().enabled) throw new Error('bot_disabled')
+    if (botId) {
+      const session = await experimentalBot.homeForNotice(botId)
+      await getWorkspaceAgentRuntime().resumeSession(session)
+    }
+    revealBot(botId ? 'notices' : 'home')
+  },
+  openSettings: (section) => {
+    revealShellWindow()
+    if (shellWindow?.webContents.isLoadingMainFrame())
+      shellWindow.webContents.once('did-finish-load', () => openHomeSettings(section))
+    else openHomeSettings(section)
+  },
+})
 registerDroppedFilesIpc()
 registerUserSkillsIpc({
   recommendedSkillsDir,
@@ -9766,6 +10052,7 @@ app.whenReady().then(async () => {
     })
   }
 
+  desktopPet?.start()
   void getExperimentalBot().start().then(syncBotDesktop).catch(error => console.error('[BigDog Bot]', error))
   powerMonitor.on('resume', () => experimentalBot?.resumeClock())
   openWithLastSession(pendingLaunchPaths)
@@ -9884,6 +10171,7 @@ app.on('will-quit', () => releaseMonitor?.stop())
 
 app.on('before-quit', () => quitIntent.request())
 app.once('will-quit', () => {
+  desktopPet?.stop()
   experimentalBot?.close()
   botTray?.destroy()
   botTray = undefined

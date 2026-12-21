@@ -2,7 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { htmlDir, htmlLang, type Lang } from '@genoffice/i18n'
 import App from './App'
 import { LocaleProvider } from './i18n/locale'
-import type { UiTheme } from '../shared/ipc'
+import type { DocTheme, UiTheme } from '../shared/ipc'
 import '@genoffice/ui/tokens.css'
 import '@genoffice/ui/screentip.css'
 import '@genoffice/ui/ai-model-picker.css'
@@ -25,14 +25,22 @@ function applyTheme(theme: UiTheme): void {
   else document.documentElement.setAttribute('data-theme', theme)
 }
 
+function applyDocumentTheme(theme: DocTheme): void {
+  if (theme === 'follow') delete document.documentElement.dataset.docTheme
+  else document.documentElement.dataset.docTheme = theme
+}
+
 void (async () => {
-  const [lang, theme] = await Promise.all([
+  const [lang, theme, docTheme] = await Promise.all([
     window.pdfApi.getLanguage().catch(() => 'zh' as const),
     window.pdfApi.getTheme().catch(() => 'system' as const),
+    window.pdfApi.getDocumentTheme?.().catch(() => 'follow' as const),
   ])
   document.documentElement.lang = htmlLang(lang as Lang)
   document.documentElement.dir = htmlDir(lang)
   applyTheme(theme)
+  applyDocumentTheme(docTheme ?? 'follow')
+  window.pdfApi.onDocumentThemeChanged?.(applyDocumentTheme)
   window.pdfApi.onThemeChanged(applyTheme)
   await window.pdfApi
     ?.getAiPanelPrefs?.()

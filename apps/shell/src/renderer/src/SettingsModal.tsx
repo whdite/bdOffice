@@ -283,7 +283,7 @@ export function AccountConnections({ lang, page }: { lang: string; page: 'api' |
     return (
       <div className={`set-runtime-card${selected ? ' selected' : ''}`} key={provider.id}>
         <div className={`set-runtime-mark ${provider.id}`} aria-hidden="true">
-          <ProviderLogo id={provider.id==='codex'?'codex':'anthropic'} />
+          <ProviderLogo id={provider.id === 'codex' ? 'openai' : 'anthropic'} />
         </div>
         <div className="set-runtime-copy">
           <div className="set-runtime-name">{provider.label}</div>

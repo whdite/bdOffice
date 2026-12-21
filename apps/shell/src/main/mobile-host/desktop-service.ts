@@ -12,6 +12,8 @@ import {
 } from '../../shared/mobile-host-api'
 import { RemoteIdentityStore } from './identity-store'
 import { startLocalRemote } from './local-remote'
+import { lanBinding, lanInterfaces } from './lan'
+import { hostname } from 'node:os'
 import {
   readPreviousRemoteOrigin,
   readRemoteConfig,
@@ -26,6 +28,8 @@ type DesktopConnection = Awaited<ReturnType<typeof connectDesktopRemote>>
 type LocalServer = Awaited<ReturnType<typeof startLocalRemote>>
 type Runtime = {
   gateway?: MobileDevHost
+  identities?: RemoteIdentityStore
+  wifi?: { server: string; certificate: string; name: string }
   remote?: DesktopConnection
   localServer?: LocalServer
   settings?: SavedSettings
@@ -43,6 +47,8 @@ export function remoteAdminError(error: unknown): RemoteAdminError {
   const cause = error as { code?: string; status?: number; message?: string } | null
   if (cause?.code === 'EADDRINUSE' || cause?.code === 'REMOTE_PORT_IN_USE')
     return 'REMOTE_PORT_IN_USE'
+  if (cause?.code === 'REMOTE_WIFI_UNAVAILABLE') return 'REMOTE_WIFI_UNAVAILABLE'
+  if (cause?.message === 'authorization_required') return 'REMOTE_LOGIN_REQUIRED'
   if (cause?.code === 'INVALID_SERVER') return 'REMOTE_CONFIG_INVALID'
   if (cause?.code === 'ACCOUNT_AUTH_REQUIRED') return 'REMOTE_AUTH_REQUIRED'
   if (cause?.status === 401 || cause?.status === 403) return 'REMOTE_AUTH_FAILED'
@@ -59,6 +65,20 @@ function normalizeInput(input: unknown, previous: SavedSettings): SavedSettings 
   if (!value || typeof value.autoStart !== 'boolean') throw new SetupError('REMOTE_CONFIG_INVALID')
   const transport = value.transport ?? previous.transport
   if (transport !== 'auto' && transport !== 'relay') throw new SetupError('REMOTE_CONFIG_INVALID')
+  if (value.mode === 'wifi') {
+    if (
+      value.lanAddress !== undefined &&
+      (typeof value.lanAddress !== 'string' || value.lanAddress.length > 15)
+    )
+      throw new SetupError('REMOTE_CONFIG_INVALID')
+    return {
+      ...previous,
+      mode: value.mode,
+      autoStart: value.autoStart,
+      transport,
+      lanAddress: value.lanAddress || undefined,
+    }
+  }
   if (value.mode === 'local')
     return { ...previous, mode: 'local', autoStart: value.autoStart, transport }
   if (
@@ -91,7 +111,6 @@ export class DesktopRemoteService {
   private readonly settingsPath: string
   private vault?: RemoteVault
   private settingsRead?: Promise<SavedSettings>
-  private identities?: RemoteIdentityStore
   private tail = Promise.resolve()
   private runtime?: Runtime
   private starting?: Runtime
@@ -109,6 +128,7 @@ export class DesktopRemoteService {
       options: { signal: AbortSignal; authorize: boolean; local: boolean },
     ) => Promise<DesktopConnection>,
     private readonly environment: NodeJS.ProcessEnv = process.env,
+    private readonly onStartup?: (ok: boolean, error?: unknown) => void,
   ) {
     this.settingsPath = join(userData, 'mobile', 'remote-settings.vault')
   }
@@ -126,10 +146,11 @@ export class DesktopRemoteService {
   private defaults(): SavedSettings {
     const previous = readPreviousRemoteOrigin(this.userData)
     return {
-      mode: 'external',
+      mode:
+        previous && !previous.includes('/relay/') ? 'external' : 'wifi',
       autoStart: false,
       transport: 'auto',
-      serverUrl: previous?.startsWith('https:') ? previous : '',
+      serverUrl: previous?.startsWith('https:') && !previous.includes('/relay/') ? previous : '',
       account: '',
     }
   }
@@ -169,7 +190,8 @@ export class DesktopRemoteService {
     })
     const runtime = this.runtime
     const localAvailable = !runtime?.localServer || runtime.localServer.running()
-    const online = localAvailable && (runtime?.remote?.host.isOnline() ?? false)
+    const online =
+      localAvailable && (!!runtime?.wifi || (runtime?.remote?.host.isOnline() ?? false))
     const routes = online
       ? (runtime?.remote?.host.connectionModes() ?? [])
           .map((item) => item.mode?.toLowerCase())
@@ -180,14 +202,16 @@ export class DesktopRemoteService {
       : []
     return {
       enabled: Boolean(runtime),
+      lanAddresses: lanInterfaces().map((item) => item.address),
+      activeMode: runtime?.settings?.mode,
       online,
       canInvite: Boolean(runtime && localAvailable && (!runtime.remote || online)),
       phase: this.phase,
       settings: { ...settings, hasPassword: Boolean(password) },
       managedByEnvironment: this.managedByEnvironment,
       error: this.error ?? (!localAvailable ? 'REMOTE_UNAVAILABLE' : error),
-      serverUrl: runtime?.remote?.api.baseUrl,
-      name: runtime?.remote?.identity.name,
+      serverUrl: runtime?.wifi?.server || runtime?.remote?.api.baseUrl,
+      name: runtime?.wifi?.name || runtime?.remote?.identity.name,
       routes: [...new Set(routes)],
       invitationState: runtime?.gateway?.invitationState(),
       devices: (runtime?.gateway?.identities?.list() ?? []).map((row) => ({
@@ -283,8 +307,6 @@ export class DesktopRemoteService {
     this.runtime?.requests.abort()
     return this.serialize(async () => {
       await this.stopRuntime()
-      this.identities?.close()
-      this.identities = undefined
     })
   }
 
@@ -293,6 +315,7 @@ export class DesktopRemoteService {
     await runtime.remote?.stop().catch(() => {})
     await runtime.gateway?.close().catch(() => {})
     await runtime.localServer?.close().catch(() => {})
+    runtime.identities?.close()
   }
 
   private async stopRuntime() {
@@ -324,21 +347,41 @@ export class DesktopRemoteService {
     this.starting = runtime
     this.phase = 'starting'
     try {
-      const config = await this.connectionConfig(settings, runtime)
-      const port = settings
-        ? 0
-        : Number(this.environment.BIGDOG_MOBILE_PORT ?? MOBILE_HOST_DEFAULT_PORT)
+      const wifi =
+        settings?.mode === 'wifi'
+          ? await lanBinding(this.secureSettings(), settings.lanAddress)
+          : undefined
+      const config = wifi ? undefined : await this.connectionConfig(settings, runtime)
+      const port = wifi
+        ? MOBILE_HOST_DEFAULT_PORT
+        : settings
+          ? 0
+          : Number(this.environment.BIGDOG_MOBILE_PORT ?? MOBILE_HOST_DEFAULT_PORT)
       if (!settings && (!Number.isInteger(port) || port < 1 || port > 65535))
         throw new SetupError('REMOTE_CONFIG_INVALID')
       runtime.requests.signal.throwIfAborted()
-      const code = config?.pairingCode ?? this.environment.BIGDOG_MOBILE_PAIRING_CODE ?? ''
+      const code = wifi
+        ? randomBytes(16).toString('hex')
+        : (config?.pairingCode ?? this.environment.BIGDOG_MOBILE_PAIRING_CODE ?? '')
       if (!/^[^\s\x00-\x1f\x7f]{6,128}$/.test(code)) throw new SetupError('REMOTE_CONFIG_INVALID')
-      const db = (this.identities ??= new RemoteIdentityStore(
-        join(this.userData, 'mobile', 'identity.sqlite'),
+      const db = (runtime.identities = new RemoteIdentityStore(
+        join(
+          this.userData,
+          'mobile',
+          wifi
+            ? 'wifi-identity.sqlite'
+            : 'identity.sqlite',
+        ),
       ))
       runtime.gateway = new MobileDevHost(this.dependencies(), code, Date.now, db)
-      const boundPort = await runtime.gateway.start(port)
+      const boundPort = await runtime.gateway.start(port, wifi)
       runtime.requests.signal.throwIfAborted()
+      if (wifi)
+        runtime.wifi = {
+          server: 'https://' + wifi.address + ':' + boundPort,
+          certificate: wifi.der,
+          name: hostname().slice(0, 75) || '大狗电脑',
+        }
       if (config) {
         runtime.remote = await this.connect(config, boundPort, runtime.gateway, {
           signal: runtime.requests.signal,
@@ -349,7 +392,9 @@ export class DesktopRemoteService {
       runtime.requests.signal.throwIfAborted()
       this.runtime = runtime
       this.phase = 'running'
+      this.onStartup?.(true)
     } catch (error) {
+      if (!runtime.requests.signal.aborted) this.onStartup?.(false, error)
       await this.release(runtime)
       this.phase = 'stopped'
       throw error

@@ -3,6 +3,13 @@ import type { FileKind, FileCapabilityInfo } from '@genoffice/file-parse/file-ty
 
 export type WorkspaceFileType = FileKind
 
+/** A deep link may expand a single committed answer. No conversation text travels with it. */
+export interface HomeConversationRequest {
+  id: string
+  reveal?: { taskId: string; revision: number }
+}
+export type HomeConversationLink = string | HomeConversationRequest
+
 export interface WorkspaceDescriptor {
   id: string
   root: string
@@ -191,6 +198,8 @@ export interface RunReviewPage {
 }
 
 export interface AgentSessionSummary {
+  /** Physical directory backing a folder conversation. Never a virtual project path. */
+  folderPath?: string
   id: string
   workspaceId: string
   project?: { id: string; name: string }
@@ -333,7 +342,20 @@ export interface WorkspaceSearchRequest {
   limit?: number
 }
 
+export type BrowserFileAction = { workspaceId: string; path: string } & (
+  | { kind: 'create' | 'mkdir' | 'rename'; name: string }
+  | { kind: 'move' | 'paste'; destination: string; keepBoth?: boolean }
+  | { kind: 'copy' | 'duplicate' | 'reveal' | 'trash' }
+)
+export interface BrowserFileResult {
+  path?: string
+  changed?: { from: string; to?: string }
+}
+
 export interface WorkspaceAgentApi {
+  fileAction(action: BrowserFileAction): Promise<BrowserFileResult>
+  /** Returns null for a drop containing only files, so the composer can use normal attachment handling. */
+  folderConversation(paths:string[]):Promise<AgentSessionSummary | null>
   prepareContext(): Promise<WorkspaceAgentContext | null>
   clearDocumentContext(): Promise<void>
   getContextSelection(
@@ -423,6 +445,8 @@ export const WORKSPACE_AGENT_CHANNELS = {
   getContext: 'workspace-agent:get-context',
   openWorkspace: 'workspace-agent:open-workspace',
   setWorkspace: 'workspace-agent:set-workspace',
+  fileAction: 'workspace-agent:browser-file-action',
+  folderConversation: 'workspace-agent:folder-conversation',
   listProjectWorkspaces: 'workspace-agent:list-project-workspaces',
   setProjectWorkspace: 'workspace-agent:set-project-workspace',
   listFiles: 'workspace-agent:list-files',

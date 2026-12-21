@@ -309,6 +309,8 @@ export {
   BLANK_STYLES_BY_NAME,
   BLANK_STYLE_ON_TOGGLES_BY_ID,
   buildBlankDocx,
+  eastAsianDefaults,
+  documentDefaultsForText,
   customLevelFromNumberingLevel,
   customLevelXml,
   mergeLevelXml,
@@ -576,3 +578,5 @@ export {
   pictureParagraphRevision,
   type PictureParagraphRevision,
 } from './picture-paragraph-revision'
+
+export { tableContainerTwips, distributeTableWidths, DEFAULT_BODY_TWIPS } from './table-geometry'

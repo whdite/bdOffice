@@ -6,7 +6,7 @@
 import type { AiSectionState } from './page-setup'
 
 /** A4 with 2.54 cm margins: the text width assumed for a document that does not exist yet */
-export const DEFAULT_TEXT_WIDTH_TWIPS = 9026
+export { DEFAULT_BODY_TWIPS as DEFAULT_TEXT_WIDTH_TWIPS } from '@genoffice/docx-engine'
 
 const SIDE_BY_SIDE_CSS =
   /display\s*:\s*(?:inline-)?(?:flex|grid)|display\s*:\s*inline-block|column-count\s*:|columns\s*:|float\s*:\s*(?:left|right)/i

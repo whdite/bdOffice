@@ -11,12 +11,12 @@ import { DogIllustration } from './DogIllustration'
 import { starterTasks } from './desktop-guide'
 
 const formats: Record<string, [string, string]> = {
-  docx: ['W', '#316be0'],
-  xlsx: ['X', '#178452'],
-  pptx: ['P', '#d4532e'],
-  md: ['M', '#8058d3'],
-  html: ['<>', '#058c92'],
-  pdf: ['PDF', '#d94b55'],
+  docx: ['W', '#2664cc'],
+  xlsx: ['X', '#1b7f4d'],
+  pptx: ['P', '#cf4a24'],
+  md: ['M', '#6f4cc3'],
+  html: ['<>', '#08888f'],
+  pdf: ['PDF', '#c93645'],
 }
 export function DocumentGlyph({ ext }: { ext: string }) {
   const [name, color] = formats[ext] ?? ['•', '#4d637b']

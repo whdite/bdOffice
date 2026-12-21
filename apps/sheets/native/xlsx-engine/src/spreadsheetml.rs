@@ -103,6 +103,7 @@ pub(crate) fn convert_to_xlsx(source: &Path, target: &Path) -> Result<ConvertRes
         crate::xlsx_package::STYLES_XML,
     )?;
     Ok(ConvertResult {
+        formula_audit: None,
         sheets: sheets.len(),
         cells,
     })

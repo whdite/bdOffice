@@ -55,6 +55,8 @@ const MC_URI = `${T}markup-compatibility/2006`
  */
 const CANONICAL_PREFIX_BY_URI: ReadonlyMap<string, string> = new Map([
   [W_URI, 'w'],
+  [`${T}package/2006/relationships`, ''],
+  [`${T}package/2006/content-types`, ''],
   [`${T}officeDocument/2006/relationships`, 'r'],
   [`${T}officeDocument/2006/math`, 'm'],
   [A_URI, 'a'],
@@ -353,7 +355,7 @@ export function normalizeOoxmlXml(xml: string): string {
         } else if (prefix === '') {
           inject.push({ name: `xmlns:${canonical}`, value: uri }) // keep xmlns= for other content
         } else {
-          decl.name = `xmlns:${canonical}`
+          decl.name = canonical ? `xmlns:${canonical}` : 'xmlns'
         }
         newOut.set(canonical, uri)
         if (prefix === '') newOut.set('', uri)

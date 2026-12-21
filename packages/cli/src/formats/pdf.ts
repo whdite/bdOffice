@@ -3,6 +3,8 @@ import {
   convertPdfToDocx,
   convertPdfToPptx,
   convertPdfToXlsx,
+  tryOcrScannedPage,
+  ocrReviewFields,
   extract,
   PdfLoadError,
   type OcrEngine,
@@ -112,6 +114,10 @@ export const PDF_PAGE_PREVIEW_CHARS = 4000
 export const PDF_DEFAULT_PAGES = 20
 
 export interface PdfPageText {
+  text_source?: 'ocr' | 'empty' | 'unavailable'
+  needs_review?: boolean
+  review_fields?: string[]
+  confidence?: number
   page: number
   width_pt: number
   height_pt: number
@@ -137,7 +143,32 @@ export async function pdfText(bytes: Uint8Array, opts: PdfTextOptions): Promise<
     const pages = m._FPDF_GetPageCount(doc)
     const [from, to] = opts.select(pages)
     const pages_read: PdfPageText[] = []
-    for (let page = from; page <= to; page++) pages_read.push(readPage(m, doc, page, opts.maxChars))
+    for (let page = from; page <= to; page++) {
+      const item = readPage(m, doc, page, opts.maxChars)
+      if (!item.text.trim() && !item.truncated) {
+        item.text_source = 'empty'
+        item.needs_review = true
+        try {
+          const engine = ocr()
+          if (engine) {
+            const source = extract.extractPage(m, doc, page - 1)
+            if (source.scanned) {
+              const render = extract.renderPageByIndexPng(m, doc, page - 1, 3) ?? undefined
+              const result = tryOcrScannedPage(source, engine, render)
+              if (result) {
+                Object.assign(item, clipText(result.text, opts.maxChars))
+                item.text_source = 'ocr'
+                item.review_fields = ocrReviewFields(result.text)
+                if (!result.unscored) item.confidence = result.confidence
+              } else item.text_source = 'unavailable'
+            }
+          } else item.text_source = 'unavailable'
+        } catch {
+          item.text_source = 'unavailable'
+        }
+      }
+      pages_read.push(item)
+    }
     return { pages, encrypted, ...pdfMetadata(m, doc), pages_read }
   })
 }

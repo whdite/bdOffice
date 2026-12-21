@@ -1,13 +1,30 @@
+import chatIcon from './assets/chat-icon.svg'
+import { beginPathDrag, canDropInChat, canMoveDrag, droppedPaths, internalPaths } from './workspace-drag'
+import type { HomeConversationLink, HomeConversationRequest } from '../../shared/workspace-agent-api'
+
 declare global {
   interface Window {
     managedHomeChat?: {
-      onOpen(handler: (id: string) => void): () => void
-      pending(): Promise<string | null>
+      onOpen(handler: (request: HomeConversationLink) => void): () => void
+      pending(): Promise<HomeConversationLink | null>
     }
   }
 }
 import {DocumentGlyph,WelcomeArt} from './DesktopIllustrations'
-import {Clock20Regular as RecentNavIcon, Star20Regular as StarNavIcon, Sparkle20Regular as AgentNavIcon, Bot20Regular as BotNavIcon, Settings20Regular as GearNavIcon, ChevronRight16Regular as NextNavIcon, FolderOpen20Regular as OpenFileIcon, CompassNorthwest20Regular as LearnNavIcon} from '@fluentui/react-icons'
+import {
+  ArrowRight16Regular as GoIcon,
+  ArrowUpload16Regular as UploadIcon,
+  Bot20Regular as BotNavIcon,
+  ChevronRight16Regular as NextNavIcon,
+  Clock20Regular as RecentNavIcon,
+  CompassNorthwest20Regular as LearnNavIcon,
+  Folder20Regular as RailFolderIcon,
+  FolderOpen20Regular as OpenFileIcon,
+  PanelLeftContract20Regular as RailCollapseIcon,
+  PanelLeftExpand20Regular as RailExpandIcon,
+  Settings20Regular as GearNavIcon,
+  Star20Regular as StarNavIcon,
+} from '@fluentui/react-icons'
 import {OFFER_DESKTOP_ACTION,type GuideAction} from './desktop-guide'
 import {openOnboarding as startDesktopGuide} from './onboarding-copy'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -24,6 +41,7 @@ import { BotHome } from './BotHome'
 import './ai-bigdog.css'
 import { FileBadge } from './file-badge'
 import { placeFolderMenu } from './folder-menu-position'
+import { StarPromptCard } from './StarPromptCard'
 import type {
   AccountStatus,
   FolderEntry,
@@ -82,8 +100,6 @@ const GREET_ASK_KEYS = [
    sync with the main-process open-dialog filter (OPEN_DIALOG_EXTENSIONS). */
 const OPEN_LOCAL_EXTENSIONS = OPENABLE_FILE_EXTENSIONS.map((ext) => '.' + ext).join(' / ')
 
-/** drag payload of home file/folder rows (JSON array of absolute paths) */
-const DRAG_PATHS_MIME = 'application/x-genoffice-paths'
 /** hovering a collapsed folder this long while dragging expands it */
 const DRAG_EXPAND_DELAY_MS = 600
 /** expanded folders survive a home reload; the selection is per session */
@@ -793,6 +809,7 @@ function AccountEntry({
           aria-haspopup="dialog"
           aria-expanded={settingsOpen}
           aria-label={t('settings')}
+          data-tip={t('settings')}
         >
           <span className="account-avatar" aria-hidden="true">
             <GearNavIcon/>
@@ -868,12 +885,12 @@ function DropToOpenOverlay(): ReactElement | null {
     }
     window.addEventListener('dragenter', onDragEnter)
     window.addEventListener('dragleave', onDragLeave)
-    window.addEventListener('drop', onHide)
+    window.addEventListener('drop', onHide,true)
     window.addEventListener('blur', onHide)
     return () => {
       window.removeEventListener('dragenter', onDragEnter)
       window.removeEventListener('dragleave', onDragLeave)
-      window.removeEventListener('drop', onHide)
+      window.removeEventListener('drop', onHide,true)
       window.removeEventListener('blur', onHide)
     }
   }, [])
@@ -906,7 +923,7 @@ function DropToOpenOverlay(): ReactElement | null {
 
 // ── Main component ──────────────────────────────────────
 
-export function Home() {
+export function Home({ allowStarPrompt = false }: { allowStarPrompt?: boolean } = {}) {
   const i18n = useI18n()
   const { t, lang } = i18n
   // ── Paged list state (rows loaded for the current view + filter) ──
@@ -962,14 +979,19 @@ export function Home() {
     return () => { alive = false; off(); offOpen(); window.removeEventListener('bigdog-bot-open', open) }
   }, [])
   const [aiVisited, setAiVisited] = useState(false)
-  const [requestedSession, setRequestedSession] = useState<{ id: string; nonce: number }>()
+  const [requestedSession, setRequestedSession] = useState<
+    HomeConversationRequest & { nonce: number }
+  >()
   useEffect(() => {
     const bridge = window.managedHomeChat
     if (!bridge) return
     let alive = true
-    const open = (id: string) => {
+    const open = (request: HomeConversationLink) => {
       if (alive) {
-        setRequestedSession({ id, nonce: Date.now() })
+        setRequestedSession({
+          ...(typeof request === 'string' ? { id: request } : request),
+          nonce: Date.now(),
+        })
         setAiVisited(true)
         setBotMode(false)
         setAskMode(true)
@@ -1001,7 +1023,9 @@ export function Home() {
   // bumped when the Jev settings change so the current results are judged again (or the order dropped)
   const [rerankSettingsTick, setRerankSettingsTick] = useState(0)
   const [settingsRequest, setSettingsRequest] = useState<SettingsTarget | null>(null)
-  const [guideDraft, setGuideDraft] = useState<{text:string}|undefined>()
+  const [guideDraft, setGuideDraft] = useState<{text:string;sessionId?:string}|undefined>()
+  const [homePrompt, setHomePrompt] = useState('')
+  const [sidebarMode, setSidebarMode] = useState<'auto' | 'expanded' | 'rail'>('auto')
   useEffect(()=>{
     const visit=(event:Event)=>{
       const {target,prompt}=(event as CustomEvent<GuideAction>).detail??{}
@@ -1689,18 +1713,62 @@ export function Home() {
     return pool.includes(path) ? pool : [path]
   }
 
-  const onRowDragStart = (event: ReactDragEvent, paths: string[]) => {
-    event.dataTransfer.setData(DRAG_PATHS_MIME, JSON.stringify(paths))
-    event.dataTransfer.effectAllowed = 'move'
+  const onRowDragStart = (event: ReactDragEvent, paths: string[], root = false) => {
+    beginPathDrag(event, paths, root)
     setRowMenu(null)
   }
 
-  const readDragPaths = (event: ReactDragEvent): string[] => {
+  const chatDropProps = (withPrompt = false) => ({
+    onDragEnter: (e: ReactDragEvent) => {
+      if (canDropInChat(e.dataTransfer)) {
+        e.preventDefault()
+        e.stopPropagation()
+      }
+    },
+    onDragOver: (e: ReactDragEvent) => {
+      if (!canDropInChat(e.dataTransfer)) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.dataTransfer.dropEffect = 'copy'
+      e.currentTarget.setAttribute('data-chat-over', 'true')
+    },
+    onDragLeave: (e: ReactDragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null))
+        e.currentTarget.removeAttribute('data-chat-over')
+    },
+    onDrop: (e: ReactDragEvent) => {
+      if (!canDropInChat(e.dataTransfer)) return
+      e.preventDefault()
+      e.stopPropagation()
+      e.currentTarget.removeAttribute('data-chat-over')
+      void createChatFromHome(droppedPaths(e.dataTransfer), withPrompt ? homePrompt : undefined)
+    },
+  })
+  const openingFolderChat = useRef(false)
+  const createChatFromHome = async (paths: string[], prompt?: string) => {
+    if (openingFolderChat.current || !paths.length) return
+    openingFolderChat.current = true
+    setFolderMenu(null)
+    setWorkspaceDropError('')
     try {
-      const raw = JSON.parse(event.dataTransfer.getData(DRAG_PATHS_MIME)) as unknown
-      return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === 'string') : []
-    } catch {
-      return []
+      const api = window.aiOfficeWorkspaceAgent!
+      let session = await api.folderConversation(paths)
+      if (!session) {
+        const ws = await api.getWorkspace()
+        if (!ws) return
+        session = await api.createSession(ws.id)
+        await api.attachContextFiles(session.id, paths)
+      }
+      setNavigationOpen([folderSection], true)
+      await api.openHome(session.id)
+      if (prompt?.trim()) {
+        setGuideDraft({ text: prompt, sessionId: session.id })
+        setHomePrompt((previous) => (previous === prompt ? '' : previous))
+      }
+    } catch (cause) {
+      setWorkspaceDropError(String(cause))
+    } finally {
+      openingFolderChat.current = false
     }
   }
 
@@ -1714,7 +1782,7 @@ export function Home() {
   const folderDropProps = (dir: string, { autoExpand }: { autoExpand: boolean }) => ({
     onDragOver: (event: ReactDragEvent) => {
       if (rootOf(dir, roots)?.usable === false) return
-      if (!event.dataTransfer.types.includes(DRAG_PATHS_MIME)) return
+      if (!canMoveDrag(event.dataTransfer)) return
       event.preventDefault()
       event.dataTransfer.dropEffect = 'move'
       if (dropTarget !== dir) {
@@ -1736,7 +1804,8 @@ export function Home() {
       event.preventDefault()
       setDropTarget(null)
       clearDragExpand()
-      const paths = readDragPaths(event).filter((p) => p !== dir && !isUnder(p, dir))
+      if (!canMoveDrag(event.dataTransfer))return
+      const paths = internalPaths(event.dataTransfer).filter((p) => p !== dir && !isUnder(p, dir))
       if (paths.length > 0) void doMove(paths, dir, 'ask')
     },
   })
@@ -1787,24 +1856,41 @@ export function Home() {
   ]
 
   const formatNames:Record<string,string>={docx:'文档',xlsx:'表格',pptx:'演示文稿',md:'Markdown',html:'HTML',pdf:'PDF'}
-  function openFileButton(){
-    return <button type="button" className="desk-action home-open" data-tip={OPEN_LOCAL_EXTENSIONS} onClick={()=>void window.aiOffice.browse()}><OpenFileIcon aria-hidden="true"/>{t('openLocal')}</button>
-  }
 
   function renderQuickCards() {
+    const zh = lang.startsWith('zh')
     return (
-      <div className="quick-cards">
-        {NEW_ITEMS.map((item) => (
-          <button type="button" key={item.ext} className="quick-card" data-format={item.ext} title={item.title} onClick={() => void item.action()}>
-            <DocumentGlyph ext={item.ext}/>
-            <span className="quick-text">
-              <span className="quick-title-row">
-                <span className="quick-title">{lang==='zh'?formatNames[item.ext]:item.title}</span>
-              </span>
-              <span className="quick-sub">{item.sub}</span>
-            </span>
+      <div className="quick-create" aria-label={t('secQuickStart')}>
+        <div className="quick-create-head">
+          <span className="quick-create-label">{zh ? '快速新建' : 'Create new'}</span>
+          <button
+            type="button"
+            className="quick-open-link"
+            data-tip={OPEN_LOCAL_EXTENSIONS}
+            onClick={() => void window.aiOffice.browse()}
+          >
+            <OpenFileIcon aria-hidden="true" />
+            <span>{t('openLocal')}</span>
           </button>
-        ))}
+        </div>
+        <div className="quick-cards">
+          {NEW_ITEMS.map((item) => (
+            <button
+              type="button"
+              key={item.ext}
+              className="quick-card"
+              data-format={item.ext}
+              title={`${item.title} (${item.sub})`}
+              onClick={() => void item.action()}
+            >
+              <DocumentGlyph ext={item.ext} />
+              <span className="quick-card-text">
+                <span className="quick-title">{zh ? formatNames[item.ext] : item.title}</span>
+                <span className="quick-sub">{item.sub}</span>
+              </span>
+            </button>
+          ))}
+        </div>
       </div>
     )
   }
@@ -1893,6 +1979,7 @@ export function Home() {
       </button>
       {folderMenu && menuOpenAt('tree', entry.path) && (
         <div className="folder-menu" role="menu" ref={folderMenuPopRef}>
+          {(rootEntry?.readable??true)&&<button role="menuitem" onClick={()=>void createChatFromHome([entry.path])}>{zhUi?'在 AI 大狗中新建会话':'Start AI chat here'}</button>}
           {editableAt(entry.path) && (
             <button role="menuitem" onClick={() => startCreateFolder(entry.path)}>
               {t('newSubfolder')}
@@ -2019,8 +2106,8 @@ export function Home() {
               align: 'start',
             })
           }}
-          draggable={!isRoot && !isRenaming}
-          onDragStart={(e) => onRowDragStart(e, [entry.path])}
+          draggable={!unavailable && !isRenaming}
+          onDragStart={(e) => onRowDragStart(e, [entry.path],isRoot)}
           {...folderDropProps(entry.path, { autoExpand: true })}
         >
           <button
@@ -2511,6 +2598,7 @@ export function Home() {
             </button>
             {folderMenu && menuOpenAt('table', entry.path) && (
               <div className="folder-menu" role="menu" ref={folderMenuPopRef}>
+                <button role="menuitem" onClick={()=>void createChatFromHome([entry.path])}>{zhUi?'在 AI 大狗中新建会话':'Start AI chat here'}</button>
                 <button
                   role="menuitem"
                   onClick={() => {
@@ -2759,7 +2847,7 @@ export function Home() {
         <section className="quick-start" aria-label={t('secQuickStart')}>
           <div className="section-head">
             <span className="section-label">{t('secQuickStart')}</span>
-            {openFileButton()}
+            <button className="quick-open-link" onClick={() => void window.aiOffice.browse()}>{t('openLocal')}</button>
           </div>
           {renderQuickCards()}
         </section>
@@ -2768,29 +2856,12 @@ export function Home() {
           <div className="recents-toolbar">
             <button
               className="selection-action"
-              onClick={() =>
-                void (async () => {
-                  if (!selectedFolder) return
-                  const api = window.aiOfficeWorkspaceAgent!
-                  const workspace = await api.setWorkspace(selectedFolder)
-                  const session = await api.createSession(workspace.id)
-                  if (folderSelectedPaths.length) {
-                    const current = await api.getContextSelection(session.id)
-                    await api.setContextSelection(session.id, {
-                      ...current,
-                      filePaths: folderSelectedPaths.map((path) =>
-                        path.slice(selectedFolder.length).replace(/^[\\/]+/, ''),
-                      ),
-                    })
-                  }
-                  await api.openHome(session.id)
-                })().catch((error) => window.alert(String(error)))
-              }
+              onClick={()=>{if(selectedFolder)void createChatFromHome([selectedFolder,...folderSelectedPaths])}}
             >
               {/^zh/i.test(lang) ? '\u5728 AI \u5927\u72d7\u4e2d\u4f7f\u7528' : 'Use in AI BigDog'}
             </button>
 
-            {folderSelectedPaths.length > 0 ? (
+              {folderSelectedPaths.length > 0 ? (
               <div className="selection-bar">
                 <span className="selection-count">
                   {t('selectedCount', { n: folderSelectedPaths.length })}
@@ -2897,165 +2968,196 @@ export function Home() {
             ? 'greetAfternoon'
             : 'greetEvening'
     const cjk = lang === 'zh' || lang === 'zh-TW' || lang === 'ja'
-    const greeting = `${t(greetKey)}${accountName ? (cjk ? '，' : ', ') + accountName : ''}${cjk ? '。' : '. '}`
+    const zh = lang.startsWith('zh')
+    const greeting = `${t(greetKey)}${accountName ? (cjk ? '，' : ', ') + accountName : ''}`
+    const startFromHome = (raw?: string) => {
+      const text = (raw ?? homePrompt).trim()
+      if (text) {
+        setGuideDraft({ text })
+        setHomePrompt('')
+      }
+      launchAssistant()
+    }
     return (
       <main className="content">
         <section className="quick-start" aria-label={t('secQuickStart')}>
-          <div className="home-welcome">
-            <div className="home-hero">
-              <div className="home-hero-copy">
-                <h1 className="hero-title">
-                  {greeting}
-                  <span className="hero-ask">{t(greetAskKey)}</span>
-                </h1>
-                <div className="hero-actions">
-                  {openFileButton()}
-                  <button type="button" className="desk-secondary hero-assistant" onClick={launchAssistant}><AgentNavIcon aria-hidden="true"/>{lang.startsWith('zh')?'用 AI 创作':'Create with AI'}</button>
-                </div>
-              </div>
-              <WelcomeArt hidden={searchActive}/>
+          <div className="home-hero">
+            <div className="home-hero-copy">
+              <h1 className="hero-title">
+                <span className="hero-greeting">{greeting}</span>
+                <span className="hero-ask">{t(greetAskKey)}</span>
+              </h1>
+              <form
+                className="home-command-box"
+                {...chatDropProps(true)}
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  startFromHome()
+                }}
+              >
+                <img className="home-command-icon" src={chatIcon} alt="" aria-hidden="true" />
+                <input
+                  type="text"
+                  className="home-command-input"
+                  value={homePrompt}
+                  onChange={(e) => setHomePrompt(e.target.value)}
+                  placeholder={
+                    zh
+                      ? '输入任务，拖入文件或文件夹新建会话…'
+                      : 'Type a task or drop files or a folder to start a chat…'
+                  }
+                  aria-label={zh ? '输入任务直接开工' : 'Start a task with BigDog'}
+                />
+                <button type="submit" className="desk-action home-command-submit">
+                  <span>{zh ? '开始' : 'Start'}</span>
+                  <GoIcon aria-hidden="true" />
+                </button>
+              </form>
             </div>
+            <WelcomeArt hidden={searchActive} />
           </div>
           {renderQuickCards()}
         </section>
 
-        <section
-          className="recents"
-          aria-label={view === 'recent' ? t('secRecent') : t('secStarred')}
-        >
-          <div className="recents-toolbar">
-            {selectedPaths.length > 0 ? (
-              <div className="selection-bar">
-                <span className="selection-count">
-                  {t('selectedCount', { n: selectedPaths.length })}
-                </span>
-                {canMove && (
-                  <button className="selection-action" onClick={() => startMove(selectedPaths)}>
-                    {t('moveToFolder')}
-                  </button>
-                )}
-                {view === 'starred' ? (
-                  // every Starred-view row is a favorite, so the selection
-                  // action unstars; removeRecent there kept the stars and the
-                  // rows came straight back on refresh
+          <section
+            className="recents"
+            aria-label={view === 'recent' ? t('secRecent') : t('secStarred')}
+          >
+            <div className="recents-toolbar">
+              {selectedPaths.length > 0 ? (
+                <div className="selection-bar">
+                  <span className="selection-count">
+                    {t('selectedCount', { n: selectedPaths.length })}
+                  </span>
+                  {canMove && (
+                    <button className="selection-action" onClick={() => startMove(selectedPaths)}>
+                      {t('moveToFolder')}
+                    </button>
+                  )}
+                  {view === 'starred' ? (
+                    // every Starred-view row is a favorite, so the selection
+                    // action unstars; removeRecent there kept the stars and the
+                    // rows came straight back on refresh
+                    <button
+                      className="selection-action"
+                      onClick={() => unstarSelected(selectedPaths)}
+                    >
+                      {t('unstar')}
+                    </button>
+                  ) : (
+                    <button className="selection-action" onClick={() => removeRecent(selectedPaths)}>
+                      {t('removeFromList')}
+                    </button>
+                  )}
                   <button
-                    className="selection-action"
-                    onClick={() => unstarSelected(selectedPaths)}
+                    className="selection-action danger"
+                    onClick={() => deleteFiles(selectedPaths)}
                   >
-                    {t('unstar')}
+                    {t('deleteFiles')}
                   </button>
-                ) : (
-                  <button className="selection-action" onClick={() => removeRecent(selectedPaths)}>
-                    {t('removeFromList')}
+                  <button className="selection-action" onClick={() => setSelected(new Set())}>
+                    {t('cancel')}
                   </button>
-                )}
-                <button
-                  className="selection-action danger"
-                  onClick={() => deleteFiles(selectedPaths)}
-                >
-                  {t('deleteFiles')}
-                </button>
-                <button className="selection-action" onClick={() => setSelected(new Set())}>
-                  {t('cancel')}
-                </button>
-              </div>
-            ) : (
-              <div className="toolbar-filters">
-                <div className="filter-pills" role="tablist" aria-label={t('filterAria')}>
-                  {FILTERS.map((f) => (
-                    <button
-                      key={f.key}
-                      className={`filter-pill${filter === f.key ? ' active' : ''}`}
-                      onClick={() => changeFilter(f.key)}
-                    >
-                      {f.key === 'image'
-                        ? String(lang).toLowerCase().startsWith('zh')
-                          ? '图片'
-                          : 'Images'
-                        : t(f.label)}
-                    </button>
-                  ))}
                 </div>
-                {view === 'starred' && starredGroups.length > 0 && (
-                  // the group pills refine the Starred view further; the type
-                  // pills above them keep working on the group-scoped list
-                  <div className="filter-pills" role="tablist" aria-label={t('groupFilterAria')}>
-                    <button
-                      className={`filter-pill${groupFilter === null ? ' active' : ''}`}
-                      onClick={() => changeGroupFilter(null)}
-                    >
-                      {t('filterAll')}
-                    </button>
-                    {starredGroups.map((g) => (
-                      <button
-                        key={g}
-                        className={`filter-pill${groupFilter === g ? ' active' : ''}`}
-                        onClick={() => changeGroupFilter(g)}
-                      >
-                        {g}
-                      </button>
-                    ))}
+              ) : (
+                <>
+                  {searchActive ? (
+                    renderSearchHeading()
+                  ) : (
+                    <div className="recents-heading">
+                      <span className="section-label">
+                        {view === 'recent' ? t('secRecent') : t('secStarred')}
+                      </span>
+                      <span className="file-count">{fileCountLabel(listTotal, lang, t)}</span>
+                    </div>
+                  )}
+                  <div className="toolbar-filters">
+                    <div className="filter-pills" role="tablist" aria-label={t('filterAria')}>
+                      {FILTERS.map((f) => (
+                        <button
+                          key={f.key}
+                          className={`filter-pill${filter === f.key ? ' active' : ''}`}
+                          onClick={() => changeFilter(f.key)}
+                        >
+                          {f.key === 'image'
+                            ? String(lang).toLowerCase().startsWith('zh')
+                              ? '图片'
+                              : 'Images'
+                            : t(f.label)}
+                        </button>
+                      ))}
+                    </div>
+                    {view === 'starred' && starredGroups.length > 0 && (
+                      // the group pills refine the Starred view further; the type
+                      // pills above them keep working on the group-scoped list
+                      <div className="filter-pills" role="tablist" aria-label={t('groupFilterAria')}>
+                        <button
+                          className={`filter-pill${groupFilter === null ? ' active' : ''}`}
+                          onClick={() => changeGroupFilter(null)}
+                        >
+                          {t('filterAll')}
+                        </button>
+                        {starredGroups.map((g) => (
+                          <button
+                            key={g}
+                            className={`filter-pill${groupFilter === g ? ' active' : ''}`}
+                            onClick={() => changeGroupFilter(g)}
+                          >
+                            {g}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+              <div className="file-search-group">
+                {renderSearchBox()}
+                {renderSearchSettingsButton()}
+              </div>
+            </div>
+
+            {searchActive ? (
+              renderSearchResults()
+            ) : entries.length === 0 ? (
+              renderEmpty(
+                view === 'starred'
+                  ? t('emptyStarred')
+                  : navCounts.recent === 0
+                    ? t('emptyRecent')
+                    : t('emptyFiltered'),
+              )
+            ) : (
+              <div className={`recent-table${selectedPaths.length > 0 ? ' has-selection' : ''}`}>
+                <div className="recent-columns">
+                  <span className="col-check">
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={toggleSelectAll}
+                      aria-label={t('selectAll')}
+                    />
+                  </span>
+                  <span className="col-name">{t('colName')}</span>
+                  <span className="col-path">{t('colLocation')}</span>
+                  {renderModifiedHeader()}
+                  <span className="col-size">{t('colSize')}</span>
+                  <span />
+                  <span />
+                </div>
+                <ul className="recent-list">
+                  {(fileSort === 'oldest' ? [...entries].reverse() : entries).map((entry) =>
+                    renderFileRow(entry, 'global'),
+                  )}
+                </ul>
+                {hasMore && (
+                  <div ref={sentinelRef} className="load-more" aria-hidden="true">
+                    <span className="load-more-spinner" />
                   </div>
                 )}
               </div>
             )}
-            <div className="file-search-group">
-              {renderSearchBox()}
-              {renderSearchSettingsButton()}
-            </div>
-            {searchActive ? (
-              renderSearchHeading()
-            ) : (
-              <div className="recents-heading">
-                <span className="section-label">
-                  {view === 'recent' ? t('secRecent') : t('secStarred')}
-                </span>
-                <span className="file-count">{fileCountLabel(listTotal, lang, t)}</span>
-              </div>
-            )}
-          </div>
-
-          {searchActive ? (
-            renderSearchResults()
-          ) : entries.length === 0 ? (
-            renderEmpty(
-              view === 'starred'
-                ? t('emptyStarred')
-                : navCounts.recent === 0
-                  ? t('emptyRecent')
-                  : t('emptyFiltered'),
-            )
-          ) : (
-            <div className={`recent-table${selectedPaths.length > 0 ? ' has-selection' : ''}`}>
-              <div className="recent-columns">
-                <span className="col-check">
-                  <input
-                    type="checkbox"
-                    checked={allSelected}
-                    onChange={toggleSelectAll}
-                    aria-label={t('selectAll')}
-                  />
-                </span>
-                <span className="col-name">{t('colName')}</span>
-                <span className="col-path">{t('colLocation')}</span>
-                {renderModifiedHeader()}
-                <span className="col-size">{t('colSize')}</span>
-                <span />
-                <span />
-              </div>
-              <ul className="recent-list">
-                {(fileSort === 'oldest' ? [...entries].reverse() : entries).map((entry) =>
-                  renderFileRow(entry, 'global'),
-                )}
-              </ul>
-              {hasMore && (
-                <div ref={sentinelRef} className="load-more" aria-hidden="true">
-                  <span className="load-more-spinner" />
-                </div>
-              )}
-            </div>
-          )}
-        </section>
+          </section>
       </main>
     )
   }
@@ -3107,23 +3209,65 @@ export function Home() {
     el.addEventListener('pointerup', up)
   }
 
+  const isWorkspaceView = (askMode || botMode) && !selectedFolder && !cloudMode
+  const isRail =
+    sidebarMode === 'rail' || (sidebarMode === 'auto' && isWorkspaceView)
+  const toggleSidebarRail = () => {
+    setSidebarMode(isRail ? 'expanded' : 'rail')
+  }
+  const zhUi = lang.startsWith('zh')
+
   return (
-    <div className="home">
+    <div className={`home${isRail ? ' has-rail' : ''}`}>
       <aside
-        className="sidebar"
+        className={`sidebar${isRail ? ' is-rail' : ''}`}
         ref={sidebarRef}
-        style={sidebarWidth === null ? undefined : { width: sidebarWidth }}
+        style={isRail || sidebarWidth === null ? undefined : { width: sidebarWidth }}
       >
         <div className="sidebar-logo">
-          <img className="brand-app-icon" src={appIcon} alt="" aria-hidden="true" />
-          <span className="brand-wordmark">大狗Office</span>
-          <button type="button" className="home-guide-link" aria-label={lang.startsWith('zh')?'快速上手':'Get started'} data-tip={lang.startsWith('zh')?'快速上手':'Get started'} onClick={()=>startDesktopGuide()}><LearnNavIcon aria-hidden="true"/></button>
+          <button
+            type="button"
+            className="sidebar-brand-btn"
+            aria-label={isRail ? (zhUi ? '展开导航栏' : 'Expand sidebar') : '大狗Office'}
+            data-tip={isRail ? (zhUi ? '展开导航栏' : 'Expand sidebar') : undefined}
+            onClick={() => {
+              if (isRail) setSidebarMode('expanded')
+              else changeView('recent')
+            }}
+          >
+            <img className="brand-app-icon" src={appIcon} alt="" aria-hidden="true" />
+            <span className="brand-wordmark">大狗Office</span>
+          </button>
+          <div className="sidebar-head-actions">
+            <button
+              type="button"
+              className="home-guide-link"
+              aria-label={zhUi ? '快速上手' : 'Get started'}
+              data-tip={zhUi ? '快速上手' : 'Get started'}
+              onClick={() => startDesktopGuide()}
+            >
+              <LearnNavIcon aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="sidebar-rail-toggle"
+              aria-label={isRail ? (zhUi ? '展开导航栏' : 'Expand sidebar') : zhUi ? '收起为图标轨' : 'Collapse sidebar'}
+              data-tip={isRail ? (zhUi ? '展开导航栏' : 'Expand sidebar') : zhUi ? '收起为图标轨' : 'Collapse sidebar'}
+              onClick={toggleSidebarRail}
+            >
+              {isRail ? <RailExpandIcon aria-hidden="true" /> : <RailCollapseIcon aria-hidden="true" />}
+            </button>
+          </div>
         </div>
         <nav className="sidebar-nav">
           <button
             className={`nav-item${activeNav === 'recent' ? ' active' : ''}`}
             aria-current={activeNav === 'recent' ? 'page' : undefined}
-            onClick={() => changeView('recent')}
+            data-tip={isRail ? t('navRecent') : undefined}
+            onClick={() => {
+              if (sidebarMode === 'expanded') setSidebarMode('auto')
+              changeView('recent')
+            }}
           >
             <RecentNavIcon aria-hidden="true"/>
             <span className="nav-label">{t('navRecent')}</span>
@@ -3132,7 +3276,11 @@ export function Home() {
           <button
             className={`nav-item${activeNav === 'starred' ? ' active' : ''}`}
             aria-current={activeNav === 'starred' ? 'page' : undefined}
-            onClick={() => changeView('starred')}
+            data-tip={isRail ? t('navStarred') : undefined}
+            onClick={() => {
+              if (sidebarMode === 'expanded') setSidebarMode('auto')
+              changeView('starred')
+            }}
           >
             <StarNavIcon aria-hidden="true"/>
             <span className="nav-label">{t('navStarred')}</span>
@@ -3141,9 +3289,11 @@ export function Home() {
           <button
             className={`nav-item${activeNav === 'ask' ? ' active' : ''}`}
             aria-current={activeNav === 'ask' ? 'page' : undefined}
+            data-ai-chat-drop=""
+            {...chatDropProps()}
             onClick={launchAssistant}
           >
-            <AgentNavIcon aria-hidden="true"/>
+            <img src={chatIcon} width="16" height="16" aria-hidden="true" alt="" />
             <span className="nav-label">{t('navAsk')}</span>
           </button>
           {botEnabled && <button type="button" className={`nav-item${activeNav === 'bot' ? ' active' : ''}`}
@@ -3230,6 +3380,8 @@ export function Home() {
       ) : (
         renderGlobalContent()
       )}
+      {allowStarPrompt && (activeNav === 'recent' || activeNav === 'starred') && !searchActive &&
+        !confirmDelete && !confirmDeleteFolder && !confirmMissing && <StarPromptCard />}
       {confirmDelete && (
         <div className="modal-overlay" onClick={() => setConfirmDelete(null)}>
           <div

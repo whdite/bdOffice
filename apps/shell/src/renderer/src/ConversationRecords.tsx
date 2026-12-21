@@ -1,7 +1,68 @@
-import { useState } from 'react'
-import { ActivityPanel } from './ActivityPanel'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AssistantTaskShelf, type TaskActivity } from './AssistantTaskShelf'
 import { RunEvidenceHistory } from './RunReviewCard'
+import './workspace-records.css'
+
+const empty: TaskActivity = { running: 0, waiting: 0, attention: 0, total: 0, unread: 0 }
+
+/** One feed supplies the sidebar tab and the collapsed sidebar button. */
+export function useRecordActivity(visible: boolean) {
+  const [activity, set] = useState(empty)
+  const [announce, setAnnounce] = useState(false)
+  const previous = useRef<number | undefined>(undefined)
+  const update = useCallback((next: TaskActivity) => {
+    set((old) =>
+      old.unread === next.unread &&
+      old.total === next.total &&
+      old.latest === next.latest &&
+      old.attention === next.attention &&
+      old.waiting === next.waiting &&
+      old.running === next.running
+        ? old
+        : next,
+    )
+  }, [])
+  useEffect(() => {
+    const latest = activity.latest
+    if (latest === undefined) return
+    const last = previous.current
+    previous.current = Math.max(latest, last ?? latest)
+    if (visible || !activity.unread) setAnnounce(false)
+    else if (last !== undefined && latest > last && !document.hidden) setAnnounce(true)
+  }, [activity.latest, activity.unread, visible])
+  useEffect(() => {
+    if (!announce) return
+    const timer = setTimeout(() => setAnnounce(false), 5500)
+    return () => clearTimeout(timer)
+  }, [announce, activity.latest])
+  return { activity, update, announce }
+}
+
+export function recordDescription(activity: TaskActivity, zh: boolean) {
+  const { unread, attention, running, waiting } = activity
+  return [
+    zh ? '工作记录' : 'Work records',
+    unread ? (zh ? unread + ' 条更新' : unread + ' unread updates') : '',
+    attention ? (zh ? attention + ' 项待处理' : attention + ' need attention') : '',
+    running ? (zh ? running + ' 项进行中' : running + ' running') : '',
+    waiting ? (zh ? waiting + ' 项等待中' : waiting + ' waiting') : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+export function RecordBadge({ activity }: { activity: TaskActivity }) {
+  const { unread, attention, running, waiting } = activity
+  if (unread)
+    return (
+      <span aria-hidden="true" className="ai-record-badge">
+        {unread > 99 ? '99+' : unread}
+      </span>
+    )
+  if (attention || running || waiting)
+    return <span aria-hidden="true" className="ai-record-signal" data-attention={!!attention} />
+  return null
+}
 
 export function ConversationRecords({
   lang,
@@ -11,6 +72,11 @@ export function ConversationRecords({
   onUndo,
   onOpen,
   onWordReview,
+  visible,
+  onNavigate,
+  onActivityChange,
+  panelId,
+  requestTasks,
 }: {
   lang: string
   sessionId: string | null
@@ -19,89 +85,69 @@ export function ConversationRecords({
   onUndo(runId: string): void
   onOpen(path: string, artifactId?: string): void
   onWordReview?(runId: string, path: string): void
+  visible: boolean
+  panelId: string
+  requestTasks: number
+  onNavigate(): void
+  onActivityChange(activity: TaskActivity): void
 }) {
   const zh = lang.startsWith('zh')
-  const [open, setOpen] = useState(false)
-  const [tab, setTab] = useState<'tasks' | 'results'>('tasks')
-  const [activity, setActivity] = useState<TaskActivity>({
-    running: 0,
-    waiting: 0,
-    attention: 0,
-    total: 0,
-    unread: 0,
-  })
-  const status = activity.attention
-    ? `${activity.attention} ${zh ? '待处理' : 'need attention'}`
-    : activity.running
-      ? `${activity.running} ${zh ? '进行中' : 'running'}`
-      : activity.waiting
-        ? `${activity.waiting} ${zh ? '等待中' : 'waiting'}`
-        : ''
-  const showResults = tab === 'results' && !!sessionId
-  const close = () => setOpen(false)
+  const [results, setResults] = useState(false)
+  useEffect(() => setResults(false), [requestTasks])
+  const showResults = results && !!sessionId
   return (
-    <ActivityPanel
-      lang={lang}
-      title={zh ? '工作记录' : 'Work records'}
-      open={open}
-      setOpen={(value) => {
-        if (value && activity.unread) setTab('tasks')
-        setOpen(value)
-      }}
-      status={status}
-      attention={!!activity.attention}
-      unread={activity.unread}
-      latest={activity.latest}
-      navigation={
-        <nav aria-label={zh ? '记录类型' : 'Record type'}>
-          <button type="button" aria-pressed={!showResults} onClick={() => setTab('tasks')}>
-            {zh ? '所有任务' : 'All tasks'}
-            {activity.total > 0 && <span className="activity-nav-count">{activity.total}</span>}
-          </button>
-          <button
-            type="button"
-            aria-pressed={showResults}
-            disabled={!sessionId}
-            onClick={() => setTab('results')}
-          >
-            {zh ? '本会话成果' : 'Conversation results'}
-          </button>
-        </nav>
-      }
+    <section
+      className="ai-nav-section ai-nav-records"
+      id={panelId}
+      role="tabpanel"
+      hidden={!visible}
+      aria-label={zh ? '工作记录' : 'Work records'}
     >
-      <div hidden={showResults}>
+      <nav className="ai-record-views" aria-label={zh ? '记录类型' : 'Record type'}>
+        <button type="button" aria-pressed={!showResults} onClick={() => setResults(false)}>
+          {zh ? '所有任务' : 'All tasks'}
+        </button>
+        <button
+          type="button"
+          aria-pressed={showResults}
+          disabled={!sessionId}
+          onClick={() => setResults(true)}
+        >
+          {zh ? '本会话成果' : 'Chat results'}
+        </button>
+      </nav>
+      <div className="ai-record-body" hidden={showResults}>
         <AssistantTaskShelf
           lang={lang}
-          embedded
-          visible={open && !showResults}
-          onActivityChange={setActivity}
-          onNavigate={close}
+          visible={visible && !showResults}
+          onActivityChange={onActivityChange}
+          onNavigate={onNavigate}
         />
       </div>
-      {sessionId && (
-        <div hidden={!showResults}>
+      {sessionId && visible && showResults && (
+        <div className="ai-record-body ai-record-results">
           <RunEvidenceHistory
             key={sessionId}
             sessionId={sessionId}
             lang={lang}
-            expanded={open && showResults}
+            expanded
             revision={revision}
             undoingRunId={undoingRunId}
             onUndo={onUndo}
             onWordReview={
               onWordReview &&
               ((runId, path) => {
-                close()
+                onNavigate()
                 onWordReview(runId, path)
               })
             }
             onOpen={(path, artifactId) => {
-              close()
+              onNavigate()
               onOpen(path, artifactId)
             }}
           />
         </div>
       )}
-    </ActivityPanel>
+    </section>
   )
 }

@@ -1,3 +1,4 @@
+import { pairingServer } from './pairing'
 import { decryptFrame, deriveSharedKey, encryptFrame } from '@dsh-remote/crypto'
 import type { HostIdentity } from './host-ports'
 export interface OfflineHeader {
@@ -36,7 +37,7 @@ export function sealOffline(
   const key = deriveSharedKey(
     identity.privateKey,
     targetPublicKey,
-    'bigdog.offline.v1:' + new URL(audience).origin,
+    'bigdog.offline.v1:' + pairingServer(audience),
   )
   return {
     ...header,
@@ -59,7 +60,7 @@ export function openOffline(
   const key = deriveSharedKey(
     identity.privateKey,
     senderPublicKey,
-    'bigdog.offline.v1:' + new URL(audience).origin,
+    'bigdog.offline.v1:' + pairingServer(audience),
   )
   return JSON.parse(new TextDecoder().decode(decryptFrame(key, envelope, offlineAad(envelope))))
 }

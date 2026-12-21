@@ -3,6 +3,8 @@ import { fileCapability } from '@genoffice/file-parse/file-types'
 import { inspectImageFile } from '@genoffice/file-parse/image-file'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { createServer as createTLSServer, type Server as TLSServer } from 'node:https'
+import { localPeers, type LanBinding } from './lan'
 import { MOBILE_BOT_METHODS, mobileBotRpc, type MobileBotPort } from './bot-rpc'
 import { RemoteIdentityError, type DeviceProof, type RemoteIdentityStore } from './identity-store'
 import type { AssistantTaskAnswer, AssistantTaskControl } from '../../shared/assistant-task-api'
@@ -141,7 +143,7 @@ async function body(request: IncomingMessage): Promise<unknown> {
 
 /** Explicit opt-in, loopback-only development gateway for emulator integration. Never logs secrets or request bodies. */
 export class MobileDevHost {
-  private server: Server | undefined
+  private server: Server | TLSServer | undefined
   private readonly bootId = randomUUID()
   private issuedAt: number
   private codeDigest: Buffer
@@ -170,30 +172,53 @@ export class MobileDevHost {
     this.codeDigest = createHash('sha256').update(pairingCode).digest()
     this.issuedAt = now()
   }
-  async start(port: number): Promise<number> {
+  async start(port: number, wifi?: LanBinding): Promise<number> {
     if (this.server) throw new Error('Mobile gateway already started.')
     if (!Number.isInteger(port) || port < 0 || port > 65535)
       throw new Error('Invalid mobile gateway port.')
-    const server = createServer(
-      { maxHeaderSize: 8192, requestTimeout: 10_000 },
-      (request, response) => {
-        void this.handle(request, response).catch((error) => {
-          if (response.headersSent) {
-            response.destroy()
-            return
-          }
-          const failure =
-            error instanceof RemoteIdentityError
-              ? new MobileError(error.code, 'Device authorization failed.', 403)
-              : error instanceof MobileError
-                ? error
-                : new MobileError('REQUEST_FAILED', 'The request could not be completed.', 500)
-          this.json(response, failure.status, {
-            error: { code: failure.code, message: failure.message },
-          })
+    if (wifi && !this.identities) throw Error('DURABLE_IDENTITY_REQUIRED')
+    const peer = wifi ? localPeers(wifi) : undefined
+    const accept = (request: IncomingMessage, response: ServerResponse) => {
+      if (
+        wifi &&
+        (!peer?.(request.socket.remoteAddress) ||
+          request.headers.origin !== undefined ||
+          request.headers.host !== wifi.address + ':' + port ||
+          !/^\/mobile\/v1\/(health|challenge|resume|pair|rpc)$/.test(request.url || ''))
+      ) {
+        response.writeHead(403).end()
+        return
+      }
+      void this.handle(request, response, !!wifi).catch((error) => {
+        if (response.headersSent) {
+          response.destroy()
+          return
+        }
+        const failure =
+          error instanceof RemoteIdentityError
+            ? new MobileError(error.code, 'Device authorization failed.', 403)
+            : error instanceof MobileError
+              ? error
+              : new MobileError('REQUEST_FAILED', 'The request could not be completed.', 500)
+        this.json(response, failure.status, {
+          error: { code: failure.code, message: failure.message },
         })
-      },
-    )
+      })
+    }
+    const options = { maxHeaderSize: 8192, requestTimeout: 10000, headersTimeout: 8000 }
+    const server = wifi
+      ? createTLSServer(
+          {
+            ...options,
+            cert: wifi.cert,
+            key: wifi.key,
+            minVersion: 'TLSv1.2',
+            handshakeTimeout: 6000,
+          },
+          accept,
+        )
+      : createServer(options, accept)
+    if (wifi) server.maxConnections = 32
     this.server = server
     await new Promise<void>((resolve, reject) => {
       const fail = (error: Error) => {
@@ -201,7 +226,7 @@ export class MobileDevHost {
         reject(error)
       }
       server.once('error', fail)
-      server.listen(port, '127.0.0.1', () => {
+      server.listen(port, wifi?.address ?? '127.0.0.1', () => {
         server.off('error', fail)
         resolve()
       })
@@ -293,7 +318,11 @@ export class MobileDevHost {
       throw new MobileError('SESSION_INACTIVE', 'Restore the Session before accessing it.', 409)
     return meta
   }
-  private async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  private async handle(
+    request: IncomingMessage,
+    response: ServerResponse,
+    wifi = false,
+  ): Promise<void> {
     const host = request.headers.host
     const hosts = request.rawHeaders.filter(
       (_, i, all) => i % 2 === 0 && all[i]!.toLowerCase() === 'host',
@@ -305,7 +334,7 @@ export class MobileDevHost {
       hosts !== 1 ||
       authCount > 1 ||
       typeof host !== 'string' ||
-      !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/.test(host)
+      (!wifi && !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::[0-9]{1,5})?$/.test(host))
     )
       throw new MobileError('INVALID_HOST', 'A loopback Host is required.', 403)
     const origin = request.headers.origin
@@ -333,7 +362,7 @@ export class MobileDevHost {
       this.json(response, 200, {
         ok: true,
         protocol: MOBILE_HOST_PROTOCOL,
-        mode: 'loopback-development',
+        mode: wifi ? 'wifi' : 'loopback-development',
         instanceId: this.bootId,
         hostId: this.identities?.hostId,
         durableIdentity: Boolean(this.identities),

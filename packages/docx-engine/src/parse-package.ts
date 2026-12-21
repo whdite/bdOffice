@@ -13,7 +13,7 @@ import {
   type XNode,
 } from './xml-utils'
 import { customEnumItems } from './list-markers'
-import { decodeNumericCharRefs, onOffOf, type RelInfo } from './parse-xml-text'
+import { decodeNumericCharRefs, onOffOf } from './parse-xml-text'
 import type {
   CommentImage,
   CommentInfo,
@@ -23,73 +23,14 @@ import type {
   WriteProtection,
 } from './types'
 
-/**
- * Main document part: word/document.xml when present, else the package-level
- * officeDocument relationship target (LO corpus has e.g. word/trial.xml).
- */
-export async function resolveMainDocumentPath(zip: JSZip): Promise<string | null> {
-  if (zip.file('word/document.xml')) return 'word/document.xml'
-  const rels = await parseRels(zip, '_rels/.rels')
-  for (const rel of rels.values()) {
-    if (!/\/officeDocument$/.test(rel.type) || rel.targetMode === 'External') continue
-    const target = resolveRelationshipTargetPath('', rel.target)
-    if (target && zip.file(target)) return target
-  }
-  return null
-}
-
-export function resolveRelationshipTargetPath(sourcePath: string, target: string): string | null {
-  const withoutFragment = target.split('#', 1)[0]
-  if (!withoutFragment || /^[A-Za-z][A-Za-z0-9+.-]*:/.test(withoutFragment)) return null
-  let decoded: string
-  try {
-    decoded = decodeURIComponent(withoutFragment)
-  } catch {
-    return null
-  }
-  const sourceSlash = sourcePath.lastIndexOf('/')
-  const base = sourceSlash >= 0 ? sourcePath.slice(0, sourceSlash + 1) : ''
-  // Test the root anchor after normalizing: a backslash-led target is rooted too.
-  const normalized = decoded.replace(/\\/g, '/')
-  const path = normalized.startsWith('/') ? normalized.slice(1) : `${base}${normalized}`
-  const parts: string[] = []
-  for (const segment of path.split('/')) {
-    if (!segment || segment === '.') continue
-    if (segment === '..') {
-      if (parts.length === 0) return null
-      parts.pop()
-    } else {
-      parts.push(segment)
-    }
-  }
-  return parts.join('/') || null
-}
-
-export async function parseRels(zip: JSZip, path: string): Promise<Map<string, RelInfo>> {
-  const rels = new Map<string, RelInfo>()
-  const file = zip.file(path)
-  if (!file) return rels
-  // fast-xml-parser rejects a DOCTYPE declaring external entities; drop the
-  // prologue instead of failing the whole document (entities never resolve —
-  // XXE-safe — and Relationship elements carry everything in attributes)
-  const relsXml = (await file.async('string')).replace(
-    /<!DOCTYPE(?:[^>"'\x5B\x5D]|\[[\s\S]*?\]|"[^"]*"|'[^']*')*>/i,
-    '',
-  )
-  const parsed = xmlParser.parse(relsXml) as XNode[]
-  const root = parsed.find((n) => nameOf(n) === 'Relationships')
-  if (!root) return rels
-  for (const relNode of findChildren(root, 'Relationship')) {
-    const attrs = attrsOf(relNode)
-    if (!attrs['Id']) continue
-    rels.set(attrs['Id'], {
-      target: attrs['Target'] ?? '',
-      type: attrs['Type'] ?? '',
-      targetMode: attrs['TargetMode'],
-    })
-  }
-  return rels
-}
+import {
+  settingsXml as readSettings,
+  wordPart,
+  parseRels,
+  relationshipPart,
+  resolveRelationshipTargetPath,
+} from './word-parts'
+export { parseRels, resolveMainDocumentPath, resolveRelationshipTargetPath } from './word-parts'
 
 /** w:t text only: field instructions (w:instrText) and deleted runs are not part of the display text */
 function resultTextOf(node: XNode): string {
@@ -127,18 +68,11 @@ async function commentImageOf(zip: JSZip, comment: XNode): Promise<CommentImage 
   for (const para of findChildren(comment, 'w:p')) walk(para)
   const relId = blipAttrs?.['r:embed']
   if (!relId) return undefined
-  const relsFile = zip.file('word/_rels/comments.xml.rels')
-  if (!relsFile) return undefined
-  const relsXml = await relsFile.async('string')
-  // relId comes from the document: escape it before it reaches RegExp (a
-  // metacharacter would throw and fail the whole open), and anchor Id=" on
-  // whitespace so TargetId="…" and friends cannot false-match
-  const relIdRe = relId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const relRe = new RegExp(`<Relationship\\b[^>]*\\sId="${relIdRe}"[^>]*/>`)
-  const rel = relRe.exec(relsXml)?.[0]
-  const target = rel ? /Target="([^"]+)"/.exec(rel)?.[1] : undefined
-  if (!target || /TargetMode="External"/.test(rel ?? '')) return undefined
-  const mediaPath = `word/${target.replace(/^\//, '').replace(/^word\//, '')}`
+  const comments = await wordPart(zip, 'comments')
+  const rel = (await parseRels(zip, relationshipPart(comments.path))).get(relId)
+  if (!rel || rel.targetMode?.toLowerCase() === 'external') return undefined
+  const mediaPath = resolveRelationshipTargetPath(comments.path, rel.target)
+  if (!mediaPath) return undefined
   const mediaFile = zip.file(mediaPath)
   if (!mediaFile) return undefined
   const mime = mediaPath.toLowerCase().endsWith('.png')
@@ -158,7 +92,7 @@ async function commentImageOf(zip: JSZip, comment: XNode): Promise<CommentImage 
 
 /** word/comments.xml (+ reply/resolved relations from commentsExtended) -> display list, file order */
 export async function parseComments(zip: JSZip): Promise<CommentInfo[]> {
-  const file = zip.file('word/comments.xml')
+  const file = zip.file((await wordPart(zip, 'comments')).path)
   if (!file) return []
   const parsed = xmlParser.parse(await file.async('string')) as XNode[]
   const root = parsed.find((n) => nameOf(n) === 'w:comments')
@@ -203,9 +137,8 @@ export async function parseComments(zip: JSZip): Promise<CommentInfo[]> {
 
 /** w:documentProtection from word/settings.xml (editing restriction) */
 export async function parseProtection(zip: JSZip): Promise<DocProtection | null> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return null
-  const xml = await file.async('string')
+  const xml = await readSettings(zip)
+  if (!xml) return null
   const tag = /<w:documentProtection\b[^>]*?(?:\/>|>)/.exec(xml)?.[0]
   if (!tag) return null
   const editMatch = /w:edit=(?:"([^"]+)"|'([^']+)')/.exec(tag)
@@ -233,9 +166,9 @@ export async function parseProtection(zip: JSZip): Promise<DocProtection | null>
 
 /** w:writeProtection from word/settings.xml (password to modify / read-only recommended) */
 export async function parseWriteProtection(zip: JSZip): Promise<WriteProtection | null> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return null
-  const tag = /<w:writeProtection\b[^>]*?(?:\/>|>)/.exec(await file.async('string'))?.[0]
+  const xml = await readSettings(zip)
+  if (!xml) return null
+  const tag = /<w:writeProtection\b[^>]*?(?:\/>|>)/.exec(xml)?.[0]
   if (!tag) return null
   const recommended = /w:recommended=(?:"(?:1|true|on)"|'(?:1|true|on)')/.test(tag)
   const hashMatch = /w:hash=(?:"([^"]+)"|'([^']+)')/.exec(tag)
@@ -269,9 +202,8 @@ export async function parseRemoveDateAndTime(zip: JSZip): Promise<boolean> {
 
 /** an on/off settings.xml flag, whatever its namespace prefix and quote style */
 async function parseSettingsOnOff(zip: JSZip, localName: string): Promise<boolean> {
-  const file = zip.file('word/settings.xml')
-  if (!file) return false
-  const xml = await file.async('string')
+  const xml = await readSettings(zip)
+  if (!xml) return false
   const prefixes = new Set<string>()
   const namespace = /\bxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(["'])([^"']*)\2/g
   let declaration: RegExpExecArray | null
@@ -400,7 +332,7 @@ export async function parseNumbering(zip: JSZip): Promise<{
   const formats = new Map<string, 'bullet' | 'ordered'>()
   const defs = new Map<string, NumberingDef>()
   const picBullets = new Map<number, string>()
-  const file = zip.file('word/numbering.xml')
+  const file = zip.file((await wordPart(zip, 'numbering')).path)
   if (!file) return { formats, defs, picBullets }
   const parsed = xmlParser.parse(await file.async('string')) as XNode[]
   const root = parsed.find((n) => nameOf(n) === 'w:numbering')

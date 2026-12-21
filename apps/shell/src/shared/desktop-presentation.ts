@@ -1,6 +1,7 @@
 /** Only the shell reads this preference. Editor themes keep their existing contract. */
-export const DESKTOP_PALETTES = ['ocean', 'teal', 'iris', 'amber', 'rose', 'graphite'] as const
+export const DESKTOP_PALETTES = ['ink', 'ocean', 'teal', 'iris', 'amber', 'rose', 'graphite'] as const
 export type DesktopPalette = (typeof DESKTOP_PALETTES)[number]
+export const DEFAULT_DESKTOP_PALETTE: DesktopPalette = 'ink'
 export interface DesktopPresentation {
   palette: DesktopPalette
   version: string

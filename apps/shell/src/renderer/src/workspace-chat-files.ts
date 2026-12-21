@@ -1,5 +1,5 @@
 import { fileCapability } from '@genoffice/file-parse/file-types'
-import type { WorkspaceFileEntry, WorkspaceFileType } from '../../shared/workspace-agent-api'
+import type { WorkspaceFileEntry } from '../../shared/workspace-agent-api'
 
 export type ChatReferenceFile = Pick<WorkspaceFileEntry, 'path' | 'name' | 'type'> & {
   directory?: boolean
@@ -35,7 +35,12 @@ export function workspaceNavigationFiles(
   references: readonly ChatReferenceFile[],
   root: string,
 ) {
-  const seen = new Set(references.map((file) => referencePathKey(file.path, root)))
+  // A reference is a shortcut. Keep the physical item visible in its folder.
+  const seen = new Set(
+    references
+      .filter((file) => relativeWorkspacePath(file.path, root) === undefined)
+      .map((file) => referencePathKey(file.path, root)),
+  )
   const local: WorkspaceFileEntry[] = [],
     external: WorkspaceFileEntry[] = []
   const roots = new Set<string>()
@@ -123,7 +128,7 @@ function mentionLabels(candidates: FileMention[]) {
   )
 }
 
-function rewriteMentions(
+export function rewriteMentions(
   text: string,
   candidates: FileMention[],
   replacements: Map<string, string>,

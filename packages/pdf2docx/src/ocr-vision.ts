@@ -96,5 +96,12 @@ export function createVisionOcrEngine(helperPath: string, languages?: string[]):
 export function createWindowsOcrEngine(helperPath: string, languages?: string[]): OcrEngine | null {
   if (process.platform !== 'win32') return null
   if (!existsSync(helperPath)) return null
-  return createHelperOcrEngine(helperPath, languages)
+  // Windows.Media.Ocr has no confidence API. The helper uses a sentinel
+  // for line filtering, which is not a measured confidence of 100%.
+  const engine = createHelperOcrEngine(helperPath, languages)
+  if (!engine) return null
+  return (image, page) => {
+    const recognition = engine(image, page)
+    return recognition ? { ...recognition, unscored: true } : null
+  }
 }

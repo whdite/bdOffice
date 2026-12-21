@@ -197,6 +197,12 @@ export class Gateway {
     this.heartbeat = setInterval(() => {
       if (this.closed) return
       for (const peer of this.peers.values()) {
+        try {
+          this.store.get(peer.id)
+        } catch {
+          this.disconnect(peer.id, 'AUTH_INVALID')
+          continue
+        }
         if (Date.now() - peer.lastPong > this.heartbeatDisconnectMs) {
           this.logger.warn('ws_heartbeat_timeout', {
             peerId: peer.id,

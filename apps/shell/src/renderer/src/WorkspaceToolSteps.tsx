@@ -209,6 +209,7 @@ export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; 
       ),
   )
   const tools = rows.filter((item) => item.kind === 'tool')
+  const files = new Set(rows.filter((item) => item.kind === 'file').map((item) => item.path))
   const completed = plan?.steps.filter((item) => item.status === 'completed').length ?? 0
   const issues = tools.filter(
     (t) => t.state !== 'completed' && (!group.running || t.state !== 'running'),
@@ -218,6 +219,8 @@ export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; 
   const last = rows.at(-1)
   const current = plan?.steps.find((step) => step.status === 'running')?.title
   const activity = tools.find((t) => t.state === 'running')
+  const activityDetail = activity?.summary ? workspaceToolSummary(activity.summary, lang) : ''
+  const activityLabel = activity ? workspaceToolLabel(activity.name, lang) : ''
   // Keep the start of the current paragraph stable as each chunk arrives.
   const latest = group.running && last?.kind === 'message' ? last.text.trimEnd() : ''
   const paragraph = latest
@@ -228,14 +231,30 @@ export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; 
     .trim()
   const preview =
     paragraph.length > 64 ? Array.from(paragraph).slice(0, 63).join('') + '…' : paragraph
+  const doneLabel =
+    tools.length > 0 && files.size > 0
+      ? zh
+        ? `已完成 ${tools.length} 步 · 修改 ${files.size} 个文件`
+        : `Completed ${tools.length} ${tools.length === 1 ? 'step' : 'steps'} · ${files.size} ${files.size === 1 ? 'file' : 'files'} updated`
+      : tools.length > 0
+        ? zh
+          ? `已完成 ${tools.length} 步`
+          : `Completed ${tools.length} ${tools.length === 1 ? 'step' : 'steps'}`
+        : plan
+          ? zh
+            ? `已完成 ${completed}/${plan.steps.length} 步`
+            : `Completed ${completed}/${plan.steps.length} steps`
+          : zh
+            ? '查看思考过程'
+            : 'View thinking'
   const label = group.awaitingApproval
     ? zh
-      ? '等待审批'
+      ? '等待确认'
       : 'Awaiting approval'
     : group.running
       ? activity
-        ? workspaceToolLabel(activity.name, lang)
-        : preview || current || (zh ? '正在整理回复' : 'Preparing reply')
+        ? activityLabel
+        : current || preview || (zh ? '正在思考与处理…' : 'Thinking…')
       : issues
         ? zh
           ? '有操作未完成'
@@ -244,9 +263,18 @@ export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; 
           ? zh
             ? '计划待核对'
             : 'Review plan'
-          : zh
-            ? '查看过程'
-            : 'View activity'
+          : doneLabel
+  const liveDetail =
+    group.running &&
+    !group.awaitingApproval &&
+    activity &&
+    activityDetail &&
+    activityDetail !== activity.name &&
+    activityDetail !== activityLabel
+      ? activityDetail
+      : group.running && current && (group.awaitingApproval || activity)
+        ? current
+        : ''
   const tone = group.awaitingApproval
     ? 'waiting'
     : group.running
@@ -266,6 +294,10 @@ export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; 
         <span className="agent-group-icon" aria-hidden="true">
           {group.awaitingApproval ? (
             <Clock16Regular />
+          ) : group.running ? (
+            <span className="agent-step-pulse" />
+          ) : tone === 'done' ? (
+            <Checkmark16Regular />
           ) : plan ? (
             <ClipboardTaskList16Regular />
           ) : (
@@ -273,16 +305,28 @@ export function WorkspaceToolSteps({ group, lang }: { group: TimelineWorkGroup; 
           )}
         </span>
         <strong title={label}>{label}</strong>
-        {group.running && current && (group.awaitingApproval || activity) && (
-          <span className="agent-current-step">{current}</span>
+        {liveDetail && (
+          <span className="agent-current-step" title={liveDetail}>
+            {liveDetail}
+          </span>
         )}
-        {!!tools.length && (
+        {group.running && plan ? (
+          <span className="agent-tool-tally">
+            {completed}/{plan.steps.length}
+          </span>
+        ) : group.running && tools.length > 0 ? (
+          <span className="agent-tool-tally">
+            {zh
+              ? tools.length + ' 步'
+              : tools.length + (tools.length === 1 ? ' step' : ' steps')}
+          </span>
+        ) : !group.running && (issues > 0 || pending) && tools.length > 0 ? (
           <span className="agent-tool-tally">
             {zh
               ? tools.length + ' 次调用'
               : tools.length + (tools.length === 1 ? ' call' : ' calls')}
           </span>
-        )}
+        ) : null}
         <ChevronRight16Regular className="agent-step-chevron" aria-hidden="true" />
       </button>
       <div id={id} className="workspace-chat-work-steps" hidden={!open}>

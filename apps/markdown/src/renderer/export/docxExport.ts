@@ -3,6 +3,7 @@ import {
   BLANK_BULLET_NUM_ID,
   TABLE_HEADER_FILL,
   buildBlankDocx,
+  documentDefaultsForText,
   generateTableModelXml,
   latexToOmml,
   mathParagraphXml,
@@ -370,6 +371,14 @@ export async function exportDocxBytes(
   blankOptions?: { omitGeneratorFields?: boolean },
 ): Promise<Uint8Array> {
   const mapping = await mapDocToSaveBlocks(doc, loadImage, renderDiagram)
-  const parsed = await parseDocx(await buildBlankDocx(blankOptions))
+  const text: string[] = []
+  const visit = (node: JSONContent) => {
+    if (node.text) text.push(node.text)
+    node.content?.forEach(visit)
+  }
+  visit(doc)
+  const parsed = await parseDocx(
+    await buildBlankDocx({ ...documentDefaultsForText(text.join('')), ...blankOptions }),
+  )
   return saveDocx(parsed, mapping.blocks, mapping.options)
 }

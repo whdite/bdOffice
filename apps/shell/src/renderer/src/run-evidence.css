@@ -56,9 +56,9 @@
 .run-evidence-diff > div {
   min-width: 0;
   padding: 8px;
-  background: var(--bg);
+  background: var(--surface-subtle);
   border: 1px solid var(--border);
-  border-radius: 6px;
+  border-radius: var(--r-sm, 6px);
 }
 .run-evidence-diff span,
 .run-evidence-change small {

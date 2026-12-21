@@ -25,12 +25,27 @@ export class HostClient {
     this.deviceId = ''
     this.expiresAt = 0
   }
-  async pair(address, code, deviceName) {
+  // Swap only after resume authenticated the replacement channel. Old RPCs
+  // carry the previous epoch and cannot update the new connection.
+  adopt(other) {
+    if (!other.hostId || !other.token || other.expiresAt <= Date.now())
+      throw new HostError('NOT_CONNECTED')
+    if (this.hostId && this.hostId !== other.hostId) throw new HostError('HOST_IDENTITY_CHANGED')
+    this.disconnect()
+    this.renewing = undefined
+    this.base = other.base
+    this.hostId = other.hostId
+    this.deviceId = other.deviceId
+    this.request = other.request
+    this.token = other.token
+    this.expiresAt = other.expiresAt
+  }
+  async pair(address, code, deviceName, confirmedWifiHost) {
     this.disconnect()
     this.base = normalizeHost(address)
     const epoch = this.epoch
     let proof
-    if (this.identity) proof = await this.createProof('pair')
+    if (this.identity) proof = await this.createProof('pair', confirmedWifiHost)
     if (epoch !== this.epoch) throw new HostError('STALE_CONNECTION')
     const response = await this.fetch(
       '/pair',
@@ -56,15 +71,21 @@ export class HostClient {
       expiresAt <= Date.now()
     )
       throw new HostError('PAIRING_FAILED')
+    if (confirmedWifiHost && response.hostId !== confirmedWifiHost)
+      throw new HostError('HOST_IDENTITY_CHANGED')
     this.token = response.token
     this.deviceId = response.deviceId
     this.expiresAt = expiresAt
     this.hostId = response.hostId || this.base
     if (this.durable && response.hostId)
-      this.durable.remember(this.base, { hostId: response.hostId, deviceId: this.deviceId })
+      this.durable.remember(
+        this.base,
+        { hostId: response.hostId, deviceId: this.deviceId },
+        confirmedWifiHost,
+      )
     return { deviceId: this.deviceId, expiresAt }
   }
-  async createProof(purpose) {
+  async createProof(purpose, confirmedWifiHost) {
     const epoch = this.epoch
     const identity = await this.identity()
     if (epoch !== this.epoch) throw new HostError('STALE_CONNECTION')
@@ -74,7 +95,10 @@ export class HostClient {
       false,
     )
     const pinned = this.durable?.host(this.base)
-    if (pinned && pinned.hostId !== challenge.hostId) throw new HostError('HOST_IDENTITY_CHANGED')
+    // A private address can be reassigned. Only an explicitly confirmed new
+    // LAN QR pins a replacement host; resume always requires the previous pin.
+    const expected = purpose === 'pair' && confirmedWifiHost ? confirmedWifiHost : pinned?.hostId
+    if (expected && expected !== challenge.hostId) throw new HostError('HOST_IDENTITY_CHANGED')
     if (
       typeof challenge.payload !== 'string' ||
       challenge.payload.length > 2048 ||
@@ -183,15 +207,24 @@ export class HostClient {
       throw new HostError('INVALID_ARTIFACT')
     return `${this.base}/mobile/v1/artifacts/${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}`
   }
-  async readArtifact(sessionId, artifact) {
+  async readArtifact(sessionId, artifact, progress) {
     if (artifact.bytes > 24 * 1024 * 1024) throw new HostError('FILE_TOO_LARGE')
     const chunks = []
     let offset = 0
     while (offset < artifact.bytes) {
-      const part = await this.rpc('artifacts.read', { sessionId, artifactId: artifact.id, offset })
+      const request = { sessionId, artifactId: artifact.id, offset }
+      const epoch = this.epoch
+      let part
+      try {
+        part = await this.rpc('artifacts.read', request)
+      } catch (e) {
+        if (epoch !== this.epoch || e.code !== 'NETWORK_ERROR') throw e
+        part = await this.rpc('artifacts.read', request)
+      }
       if (
         part.digest !== artifact.digest ||
         part.bytes !== artifact.bytes ||
+        !Number.isSafeInteger(part.nextOffset) ||
         part.nextOffset <= offset ||
         part.nextOffset > artifact.bytes
       )
@@ -200,6 +233,7 @@ export class HostClient {
       if (decoded.length !== part.nextOffset - offset) throw new HostError('INVALID_ARTIFACT')
       chunks.push(decoded)
       offset = part.nextOffset
+      progress?.(Math.round((offset * 100) / artifact.bytes))
     }
     const bytes = new Uint8Array(offset)
     let cursor = 0
@@ -218,10 +252,13 @@ export class HostClient {
 }
 
 export function uniRequest(options) {
+  if (options.lanCertificate && !globalThis.BigDogNative?.network)
+    throw new HostError('NATIVE_REQUIRED')
   if (globalThis.BigDogNative?.network)
     return fetch(options.url, {
       method: options.method,
       headers: options.header,
+      ...(options.lanCertificate ? { lanCertificate: options.lanCertificate } : {}),
       ...(options.data === undefined ? {} : { body: JSON.stringify(options.data) }),
     }).then(async (response) => ({
       statusCode: response.status,
