@@ -5,11 +5,12 @@
 | 平台 | 安装包 | 升级说明 |
 | --- | --- | --- |
 | Windows x64 | [下载 1.3.5](https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe.minisig) | 已安装用户可在「设置 → 关于」检查更新，下载后保存正在编辑的文件，再按提示安装。 |
+| macOS · Apple 芯片 | [DMG 预览版](https://bdoffice.deepthink-x.com/updates#macos) · [GitHub 与校验](docs/MACOS.md) | 使用临时签名，尚未经过 Apple 公证。仅适用于搭载 Apple 芯片的 Mac。 |
 | Android | [下载 1.3.5](https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk) · [配套签名](https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk.minisig) | 移动端独立更新，安装前请核对 APK 签名。 |
 
 [1.3.5 发行说明](https://github.com/whdite/bdOffice/releases/tag/v1.3.5) · [更新日志](CHANGELOG.md) · [GitHub 最新发行版](https://github.com/whdite/bdOffice/releases/latest) · [官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)
 
-官网和 GitHub 分别发布。校验时请选用与文件版本和下载渠道匹配的清单。macOS 和 Linux 可查阅[历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3)或[源码构建说明](docs/BUILD.md)。
+官网和 GitHub 分别发布。校验时请选用与文件版本和下载渠道匹配的清单。Apple 芯片 Mac 用户请先查看[预览版安装说明与校验信息](docs/MACOS.md)。Linux 用户可查阅[历史发行页](https://github.com/whdite/bdOffice/releases/tag/v0.9.3)或[源码构建说明](docs/BUILD.md)。
 
 | 1.3.5 所附文件 | SHA-256 |
 | --- | --- |

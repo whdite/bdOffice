@@ -2,7 +2,9 @@
 
 ## Windows 1.3.5 · 重要更新 · 手机协作、个人空间与大狗桌宠
 
-2026-12-22 · Windows x64
+2026-12-22 · Windows x64 与 Android
+
+另行发布 [macOS 1.3.5 预览版](https://github.com/whdite/bdOffice/releases/tag/v1.3.5-macos-preview)，仅支持 Apple 芯片。使用临时签名，尚未经过 Apple 公证。详见[安装包说明](docs/MACOS.md)。
 
 [下载 Windows 1.3.5](https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe) · [SHA-256 校验表](https://github.com/whdite/bdOffice/releases/download/v1.3.5/SHA256SUMS.txt) · [签名验证](https://github.com/whdite/bdOffice/blob/main/SIGNING-KEYS.md)
 

@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/"><b>Website &amp; Flagship Film</b></a> ·
   <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe"><b>Windows Installer</b></a> ·
+  <a href="https://bdoffice.deepthink-x.com/updates#macos"><b>macOS Preview · Apple Silicon</b></a> ·
   <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk"><b>Android Companion</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">Live Demos</a> ·
   <a href="https://bdoffice.deepthink-x.com/features">Features</a> ·

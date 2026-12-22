@@ -19,6 +19,7 @@
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/"><b>官网与主宣传片</b></a> ·
   <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.5/BigDogOffice-1.3.5-windows-x64.exe"><b>Windows 安装包</b></a> ·
+  <a href="https://bdoffice.deepthink-x.com/updates#macos"><b>macOS 预览版 · Apple 芯片</b></a> ·
   <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.5/AI-BigDog-1.3.5-android.apk"><b>Android 协同端</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">实机演示</a> ·
   <a href="https://bdoffice.deepthink-x.com/features">完整能力</a> ·
