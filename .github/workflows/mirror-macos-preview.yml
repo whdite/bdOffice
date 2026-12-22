@@ -1,0 +1,94 @@
+name: Stage the verified macOS preview on a GitHub draft
+run-name: Stage macOS preview ${{ inputs.version }} for draft ${{ inputs.release_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Existing GitHub prerelease draft ID
+        required: true
+        type: string
+      version:
+        description: Existing stable source version (X.Y.Z)
+        required: true
+        type: string
+      manifest_sha256:
+        description: Locally verified SHA-256 of the signed macOS preview manifest
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: macos-draft-${{ inputs.release_id }}
+  cancel-in-progress: false
+
+jobs:
+  upload:
+    if: github.ref == 'refs/heads/main' && github.repository == 'whdite/bdOffice'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      VERSION: ${{ inputs.version }}
+      DRAFT: ${{ inputs.release_id }}
+      MANIFEST_SHA: ${{ inputs.manifest_sha256 }}
+    steps:
+      - name: Require the owner’s existing prerelease draft and the corresponding stable source
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$DRAFT" =~ ^[1-9][0-9]*$ && "$MANIFEST_SHA" =~ ^[a-f0-9]{64}$ ]]
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$VERSION" --jq .object.sha)
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT" |
+            jq -e --arg owner "$GITHUB_REPOSITORY_OWNER" --arg tag "v$VERSION-macos-preview" --arg sha "$commit" --arg digest "sha256:$MANIFEST_SHA" '
+              .draft and .prerelease and .tag_name == $tag and .author.login == $owner and .target_commitish == $sha and
+              any(.assets[]; .name == "macos-preview.json" and .state == "uploaded" and .digest == $digest)' >/dev/null
+          echo "COMMIT=$commit" >> "$GITHUB_ENV"
+
+      - name: Download only the approved DMG from the official site without credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://bdoffice.deepthink-x.com
+          name="BigDogOffice-$VERSION-macos-arm64.dmg"
+          curl -q --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 60 \
+            --retry 3 --max-filesize 16384 "$base/release-verification/$VERSION-macos-preview/macos-preview.json" -o manifest.json
+          printf '%s  manifest.json\n' "$MANIFEST_SHA" | sha256sum --check --strict
+          jq -e --arg v "$VERSION" --arg n "$name" --arg base "$base" '
+            .version == $v and .channel == "preview" and .platform == "mac" and .arch == "arm64" and
+            .format == "dmg" and .name == $n and .url == ($base + "/api/files/" + .id)' manifest.json >/dev/null
+          id=$(jq -r .id manifest.json)
+          digest=$(jq -r .sha256 manifest.json)
+          size=$(jq -r .bytes manifest.json)
+          [[ "$id" =~ ^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$ ]]
+          [[ "$digest" =~ ^[a-f0-9]{64}$ && "$size" =~ ^[1-9][0-9]{0,9}$ ]]
+          (( size <= 2147483648 ))
+          curl -q --fail --silent --show-error --proto '=https' --connect-timeout 15 --max-time 520 \
+            --retry 2 --max-filesize "$size" "$base/api/files/$id" --output "$name"
+          [[ "$(stat -c %s "$name")" == "$size" ]]
+          printf '%s  %s\n' "$digest" "$name" | sha256sum --check --strict
+
+      - name: Append DMG to draft and verify the GitHub digest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION-macos-preview"
+          name="BigDogOffice-$VERSION-macos-arm64.dmg"
+          get_draft() {
+            gh api "repos/$GITHUB_REPOSITORY/releases/$DRAFT" |
+              jq -e --arg tag "$tag" --arg commit "$COMMIT" --arg owner "$GITHUB_REPOSITORY_OWNER" \
+                'select(.draft and .prerelease and .tag_name == $tag and .author.login == $owner and .target_commitish == $commit)'
+          }
+          assets=$(get_draft)
+          if ! jq -e --arg file "$name" 'any(.assets[]; .name == $file)' <<< "$assets" >/dev/null; then
+            gh release upload "$tag" "$name" --repo "$GITHUB_REPOSITORY"
+          fi
+          get_draft | jq -e --arg file "$name" --arg hash "sha256:$(jq -r .sha256 manifest.json)" --argjson size "$(jq .bytes manifest.json)" \
+            'any(.assets[]; .name == $file and .state == "uploaded" and .digest == $hash and .size == $size)' >/dev/null
