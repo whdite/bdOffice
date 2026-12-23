@@ -10,7 +10,12 @@ import {
   useRibbonCollapse,
 } from '@genoffice/ui'
 import { useI18n } from '../i18n/locale'
-import { MARKDOWN_THEME_IDS, type MarkdownTheme } from '../../shared/markdown-theme'
+import {
+  MARKDOWN_THEME_IDS,
+  type BuiltinMarkdownTheme,
+  type MarkdownTheme,
+  type UserMarkdownThemeInfo,
+} from '../../shared/markdown-theme'
 import type { StringKey } from '../i18n/locale'
 import { GensparkMark } from '../ai/AiPanel'
 import { uiOp, type BlockType, type ListKind, type StylableMark } from '../editor/ops'
@@ -73,6 +78,9 @@ interface Props {
   spellcheck: boolean
   onToggleSpellcheck: () => void
   mdTheme: MarkdownTheme
+  /** themes from CSS files in the themes folder (genoffice#3170) */
+  userThemes?: UserMarkdownThemeInfo[]
+  onOpenThemesFolder?: () => void
   onMarkdownTheme: (theme: MarkdownTheme) => void
   aiOpen: boolean
   onToggleAi: () => void
@@ -171,7 +179,7 @@ function AiFeatureIcon({ kind }: { kind: 'summarize' | 'polish' | 'tidy' | 'mind
   )
 }
 
-const MARKDOWN_THEME_LABELS: Record<Exclude<MarkdownTheme, 'default'>, string> = {
+const MARKDOWN_THEME_LABELS: Record<Exclude<BuiltinMarkdownTheme, 'default'>, string> = {
   'notion-light': 'Notion Light',
   'notion-dark': 'Notion Dark',
   'drake-dark': 'Drake Dark',
@@ -187,10 +195,14 @@ function ThemePicker({
   mdTheme,
   disabled,
   onPick,
+  userThemes = [],
+  onOpenFolder,
 }: {
   mdTheme: MarkdownTheme
   disabled?: boolean
   onPick: (theme: MarkdownTheme) => void
+  userThemes?: UserMarkdownThemeInfo[]
+  onOpenFolder?: () => void
 }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
@@ -211,7 +223,10 @@ function ThemePicker({
       {open && (
         <div className="md-theme-menu" role="menu" aria-label={t('mdThemeTitle')}>
           {(
-            ['default', ...MARKDOWN_THEME_IDS.filter((id) => id !== 'default')] as MarkdownTheme[]
+            [
+              'default',
+              ...MARKDOWN_THEME_IDS.filter((id) => id !== 'default'),
+            ] as BuiltinMarkdownTheme[]
           ).map((id) => (
             <button
               key={id}
@@ -228,6 +243,43 @@ function ThemePicker({
               {mdTheme === id && <span className="md-theme-check">✓</span>}
             </button>
           ))}
+          {userThemes.length > 0 && (
+            <div className="md-theme-section" role="presentation">
+              {t('mdThemeUserSection')}
+            </div>
+          )}
+          {userThemes.map((theme) => (
+            <button
+              key={theme.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={mdTheme === theme.id}
+              className={`md-theme-item${mdTheme === theme.id ? ' on' : ''}`}
+              onClick={() => {
+                setOpen(false)
+                if (theme.id !== mdTheme) onPick(theme.id)
+              }}
+            >
+              {theme.name}
+              {mdTheme === theme.id && <span className="md-theme-check">✓</span>}
+            </button>
+          ))}
+          {onOpenFolder && (
+            <>
+              <div className="md-theme-sep" role="separator" />
+              <button
+                type="button"
+                role="menuitem"
+                className="md-theme-action"
+                onClick={() => {
+                  setOpen(false)
+                  onOpenFolder()
+                }}
+              >
+                {t('mdThemeOpenFolder')}
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -291,6 +343,8 @@ export function Ribbon({
   spellcheck,
   onToggleSpellcheck,
   mdTheme,
+  userThemes,
+  onOpenThemesFolder,
   onMarkdownTheme,
   aiOpen,
   onToggleAi,
@@ -708,6 +762,8 @@ export function Ribbon({
               mdTheme={mdTheme}
               disabled={disabled || sourceMode || sourceViewOpen}
               onPick={onMarkdownTheme}
+              userThemes={userThemes}
+              onOpenFolder={onOpenThemesFolder}
             />
             {!sourceMode && (
               <IconBtn

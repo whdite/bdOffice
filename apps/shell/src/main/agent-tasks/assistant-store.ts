@@ -1,3 +1,4 @@
+import { officeWorkflow } from '@genoffice/agent-core/office-workflows'
 import { createHash, randomUUID } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type { AgentSessionSnapshot, AgentTokenUsage, ToolExecution, TaskResolution } from '@genoffice/agent-core'
@@ -13,6 +14,7 @@ import {
   type AssistantTaskBudget,
   type AssistantTaskControl,
   type AssistantTaskFeed,
+  type WorkRecordAction,
   type AssistantTaskRequest,
   type AssistantTaskState,
   type AssistantTaskView,
@@ -117,6 +119,8 @@ export interface TaskStepReceipt {
   effect: 'applied' | 'not_applied' | 'unknown'
   evidence?: Array<{ id: string; [key: string]: unknown }>
 }
+const VISIBLE_RECORD = ' AND NOT EXISTS (SELECT 1 FROM work_record_deletions d WHERE d.task_id=t.id)'
+
 interface Plan {
   resolution?: TaskResolution
   replyReferences?: AssistantTaskRequest['input']['references']
@@ -248,7 +252,7 @@ export class AssistantTaskStore {
     sequence: number,
     kind: 'attention_required' | 'result_ready' | 'task_blocked',
   ): void {
-    this.db
+    const inserted = this.db
       .prepare(
         "INSERT OR IGNORE INTO task_outbox(id,task_id,event_sequence,destination_id,route,kind,dedupe_key,payload_json,state) VALUES(?,?,?,'shell','local',?,?,?,'pending')",
       )
@@ -260,6 +264,14 @@ export class AssistantTaskStore {
         `${id}:${sequence}:${kind}`,
         json({ taskId: id, kind }),
       )
+    // A notification arriving after a deletion is new work for the user. Resurface
+    // that update without reviving the dismissed backlog or changing task state.
+    if (inserted.changes) {
+      const prior = this.db
+        .prepare('DELETE FROM work_record_deletions WHERE task_id=? RETURNING through_cursor')
+        .get(id)
+      if (prior) this.readRecord(id, Number(prior.through_cursor))
+    }
   }
   private release(id: string, keepOwner = false): void {
     // Uncertain steps retain their target fences after releasing the active executor.
@@ -2010,7 +2022,9 @@ export class AssistantTaskStore {
         targets.set(target.path, {
           path: target.path,
           identity: target.editorIdentity,
-          ...((writer || (step.label === 'create_document' && target.generatedFile)) &&
+          ...((writer ||
+            ((step.label === 'create_document' || officeWorkflow(String(step.label))) &&
+              target.generatedFile)) &&
           receipt.wordSaveVerified !== false &&
           step.state === 'verified' &&
           target.complete &&
@@ -2100,30 +2114,46 @@ export class AssistantTaskStore {
     return totals
   }
 
+  private latestCursor(): number {
+    return Number(
+      this.db
+        .prepare(
+          "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='task_events'),0) AS n",
+        )
+        .get()!.n,
+    )
+  }
+
   feed(sessionId?: string, afterCursor?: number): AssistantTaskFeed {
     return this.tx(() => {
-      const filter = sessionId ? ' AND t.session_id=?' : '',
+      const scope = sessionId ? ' AND t.session_id=?' : '',
+        // Recovery actions in the source conversation remain accessible.
+        filter = scope + (sessionId ? '' : VISIBLE_RECORD),
+        noticeFilter = scope + VISIBLE_RECORD,
         args = sessionId ? [taskId(sessionId)] : []
-      const tasks = this.db
+      const rows = this.db
         .prepare(
-          "SELECT t.id FROM tasks t WHERE t.kind='assistant'" +
+          `SELECT t.id, EXISTS (
+              SELECT 1 FROM task_outbox o WHERE o.task_id=t.id
+                AND o.route='local' AND o.state IN ('pending','delivered')
+            ) AS unread FROM tasks t WHERE t.kind='assistant'` +
             filter +
             " ORDER BY CASE WHEN t.state IN ('completed','failed','cancelled') THEN 1 ELSE 0 END,t.updated_at DESC,t.rowid DESC LIMIT 100",
         )
         .all(...args)
-        .map((row) => this.get(String(row.id)))
+      const tasks = rows.map((row) => this.get(String(row.id)))
       const noticeSummary = this.db
         .prepare(
           `SELECT count(*) unread, coalesce(max(e.feed_cursor),0) latest
           FROM task_outbox o JOIN tasks t ON t.id=o.task_id
           JOIN task_events e ON e.task_id=o.task_id AND e.sequence=o.event_sequence
-          WHERE t.kind='assistant' AND o.route='local' AND o.state IN ('pending','delivered')${filter}`,
+          WHERE t.kind='assistant' AND o.route='local' AND o.state IN ('pending','delivered')${noticeFilter}`,
         )
         .get(...args)!
       const notices = this.db
         .prepare(
           "SELECT o.* FROM task_outbox o JOIN tasks t ON t.id=o.task_id WHERE t.kind='assistant' AND o.route='local' AND o.state IN ('pending','delivered')" +
-            filter +
+            noticeFilter +
             ' ORDER BY o.rowid DESC LIMIT 100',
         )
         .all(...args)
@@ -2137,13 +2167,7 @@ export class AssistantTaskStore {
             .run(String(notice.id), stamp, String(notice.id))
           notice.delivered_at = stamp
         }
-      const throughCursor = Number(
-        this.db
-          .prepare(
-            "SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='task_events'),0) AS n",
-          )
-          .get()!.n,
-      )
+      const throughCursor = this.latestCursor()
       const invalid =
         afterCursor !== undefined &&
         (!Number.isSafeInteger(afterCursor) || afterCursor < 0 || afterCursor > throughCursor)
@@ -2168,6 +2192,9 @@ export class AssistantTaskStore {
           : undefined
       return {
         tasks,
+        ...(!sessionId && {
+          unreadTaskIds: rows.filter((row) => row.unread).map((row) => String(row.id)),
+        }),
         noticeSummary: {
           unread: Number(noticeSummary.unread),
           latest: Number(noticeSummary.latest),
@@ -2186,6 +2213,53 @@ export class AssistantTaskStore {
       }
     })
   }
+  /** A row may have more than one notice, including notices outside the delivery batch. */
+  private readRecord(id: string, through: number): void {
+    const now = this.now()
+    this.db
+      .prepare(
+        `UPDATE task_outbox SET state='acked',acknowledged_at=?,read_at=?
+         WHERE task_id=? AND route='local' AND state IN ('pending','delivered')
+           AND event_sequence IN (
+             SELECT sequence FROM task_events WHERE task_id=? AND feed_cursor<=?
+           )`,
+      )
+      .run(now, now, id, id, through)
+  }
+
+  updateRecord(id: string, action: WorkRecordAction, through: number): AssistantTaskFeed {
+    this.tx(() => {
+      this.assertVisible(taskId(id))
+      if (!Number.isSafeInteger(through) || through < 0 || through > this.latestCursor())
+        throw Error('invalid_notice_cursor')
+      if (action === 'read') {
+        this.readRecord(id, through)
+      } else if (action === 'delete') {
+        // Keep the ledger, requests, evidence and leases intact. Never dismiss a
+        // notice that arrived while the menu was open. Undo retains unread state.
+        const newer = this.db
+          .prepare(
+            `SELECT 1 FROM task_outbox o JOIN task_events e
+               ON e.task_id=o.task_id AND e.sequence=o.event_sequence
+             WHERE o.task_id=? AND o.route='local' AND o.state IN ('pending','delivered')
+               AND e.feed_cursor>? LIMIT 1`,
+          )
+          .get(id, through)
+        if (newer) throw Error('work_record_updated')
+        this.db
+          .prepare('INSERT OR IGNORE INTO work_record_deletions(task_id,through_cursor) VALUES(?,?)')
+          .run(id, through)
+      } else if (action === 'restore') {
+        this.db
+          .prepare('DELETE FROM work_record_deletions WHERE task_id=? AND through_cursor=?')
+          .run(id, through)
+      } else {
+        throw Error('invalid_record_action')
+      }
+    })
+    return this.feed()
+  }
+
   acknowledge(id: string): void {
     this.db
       .prepare(
@@ -2203,7 +2277,7 @@ export class AssistantTaskStore {
         WHERE route='local' AND state IN ('pending','delivered') AND EXISTS (
           SELECT 1 FROM task_events e JOIN tasks t ON t.id=e.task_id
           WHERE t.kind='assistant' AND e.task_id=task_outbox.task_id
-          AND e.sequence=task_outbox.event_sequence AND e.feed_cursor<=?${scope}
+          AND e.sequence=task_outbox.event_sequence AND e.feed_cursor<=?${scope}${VISIBLE_RECORD}
         )`,
       )
       .run(now, now, through, ...args)
@@ -2217,6 +2291,14 @@ export class AssistantTaskStore {
       )
       .get(taskId(sessionId))
     return row ? this.get(String(row.id)) : undefined
+  }
+  // Cheap invalidation token for a phone. Never consume desktop notices here.
+  sessionRevision(sessionId: string): string {
+    const rows = this.db.prepare(
+      "SELECT id,revision,state,next_event_sequence FROM tasks WHERE kind='assistant' AND session_id=?" +
+      " ORDER BY rowid DESC LIMIT 100",
+    ).all(taskId(sessionId))
+    return taskHash(rows)
   }
   forSession(sessionId: string): AssistantTaskView[] {
     return this.db

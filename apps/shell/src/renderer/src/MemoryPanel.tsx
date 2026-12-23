@@ -430,7 +430,7 @@ export function MemoryPanel({
                         {memoryPreview || t('还没有对话摘要', 'No conversation notes yet')}
                       </span>
                     </summary>
-                    <WorkspaceMarkdown
+                    <WorkspaceMarkdown citations={false}
                       allowImages={false}
                       value={
                         memory ||
@@ -448,7 +448,7 @@ export function MemoryPanel({
                       <summary>
                         <strong>{t('后续对话补充', 'Additional conversation notes')}</strong>
                       </summary>
-                      <WorkspaceMarkdown
+                      <WorkspaceMarkdown citations={false}
                         allowImages={false}
                         value={currentView.session.memory.automaticEntries
                           .map((entry) => readableGeneratedMemory(entry.markdown, zh))

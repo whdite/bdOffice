@@ -2,16 +2,20 @@
 import { version as mobileVersion } from '../../../package.json'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { onHide, onShow } from '@dcloudio/uni-app'
+import { SessionRefresh, nextSyncMs, activeState } from '../../lib/session-refresh.mjs'
 import {
   routeName,
   isLoopback,
   connectWithRoute,
+  LinkRecovery,
+  authorizationFailure,
   connectionFailure,
 } from '../../lib/connection-policy.mjs'
 import {
   checkSelection,
   sendFiles,
   downloadFile,
+  nativeDownloadSink,
   fileSize,
   fileGroup,
   fileGroups,
@@ -102,8 +106,7 @@ const botAvailable = ref(false),
   botInitial = ref('board')
 let probedOwner = '',
   supportsBoard = false,
-  probing = false,
-  botPollTick = 0
+  probing = false
 const botUnread = computed(() => botHomes.value.reduce((sum, h) => sum + h.unread, 0))
 const ledger = new DraftLedger(newRequestId, durable)
 for (const item of durable.list()) {
@@ -264,8 +267,102 @@ const remoteMode = ref(savedConnection.remoteMode || false),
   chosenRemote = ref(savedConnection.chosenRemote || ''),
   routeLabel = ref('')
 let remoteServer, remoteLink
-let reconnecting = false,
-  reconnectAt = 0
+let reconnecting = false
+const recovery = new LinkRecovery()
+const networkStatus = ref({ latency: null, checked: 0, retries: 0, blocked: false, note: '' })
+let foreground = true
+let probingLink = false
+function linkState(note = '', latency = null) {
+  networkStatus.value = {
+    latency,
+    checked: Date.now(),
+    retries: recovery.failures,
+    blocked: recovery.blocked,
+    note,
+  }
+}
+function requestRecovery(reason) {
+  if (!connected.value || manualDisconnect || reason?.code === 'STALE_CONNECTION') return
+  if (
+    !authorizationFailure(reason) &&
+    !connectionFailure(reason) &&
+    !canQueueOffline(reason) &&
+    reason?.code !== 'RATE_LIMITED'
+  )
+    return
+  hostOnline.value = false
+  if (recovery.due === Infinity || authorizationFailure(reason)) recovery.failed(reason, Date.now())
+  if (recovery.blocked) onPairError(reason)
+  linkState(
+    recovery.blocked
+      ? '请在电脑上核对授权后重新配对'
+      : reason?.code === 'RATE_LIMITED'
+        ? '服务繁忙，稍后自动重试'
+        : '正在等待网络恢复',
+  )
+}
+function linkBusy() {
+  return (
+    !foreground ||
+    busy.value ||
+    reconnecting ||
+    probingLink ||
+    sending.value ||
+    transferBusy.value ||
+    !!savingId.value ||
+    !!downloadingId.value ||
+    decisionBusy.value ||
+    flushing
+  )
+}
+async function checkLink(manual = false) {
+  if (!connected.value || manualDisconnect) return
+  if (manual) recovery.kick(Date.now(), true)
+  if (!recovery.dueNow(Date.now(), linkBusy())) return
+  const epoch = connectionEpoch,
+    started = Date.now()
+  probingLink = true
+  try {
+    const cap = await client.rpc('capabilities')
+    if (epoch !== connectionEpoch) return
+    capabilities(cap)
+    recovery.reset()
+    hostOnline.value = true
+    syncError.value = ''
+    linkState('连接正常', Date.now() - started)
+    if (notice.value.startsWith('电脑暂时离线')) notice.value = ''
+    pollDue = 0
+    if (!selected.value) void refreshSessions()
+    else void refreshChat(false, true)
+    void flushOutbox()
+  } catch (reason) {
+    if (epoch !== connectionEpoch || reason?.code === 'STALE_CONNECTION') return
+    if (authorizationFailure(reason) || reason?.code === 'RATE_LIMITED') {
+      requestRecovery(reason)
+      return
+    }
+    if (
+      sending.value ||
+      transferBusy.value ||
+      savingId.value ||
+      downloadingId.value ||
+      decisionBusy.value ||
+      flushing
+    ) {
+      recovery.kick(Date.now())
+      return
+    }
+    if (remoteMode.value && remoteServer) {
+      await reconnectRemote()
+    } else {
+      requestRecovery(reason)
+      if (recovery.due === Infinity && !recovery.blocked) recovery.failed(reason, Date.now())
+    }
+  } finally {
+    probingLink = false
+  }
+}
+
 let connectionEpoch = 0
 const routeText = computed(() =>
   !connected.value
@@ -282,7 +379,7 @@ const routeText = computed(() =>
             ? '同一 Wi-Fi · 加密直连'
             : '本机联调',
 )
-async function reconnectRemote(force = false) {
+async function reconnectRemote() {
   if (
     transferBusy.value ||
     sending.value ||
@@ -290,7 +387,8 @@ async function reconnectRemote(force = false) {
     !connected.value ||
     !remoteServer ||
     reconnecting ||
-    (!force && (Date.now() < reconnectAt || (remoteLink?.stats()?.connected && hostOnline.value)))
+    manualDisconnect ||
+    recovery.blocked
   )
     return
   const epoch = connectionEpoch,
@@ -311,10 +409,21 @@ async function reconnectRemote(force = false) {
     await candidate.resume(link.base)
     if (!active()) return
     client.adopt(candidate)
+    recovery.reset()
+    linkState('连接已恢复')
     const previous = remoteLink
     remoteLink = link
     link = undefined
     selectionEpoch++
+    catalogEpoch++
+    catalogLoading = false
+    loadingSessions.value = false
+    const previousHistory = currentSync?.history
+    resetRefresh()
+    if (previousHistory && selected.value) {
+      currentSync = new SessionRefresh(selected.value.id)
+      currentSync.history = previousHistory
+    }
     routeLabel.value = remoteLink.stats()?.mode || ''
     hostOnline.value = true
     syncError.value = ''
@@ -326,24 +435,26 @@ async function reconnectRemote(force = false) {
     void flushOutbox()
   } catch (reason) {
     if (active()) {
-      if (!remoteLink?.stats()?.connected) hostOnline.value = false
-      if (force || !connectionFailure(reason)) onPairError(reason)
+      hostOnline.value = false
+      recovery.failed(reason, Date.now())
+      if (recovery.blocked) onPairError(reason)
+      linkState(recovery.blocked ? '请重新核对连接授权' : '连接中断，稍后自动重试')
     }
   } finally {
     await link?.close().catch(() => {})
-    reconnectAt = Date.now() + 5000
     reconnecting = false
     connectingAgain.value = false
   }
 }
 async function selectRoute(forceRelay) {
-  if (connectingAgain.value || sending.value || transferBusy.value) return
+  if (linkBusy()) return
   relayOnly.value = forceRelay
   if (durable.value.connection) {
     durable.value.connection.relayOnly = forceRelay
     durable.save()
   }
-  await reconnectRemote(true)
+  recovery.reset()
+  await reconnectRemote()
 }
 let networkTimer
 let restoreTimer,
@@ -375,22 +486,22 @@ function retrySaved(reason) {
 const networkChanged = () => {
   clearTimeout(networkTimer)
   networkTimer = setTimeout(() => {
+    if (!foreground || manualDisconnect || recovery.blocked) return
     if (!connected.value) {
       if (
         !invitationText.value &&
         !busy.value &&
-        !manualDisconnect &&
         !advancedConnection.value &&
         durable.value.connection
       )
-        void reconnectSaved()
+        void reconnectSaved(true)
       return
     }
-    if (remoteMode.value && !sending.value) void reconnectRemote(true)
-    else void refreshSessions()
-  }, 750)
+    recovery.kick(Date.now())
+    void checkLink()
+  }, 600)
 }
-let manualDisconnect = false
+let manualDisconnect = savedConnection.auto === false
 const transferTarget = ref(''),
   transferCode = ref(''),
   transferBusy = ref(false),
@@ -447,6 +558,7 @@ async function transferSession() {
   error.value = ''
   clearInterval(timer)
   selectionEpoch++
+  resetRefresh()
   const id = `${sourceHost}|${sid}|${target}`
   durable.value.handoffs ??= {}
   const stage = (durable.value.handoffs[id] ??= { requestId: newRequestId(), target })
@@ -555,7 +667,7 @@ async function discoverRemote(restoring = false) {
   }
 }
 async function reconnectSaved(automatic = false) {
-  if (busy.value) return
+  if (busy.value || (automatic === true && (manualDisconnect || !foreground))) return
   if (automatic !== true) resetRestore()
   manualDisconnect = false
   const saved = durable.value.connection
@@ -647,7 +759,7 @@ async function syncBot(force = false) {
       const cap = await client.rpc('capabilities')
       if (owner !== botClient.owner() || !connected.value) return
       probedOwner = owner
-      uploadSupported.value = Array.isArray(cap?.methods) && cap.methods.includes('attachments.put')
+      capabilities(cap)
       supportsBoard = supportsBotBoard(cap)
       if (!supportsBoard) {
         botAvailable.value = false
@@ -885,18 +997,43 @@ function chooseFiles() {
   }
   input.click()
 }
+const uploading = ref(false),
+  saveInProgress = ref(false)
+let uploadCancelled = false,
+  downloadCancelled = false
+function cancelFileTransfer() {
+  if (uploading.value) uploadCancelled = true
+  if (saveInProgress.value) downloadCancelled = true
+}
 async function saveOriginal(artifact) {
   if (savingId.value || !selected.value || !artifact) return
   const sid = selected.value.id,
     epoch = selectionEpoch
   savingId.value = artifact.id
   downloadProgress.value = 0
+  downloadCancelled = false
+  saveInProgress.value = true
+  const current = () => !downloadCancelled && isCurrent(sid, epoch)
+  const sink = nativeDownloadSink(
+    globalThis.BigDogNative,
+    JSON.stringify([client.hostId, client.deviceId, sid, artifact.id]),
+    artifact,
+  )
   try {
-    const bytes = await client.readArtifact(sid, artifact, (p) => {
-      downloadProgress.value = p
-    })
-    if (!isCurrent(sid, epoch)) return
-    const ok = await downloadFile(artifact, bytes)
+    const bytes = await client.readArtifact(
+      sid,
+      artifact,
+      (p) => {
+        downloadProgress.value = p
+      },
+      { sink, current },
+    )
+    if (!current()) {
+      sink?.cancel()
+      return
+    }
+    saveInProgress.value = false
+    const ok = sink ? await sink.finish() : await downloadFile(artifact, bytes)
     if (ok && isCurrent(sid, epoch)) {
       uni.showToast({
         title: globalThis.BigDogNative ? '已保存原文件' : '已开始下载',
@@ -904,8 +1041,15 @@ async function saveOriginal(artifact) {
       })
     }
   } catch (reason) {
-    if (isCurrent(sid, epoch)) setError(reason)
+    if (downloadCancelled || reason?.code === 'INVALID_ARTIFACT' || !isCurrent(sid, epoch))
+      sink?.cancel()
+    if (isCurrent(sid, epoch) && !downloadCancelled) {
+      requestRecovery(reason)
+      if (sink && canQueueOffline(reason)) error.value = '下载中断，连接恢复后再次点保存可继续。'
+      else setError(reason)
+    }
   } finally {
+    saveInProgress.value = false
     savingId.value = ''
   }
 }
@@ -983,10 +1127,22 @@ const predecessor = computed(() => pendingPredecessor(activeTask.value, tasks.va
 const taskChoices = computed(() =>
   [activeTask.value, ...tasks.value]
     .filter((task, index, all) => task && all.findIndex((item) => item?.id === task.id) === index)
-    .slice(0, 12),
+    .slice(0, 100),
 )
 const selectedTitle = computed(() => selected.value?.title || '对话')
 const activeTask = computed(() => selectTask(tasks.value, selectedTaskId.value))
+const taskStep = computed(() => {
+  const task = activeTask.value
+  if (!task || !activeState(task.state)) return ''
+  const steps = task.steps || []
+  const active = [...steps]
+    .reverse()
+    .find((step) => ['running', 'started', 'prepared', 'executing'].includes(step.state))
+  const done = steps.filter((step) =>
+    ['completed', 'verified', 'applied'].includes(step.state),
+  ).length
+  return active?.label || (done ? '已完成 ' + done + ' 步' : '')
+})
 const taskLabel = computed(() =>
   !tasksAvailable.value ? '任务状态暂不可用' : taskStateLabel(activeTask.value, records.value),
 )
@@ -1056,7 +1212,7 @@ async function bottom() {
 }
 function saveDraft(event) {
   draft.value = event.detail.value
-  if (selected.value) ledger.set(keyFor(selected.value.id), draft.value)
+  if (selected.value) ledger.edit(keyFor(selected.value.id), draft.value, setError)
 }
 async function connect() {
   if (busy.value) return
@@ -1065,6 +1221,9 @@ async function connect() {
   notice.value = ''
   try {
     connectionEpoch++
+    recovery.reset()
+    hostOnline.value = false
+    const connectStarted = Date.now()
     manualDisconnect = false
     let target = address.value
     if (remoteMode.value) {
@@ -1127,6 +1286,8 @@ async function connect() {
       throw new Error('HOST_IDENTITY_CHANGED')
     }
     resetRestore()
+    linkState('已验证电脑连接', Date.now() - connectStarted)
+    hostOnline.value = true
     connected.value = true
     delivered.value = remoteServer
       ? recentReceipts(durable.value.receipts, remoteServer.api.baseUrl, chosenRemote.value)
@@ -1168,7 +1329,19 @@ function disconnect() {
   connectionEpoch++
   resetRestore()
   manualDisconnect = true
+  cancelFileTransfer()
+  recovery.reset()
+  if (durable.value.connection) {
+    durable.value.connection.auto = false
+    try {
+      durable.save()
+    } catch (e) {
+      setError(e)
+    }
+  }
+  clearTimeout(networkTimer)
   connectingAgain.value = false
+  flags = {}
   uploadSupported.value = false
   pendingFiles.value = []
   pushStatus.value = ''
@@ -1191,11 +1364,14 @@ function disconnect() {
   delivered.value = []
   hostOnline.value = false
   selectionEpoch++
+  resetRefresh()
   catalogEpoch++
   catalogLoading = false
   selected.value = null
   currentFile.value = null
   sessions.value = []
+  sessionTotal.value = 0
+  loadingSessions.value = false
   messages.value = []
   tasks.value = []
   artifacts.value = []
@@ -1207,27 +1383,54 @@ function disconnect() {
   previewText.value = ''
   pendingCreate = undefined
 }
-async function refreshSessions() {
+const sessionTotal = ref(0)
+const loadingSessions = ref(false)
+async function refreshSessions(more = false) {
   if (catalogLoading || !connected.value) return
   catalogLoading = true
   const epoch = ++catalogEpoch
+  const previousTotal = sessionTotal.value
+  const offset = more === true ? sessions.value.length : 0
+  loadingSessions.value = more === true
   try {
-    const result = await client.rpc('sessions.list', { state: 'active', limit: 100 })
+    const result = await client.rpc('sessions.list', { state: 'active', offset, limit: 100 })
     if (!connected.value || epoch !== catalogEpoch) return
-    sessions.value = Array.isArray(result?.sessions) ? result.sessions : []
+    const page = Array.isArray(result?.sessions) ? result.sessions : []
+    sessionTotal.value = Number.isSafeInteger(result?.total) ? result.total : page.length
+    // Do not collapse pages on a background refresh. Replace the first page and
+    // retain older rows only while the catalog size and boundary still match.
+    if (offset) {
+      const seen = new Set(sessions.value.map((row) => row.id))
+      sessions.value = [...sessions.value, ...page.filter((row) => !seen.has(row.id))]
+      if (sessions.value.length === offset) sessionTotal.value = offset
+    } else {
+      const keepOlder =
+        page.length === 100 &&
+        sessions.value.length > 100 &&
+        previousTotal === sessionTotal.value &&
+        sessions.value.length <= sessionTotal.value &&
+        sessions.value[99]?.id === page[99]?.id
+      sessions.value = keepOlder ? [...page, ...sessions.value.slice(100)] : page
+    }
     if (selected.value)
       selected.value =
         sessions.value.find((item) => item.id === selected.value.id) || selected.value
-    durable.value.catalogs[client.hostId] = sessions.value
-    durable.save()
+    durable.rememberView(
+      'catalogs',
+      client.hostId,
+      page.length && !offset ? page : sessions.value.slice(0, 100),
+    )
     syncError.value = ''
     hostOnline.value = true
   } catch (reason) {
-    if (canQueueOffline(reason)) hostOnline.value = false
+    if (connected.value && epoch === catalogEpoch) requestRecovery(reason)
     if (connected.value && epoch === catalogEpoch && screen.value === 'sessions')
       syncError.value = userError(reason)
   } finally {
-    if (epoch === catalogEpoch) catalogLoading = false
+    if (epoch === catalogEpoch) {
+      catalogLoading = false
+      loadingSessions.value = false
+    }
   }
 }
 async function createSession() {
@@ -1243,7 +1446,6 @@ async function createSession() {
   try {
     const result = await client.rpc('sessions.command', pendingCreate)
     if (!connected.value || transferBusy.value) return
-    void reconnectRemote()
     void flushOutbox()
     routeLabel.value = remoteLink?.stats()?.mode || ''
     pendingCreate = undefined
@@ -1267,6 +1469,7 @@ function openSession(session) {
   showTaskPanel.value = false
   if (selected.value) ledger.set(keyFor(selected.value.id), draft.value)
   selectionEpoch++
+  resetRefresh()
   selected.value = session
   fileSearch.value = ''
   fileType.value = 'all'
@@ -1336,6 +1539,7 @@ function back() {
   }
   if (selected.value) ledger.set(keyFor(selected.value.id), draft.value)
   selectionEpoch++
+  resetRefresh()
   screen.value = 'sessions'
   selected.value = null
   error.value = ''
@@ -1354,62 +1558,200 @@ function showConversationUpdates() {
   if (activeTask.value?.state === 'waiting_user') showTaskPanel.value = true
   else void bottom()
 }
-async function refreshChat(initial = false) {
+const activeWork = computed(
+  () =>
+    tasks.value.some((t) => activeState(t.state)) ||
+    (!!acceptedTaskId.value && !tasks.value.some((t) => t.id === acceptedTaskId.value)),
+)
+const lightMode = ref(uni.getStorageSync('bigdog.mobile.light-sync') === '1')
+function setLightMode(value) {
+  lightMode.value = value
+  uni.setStorageSync('bigdog.mobile.light-sync', value ? '1' : '0')
+  pollDue = 0
+}
+const loadingOlder = ref(false)
+const taskNotices = ref([])
+const noticeBusy = ref('')
+let currentSync,
+  pollDue = 0,
+  pendingRead = false,
+  noticeTurn = 0
+let flags = {}
+function resetRefresh() {
+  currentSync = null
+  pendingRead = false
+  pollDue = 0
+  pollingKey = ''
+  loadingOlder.value = false
+  taskNotices.value = []
+  noticeTurn++
+}
+function capabilities(cap) {
+  const methods = new Set(cap?.methods || [])
+  flags = {
+    poll: methods.has('events.poll'),
+    probe: cap?.changeProbe === true,
+    incremental: cap?.incrementalHistory === true,
+    notices: methods.has('notices.list') && methods.has('notices.ack'),
+  }
+  uploadSupported.value = methods.has('attachments.put')
+}
+const isUnread = (task) =>
+  taskNotices.value.some((n) => n.taskId === task.id && n.revision === task.revision)
+function setUnread(id, unread) {
+  const row = sessions.value.find((t) => t.id === id)
+  if (row) row.unread = unread
+  if (selected.value?.id === id) selected.value.unread = unread
+}
+async function loadNotices(id, epoch) {
+  if (!flags.notices || !isCurrent(id, epoch) || !hostOnline.value) return
+  const turn = ++noticeTurn
+  try {
+    const result = await client.rpc('notices.list', { sessionId: id })
+    if (turn !== noticeTurn || !isCurrent(id, epoch)) return
+    taskNotices.value = Array.isArray(result?.notices) ? result.notices : []
+    setUnread(id, !!taskNotices.value.length)
+  } catch (e) {
+    if (turn === noticeTurn && e?.code === 'METHOD_NOT_SUPPORTED') flags.notices = false
+  }
+}
+async function markTaskRead(task) {
+  const item = taskNotices.value.find((n) => n.taskId === task.id && n.revision === task.revision)
+  if (!item || noticeBusy.value || !selected.value) return
+  const sessionId = selected.value.id,
+    epoch = selectionEpoch
+  noticeBusy.value = item.id
+  noticeTurn++
+  try {
+    await client.rpc('notices.ack', { sessionId, noticeId: item.id })
+    if (!isCurrent(sessionId, epoch)) return
+    noticeTurn++
+    taskNotices.value = taskNotices.value.filter((n) => n.id !== item.id)
+    setUnread(sessionId, !!taskNotices.value.length)
+    void refreshSessions()
+  } catch (reason) {
+    if (isCurrent(sessionId, epoch)) {
+      setError(reason)
+      void loadNotices(sessionId, epoch)
+    }
+  } finally {
+    noticeBusy.value = ''
+  }
+}
+function finishRead(key, epoch, id) {
+  if (pollingKey !== key) return
+  pollingKey = ''
+  if (!isCurrent(id, epoch)) return
+  loadingChat.value = false
+  loadingOlder.value = false
+  pollDue = Date.now() + nextSyncMs(activeWork.value, currentSync?.idle || 0, lightMode.value)
+  if (pendingRead && foreground) {
+    pendingRead = false
+    void refreshChat()
+  }
+}
+async function loadOlder() {
+  const sync = currentSync
+  if (!sync || !selected.value || loadingOlder.value || !historyMore.value || pollingKey) return
+  const epoch = selectionEpoch,
+    id = selected.value.id,
+    key = `${epoch}:${id}`
+  const request = sync.history.older(flags.incremental)
+  if (!request || !hostOnline.value) return
+  loadingOlder.value = true
+  pollingKey = key
+  const anchor = messages.value[0]?.id
+  try {
+    const page = await client.rpc('messages.history', { sessionId: id, ...request })
+    if (!isCurrent(id, epoch) || currentSync !== sync) return
+    sync.history.apply(page, request, true)
+    scrollAnchor.value = ''
+    messages.value = sync.history.messages
+    historyMore.value = sync.history.more
+    chatAtBottom.value = false
+    await nextTick()
+    if (anchor && isCurrent(id, epoch)) scrollAnchor.value = 'message-' + anchor
+  } catch (e) {
+    if (isCurrent(id, epoch)) {
+      if (e?.message === 'HISTORY_MOVED') {
+        pendingRead = true
+        uni.showToast({ title: '对话有新内容，正在更新', icon: 'none' })
+      } else syncError.value = userError(e)
+    }
+  } finally {
+    finishRead(key, epoch, id)
+  }
+}
+async function refreshChat(initial = false, periodic = false) {
   if (!connected.value || !selected.value || !['conversation', 'preview'].includes(screen.value))
     return
   const id = selected.value.id,
     epoch = selectionEpoch,
     key = `${epoch}:${id}`
-  if (pollingKey === key) return
+  if (pollingKey === key) {
+    if (!periodic) pendingRead = true
+    return
+  }
+  if (!currentSync || currentSync.id !== id) currentSync = new SessionRefresh(id)
+  const sync = currentSync
   pollingKey = key
   try {
-    const results = await Promise.allSettled([
-      client.rpc('messages.history', { sessionId: id }),
-      client.rpc('tasks.list', { sessionId: id }),
-      client.rpc('results.list', { sessionId: id }),
-    ])
-    if (!isCurrent(id, epoch)) return
-    if (results[0].status === 'fulfilled') {
-      hostOnline.value = true
-      const nextMessages = normalizeHistory(results[0].value?.messages)
-      const previousLast = messages.value[messages.value.length - 1]
-      const nextLast = nextMessages[nextMessages.length - 1]
-      const changed =
-        nextLast && (previousLast?.id !== nextLast.id || previousLast?.text !== nextLast.text)
+    const result = await sync.read(
+      (method, params) => client.rpc(method, params),
+      { ...flags, poll: flags.poll && selected.value.kind !== 'file' },
+      !periodic,
+    )
+    if (!isCurrent(id, epoch) || sync !== currentSync) return
+    const { plan, history, tasks: taskRead, results: outcome } = result
+    if (plan.messages && history.status === 'fulfilled') {
+      const changed = sync.history.apply(history.value, result.request)
+      const nextMessages = sync.history.messages
       const follow =
-        initial ||
+        initial === true ||
         (chatAtBottom.value &&
           screen.value === 'conversation' &&
           tab.value === 'chat' &&
           !settingsOpen.value)
-      if (!initial && changed) hasNewMessages.value = !follow
-      messages.value = nextMessages
-      if (
-        ['新对话', '新会话', 'New conversation', 'New session'].includes(selected.value?.title) &&
-        messages.value.some((message) => message.role === 'user')
-      )
-        void refreshSessions()
-      durable.value.history[keyFor(id)] = messages.value
-      durable.save()
-      historyMore.value = results[0].value?.hasMore === true
-      syncError.value = ''
-      if (initial || (changed && follow)) void bottom()
-    } else {
-      if (canQueueOffline(results[0].reason)) hostOnline.value = false
-      syncError.value = userError(results[0].reason)
+      if (changed && initial !== true) hasNewMessages.value = !follow
+      if (changed || initial === true || (messages.value.length && !nextMessages.length)) {
+        messages.value = nextMessages
+        if (
+          ['新对话', '新会话', 'New conversation', 'New session'].includes(selected.value.title) &&
+          nextMessages.some((m) => m.role === 'user')
+        )
+          void refreshSessions()
+        durable.rememberView('history', keyFor(id), nextMessages.slice(-100))
+        if (follow) void bottom()
+      }
+      historyMore.value = sync.history.more
     }
-    tasksAvailable.value = results[1].status === 'fulfilled'
-    if (results[1].status === 'fulfilled') tasks.value = results[1].value?.tasks || []
-    if (results[2].status === 'fulfilled') {
-      artifacts.value = results[2].value?.artifacts || []
-      records.value = taskResultSummaries(results[2].value?.records || [])
-      resultsError.value = ''
-    } else resultsError.value = '成果暂时无法同步，请确认电脑连接后重试。'
+    if (plan.tasks) {
+      tasksAvailable.value = taskRead.status === 'fulfilled'
+      if (tasksAvailable.value) {
+        tasks.value = taskRead.value?.tasks || []
+        if (showTaskPanel.value || selected.value.unread || taskNotices.value.length)
+          void loadNotices(id, epoch)
+      }
+    }
+    if (plan.results) {
+      if (outcome.status === 'fulfilled') {
+        artifacts.value = outcome.value?.artifacts || []
+        records.value = taskResultSummaries(outcome.value?.records || [])
+        resultsError.value = ''
+      } else resultsError.value = '成果暂时无法同步，请确认电脑连接后重试。'
+    }
+    const failed = [history, taskRead, outcome].find((r) => r.status === 'rejected')
+    if (failed) throw failed.reason
+    hostOnline.value = true
+    syncError.value = ''
   } catch (reason) {
-    if (isCurrent(id, epoch)) syncError.value = userError(reason)
+    if (!isCurrent(id, epoch) || sync !== currentSync) return
+    sync.retryAll = true
+    if (reason?.message === 'HISTORY_MOVED') pendingRead = true
+    requestRecovery(reason)
+    syncError.value = userError(reason)
   } finally {
-    if (pollingKey === key) pollingKey = ''
-    if (isCurrent(id, epoch)) loadingChat.value = false
+    finishRead(key, epoch, id)
   }
 }
 async function send() {
@@ -1431,7 +1773,10 @@ async function send() {
   }
   sending.value = true
   uploadProgress.value = 0
+  uploadCancelled = false
+  uploading.value = !!pendingFiles.value.length
   try {
+    ledger.flush()
     const ids = await sendFiles(
       pendingFiles.value,
       id,
@@ -1439,9 +1784,9 @@ async function send() {
       (p) => {
         uploadProgress.value = p
       },
-      () => isCurrent(id, epoch),
+      () => !uploadCancelled && isCurrent(id, epoch),
     )
-    if (!isCurrent(id, epoch)) {
+    if (uploadCancelled || !isCurrent(id, epoch)) {
       sending.value = false
       return
     }
@@ -1450,8 +1795,14 @@ async function send() {
     pendingFiles.value = []
   } catch (reason) {
     sending.value = false
-    if (isCurrent(id, epoch)) setError(reason)
+    if (isCurrent(id, epoch) && !uploadCancelled) {
+      requestRecovery(reason)
+      if (canQueueOffline(reason)) error.value = '附件上传中断，重连后再次发送可续传。'
+      else setError(reason)
+    }
     return
+  } finally {
+    uploading.value = false
   }
   acceptedTaskId.value = ''
   error.value = ''
@@ -1470,6 +1821,7 @@ async function send() {
   } catch (reason) {
     if (isCurrent(id, epoch)) {
       notice.value = ''
+      requestRecovery(reason)
       if (
         canQueueOffline(reason) &&
         !command.attachmentIds?.length &&
@@ -1803,42 +2155,92 @@ async function openArtifact(artifact) {
     downloadingId.value = ''
   }
 }
-let catalogPollTick = 0,
-  receiptPollTick = 0
+let nextBot = 0,
+  nextCatalog = 0,
+  nextReceipt = 0,
+  nextPush = 0
 function startPolling() {
   clearInterval(timer)
   timer = setInterval(() => {
-    if (!connected.value || transferBusy.value) return
-    void reconnectRemote()
-    void flushOutbox()
     if (
-      Object.values(durable.value.queue).some((item) => item.status === 'server-queued') ||
-      ++receiptPollTick % 8 === 1
+      !foreground ||
+      !connected.value ||
+      transferBusy.value ||
+      manualDisconnect ||
+      reconnecting ||
+      probingLink
     )
+      return
+    const now = Date.now()
+    if (recovery.blocked) return
+    if (remoteMode.value && !remoteLink?.stats()?.connected && recovery.due === Infinity)
+      recovery.kick(now)
+    if (!hostOnline.value && recovery.due === Infinity) recovery.kick(now)
+    if (recovery.due <= now) {
+      void checkLink()
+      return
+    }
+    if (!hostOnline.value) return
+    if (queueItems.value.length) void flushOutbox()
+    if (now >= nextReceipt) {
+      nextReceipt =
+        now + (queueItems.value.some((item) => item.status === 'server-queued') ? 3600 : 45000)
       void syncRemoteReceipts()
-    void syncPush()
-    if (++botPollTick % 3 === 0) void syncBot()
+    }
+    if (now >= nextPush) {
+      nextPush = now + 60000
+      void syncPush()
+    }
+    if (now >= nextBot) {
+      nextBot = now + (botPanel.value ? 5500 : 30000)
+      void syncBot()
+    }
     routeLabel.value = remoteLink?.stats()?.mode || ''
-    if (screen.value === 'sessions' || drawerOpen.value || ++catalogPollTick % 5 === 0)
+    const listVisible = screen.value === 'sessions' || drawerOpen.value
+    if (now >= nextCatalog && !settingsOpen.value) {
+      nextCatalog = now + (listVisible ? 9000 : 45000)
       void refreshSessions()
-    if (screen.value === 'conversation' || screen.value === 'preview') void refreshChat()
+    }
+    if (
+      now >= pollDue &&
+      !settingsOpen.value &&
+      !botPanel.value &&
+      !drawerOpen.value &&
+      screen.value === 'conversation' &&
+      !busy.value
+    )
+      void refreshChat(false, true)
   }, 1800)
 }
 let restoredConnection = false
 async function restoreConnection() {
-  if (restoredConnection || connected.value || !durable.value.connection) return
+  if (manualDisconnect || restoredConnection || connected.value || !durable.value.connection) return
   restoredConnection = true
   await reconnectSaved()
   if (!connected.value && !error.value)
     error.value = '上次连接的电脑暂时不可达。请重连或扫描新的电脑二维码。'
 }
-onShow(() => {
+function onNativeForeground() {
+  foreground = true
   startPolling()
-  void syncBot()
-  void restoreConnection()
-  if (connected.value) void reconnectRemote()
-})
-onHide(() => clearInterval(timer))
+  if (!connected.value) void restoreConnection()
+  else networkChanged()
+}
+function flushInput() {
+  try {
+    ledger.flush()
+  } catch (reason) {
+    setError(reason)
+  }
+}
+function onNativeBackground() {
+  foreground = false
+  clearInterval(timer)
+  clearTimeout(networkTimer)
+  flushInput()
+}
+onShow(onNativeForeground)
+onHide(onNativeBackground)
 const onNativeBack = () => {
   if (
     botPanel.value ||
@@ -1853,23 +2255,19 @@ const onNativeBack = () => {
     back()
   else globalThis.BigDogNative?.closeApp()
 }
-const onNativeForeground = () => {
-  startPolling()
-  void syncBot()
-  void restoreConnection()
-  if (connected.value) void reconnectRemote()
-}
-const onNativeBackground = () => clearInterval(timer)
 const onEscape = (event) => {
   if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) back()
 }
 globalThis.addEventListener?.('online', networkChanged)
+globalThis.addEventListener?.('bigdog-network-change', networkChanged)
 globalThis.navigator?.connection?.addEventListener?.('change', networkChanged)
 globalThis.addEventListener?.('keydown', onEscape)
 globalThis.addEventListener?.('bigdog-back', onNativeBack)
 globalThis.addEventListener?.('bigdog-foreground', onNativeForeground)
 globalThis.addEventListener?.('bigdog-background', onNativeBackground)
 onUnmounted(() => {
+  onNativeBackground()
+  globalThis.removeEventListener?.('bigdog-network-change', networkChanged)
   connectionEpoch++
   clearTimeout(networkTimer)
   resetRestore()
@@ -1907,6 +2305,9 @@ onUnmounted(() => {
     >
       <SessionDrawer
         :sessions="sessions"
+        :more="sessions.length < sessionTotal"
+        :loading-more="loadingSessions"
+        @more="refreshSessions(true)"
         :selected-id="selected?.id"
         :host-name="hostName"
         :online="hostOnline"
@@ -1919,6 +2320,15 @@ onUnmounted(() => {
       />
     </view>
     <view class="main-pane">
+      <view class="mobile-transfer-status" v-if="uploading || saveInProgress" role="status">
+        <text
+          >{{ uploading ? '上传附件 ' + uploadProgress : '下载原件 ' + downloadProgress }}%</text
+        >
+        <view class="mobile-track"
+          ><view :style="{ width: (uploading ? uploadProgress : downloadProgress) + '%' }"
+        /></view>
+        <button class="quiet-button" @click="cancelFileTransfer">取消</button>
+      </view>
       <view class="topbar" :class="{ 'preferences-topbar': settingsOpen }">
         <button
           v-if="settingsOpen || screen === 'preview'"
@@ -2010,8 +2420,12 @@ onUnmounted(() => {
           :loopback="isLoopback(serverAddress)"
           :relay-only="relayOnly"
           :reconnecting="connectingAgain"
-          :locked="sending || connectingAgain || transferBusy"
+          :locked="sending || connectingAgain || transferBusy || !!savingId || !!downloadingId"
           :pending-count="queueItems.length"
+          :diagnostics="networkStatus"
+          :light-mode="lightMode"
+          @light="setLightMode"
+          @probe="checkLink(true)"
           :push-status="pushStatus"
           :theme="theme"
           :large-text="largeText"
@@ -2238,7 +2652,9 @@ onUnmounted(() => {
                 class="session-copy"
                 ><text class="session-title">{{ session.title || '新对话' }}</text
                 ><text v-if="session.kind === 'file'" class="muted">文件对话 · 只读</text></view
-              ><AppIcon name="chevron" /></button
+              ><text v-if="session.unread" class="activity-unread">未读</text>
+              <text v-else-if="session.running" class="activity-running">进行中</text>
+              <AppIcon name="chevron" /></button
           ></view> </view
       ></scroll-view>
 
@@ -2375,13 +2791,25 @@ onUnmounted(() => {
           class="chat-scroll message-scroller"
           :scroll-top="chatScrollTop"
           @scroll="onChatScroll"
+          @scrolltoupper="loadOlder"
           :scroll-into-view="scrollAnchor"
           :scroll-with-animation="false"
           ><view class="reading-column">
             <view v-if="loadingChat" class="empty"><text>正在同步对话…</text></view>
-            <text v-if="historyMore" class="history-note"
-              >当前显示最近 100 条消息，完整历史可在电脑查看。</text
+            <button
+              v-if="historyMore"
+              class="history-note"
+              :disabled="loadingOlder || !hostOnline"
+              @click="loadOlder"
             >
+              {{
+                loadingOlder
+                  ? '正在加载…'
+                  : hostOnline
+                    ? '加载更早的消息'
+                    : '联网后可加载更早的消息'
+              }}
+            </button>
             <view v-if="!loadingChat && !messages.length" class="empty"
               ><image src="/static/dog-welcome.png" mode="aspectFit" /><text class="empty-title"
                 >想让大狗帮你做什么？</text
@@ -2390,6 +2818,7 @@ onUnmounted(() => {
             <view
               v-for="message in messages"
               :key="message.id"
+              :id="'message-' + message.id"
               class="message"
               :class="message.role"
               ><view v-if="message.role !== 'user'" class="message-role"
@@ -2537,7 +2966,9 @@ onUnmounted(() => {
                   : 'unavailable'
               "
             /><text>{{ taskLabel }}</text
-            ><text class="dock-title muted">{{ activeTask ? taskTitle(activeTask) : '' }}</text
+            ><text class="dock-title muted">{{
+              taskStep || (activeTask ? taskTitle(activeTask) : '')
+            }}</text
             ><text class="dock-action">{{
               activeTask?.state === 'waiting_user' ? '核对并继续' : '任务详情'
             }}</text
@@ -2643,7 +3074,14 @@ onUnmounted(() => {
         ><view class="task-buttons"
           ><button @click="showTaskList = !showTaskList">
             {{ showTaskList ? '收起列表' : `全部任务 ${tasks.length}` }}</button
-          ><button @click="refreshChat">刷新状态</button
+          ><button
+            v-if="activeTask && isUnread(activeTask)"
+            :disabled="!!noticeBusy"
+            @click="markTaskRead(activeTask)"
+          >
+            标为已读
+          </button>
+          <button @click="refreshChat">刷新状态</button
           ><button v-if="artifacts.length" @click="showTaskResults">
             查看成果 {{ artifacts.length }}
           </button></view
@@ -2656,6 +3094,9 @@ onUnmounted(() => {
             <button @click="chooseTask(task.id)">
               {{ task.id === activeTask?.id ? '当前 · ' : '' }}{{ taskStateLabel(task, records) }} ·
               {{ taskTitle(task) }}
+            </button>
+            <button v-if="isUnread(task)" :disabled="!!noticeBusy" @click="markTaskRead(task)">
+              标为已读
             </button>
             <button
               v-if="task.state === 'queued'"
@@ -2800,6 +3241,12 @@ onUnmounted(() => {
       ><view class="task-actions"
         ><text class="session-title">AI 大狗 · 手机端 {{ mobileVersion }}</text
         ><text>连接电脑，继续对话、处理任务确认、查看 Office 和 PDF 成果。</text
+        ><view v-if="mobileVersion === '1.3.6'" class="group-announcement">
+          <text class="session-title">1.3.6 更新 · 加入微信交流群</text>
+          <text>新增连接检测、省电同步和文件续传。会话可以按未读、进行中和待确认筛选。</text>
+          <image src="/static/wechat-1.3.6.png" mode="aspectFit" style="display:block;width:188px;height:188px;margin:12px auto;background:#fff;border-radius:12px" />
+          <text class="muted">截图后在微信「扫一扫」中选择相册，即可识别群二维码。仅在 1.3.6 版展示。</text>
+        </view
         ><text class="muted"
           >界面结构与视觉参照 dsh-Go；使用 uni-app 实现并接入大狗 Session 与任务协议。dsh-Go 的
           Flutter 源码、手机自动化和本机引擎未包含在本客户端。</text

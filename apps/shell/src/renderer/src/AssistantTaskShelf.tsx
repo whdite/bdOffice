@@ -9,6 +9,7 @@ import type {
   AssistantTaskFeed,
   AssistantTasksApi,
   AssistantTaskView,
+  WorkRecordAction,
 } from '../../shared/assistant-task-api'
 
 declare global {
@@ -100,6 +101,13 @@ export function AssistantTaskShelf({
       window.removeEventListener('focus', poll)
     }
   }, [api, expanded, sessionId])
+  const [deleted, setDeleted] = useState<{ id: string; through: number } | null>(null)
+  useEffect(() => {
+    if (!deleted) return
+    const timer = window.setTimeout(() => setDeleted(null), 6000)
+    return () => window.clearTimeout(timer)
+  }, [deleted])
+  const unreadTasks = new Set(feed.unreadTaskIds ?? feed.notices.map((notice) => notice.taskId))
   const needsAttention = (task: AssistantTaskView) =>
     task.state === 'waiting_user' ||
     task.state === 'interrupted' ||
@@ -107,7 +115,7 @@ export function AssistantTaskShelf({
     ['outcome_unknown', 'task_context_changed', 'task_unsaved_context_unavailable'].includes(
       task.reason ?? '',
     ) ||
-    (task.state === 'failed' && feed.notices.some((notice) => notice.taskId === task.id))
+    (task.state === 'failed' && unreadTasks.has(task.id))
   const running = feed.tasks.filter((task) =>
     ['preparing', 'running', 'verifying', 'pausing', 'cancelling'].includes(task.state),
   ).length
@@ -143,6 +151,7 @@ export function AssistantTaskShelf({
     loaded,
     onActivityChange,
   ])
+  // Fallback for older hosts without bulk acknowledgement.
   async function markRead(ids: string[]) {
     if (!api || !ids.length) return
     setError('')
@@ -340,12 +349,55 @@ export function AssistantTaskShelf({
     )
   }
   const zh = lang.startsWith('zh')
-  const unreadTasks = new Set(feed.notices.map((notice) => notice.taskId))
-  const noticeIds = (task: AssistantTaskView) =>
-    feed.notices.filter((n) => n.taskId === task.id).map((n) => n.id)
+  const updateRecord = async (id: string, action: WorkRecordAction, through: number) => {
+    if (controlLock.current || working) return
+    controlLock.current = true
+    setWorking(id)
+    setError('')
+    try {
+      const updated = await api.updateRecord(id, action, through)
+      // Ignore any earlier poll that returns after this mutation.
+      feedVersion.current++
+      setFeed(updated)
+      setFeedError(false)
+      if (action === 'delete') {
+        evidenceVersion.current++
+        setResults((current) => (current?.taskId === id ? null : current))
+        setDeleted({ id, through })
+      } else if (action === 'restore') {
+        setDeleted(null)
+      }
+    } catch (cause) {
+      setError(
+        cause instanceof Error && cause.message.includes('work_record_updated')
+          ? zh
+            ? '这条记录有新消息，请查看后再删除。'
+            : 'This record has new updates. Review them before deleting.'
+          : copy.unavailable,
+      )
+    } finally {
+      controlLock.current = false
+      setWorking('')
+    }
+  }
+  const read = (task: AssistantTaskView, through: number) => {
+    if (unreadTasks.has(task.id)) void updateRecord(task.id, 'read', through)
+  }
   const content = expanded ? (
     <>
       {feedError && <p role="alert">{copy.unavailable}</p>}
+      {deleted && !feed.tasks.some((task) => task.id === deleted.id) && (
+        <div className="ai-record-undo" role="status">
+          <span>{zh ? '已删除工作记录' : 'Work record deleted'}</span>
+          <button
+            type="button"
+            disabled={!!working}
+            onClick={() => void updateRecord(deleted.id, 'restore', deleted.through)}
+          >
+            {zh ? '撤销' : 'Undo'}
+          </button>
+        </div>
+      )}
       {!loaded && !feedError && <p role="status">{zh ? '正在读取任务…' : 'Loading tasks…'}</p>}
       {error && <p role="alert">{error}</p>}
       {loaded && (
@@ -357,13 +409,15 @@ export function AssistantTaskShelf({
           attention={needsAttention}
           working={!!working}
           results={results}
-          onRead={(task) => void markRead(noticeIds(task))}
+          throughCursor={feed.throughCursor}
+          onRead={read}
+          onDelete={(task, through) => void updateRecord(task.id, 'delete', through)}
           onAllRead={() => void markAllRead()}
           onOpen={(task) =>
             void api
               .openSession(task.id)
               .then(() => {
-                void markRead(noticeIds(task))
+                read(task, feed.throughCursor)
                 onNavigate?.()
               })
               .catch(() => setError(copy.unavailable))

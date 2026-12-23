@@ -8,6 +8,10 @@ bigdogoffice create --type xlsx --from orders.csv --out orders.xlsx --header --i
 bigdogoffice info report.docx --json
 bigdogoffice create --type docx --from report.md --word-brief layout.txt --out formatted.docx
 bigdogoffice docs read report.docx --full --json
+bigdogoffice sheet apply budget.xlsx --cells changes.json --dry-run
+bigdogoffice sheet recalc budget.xlsx --out verified.xlsx
+bigdogoffice sheet read budget.xlsx --notes --json
+bigdogoffice slides read deck.pptx --comments --json
 bigdogoffice sheet read budget.xlsx --range A1:D20 --json
 bigdogoffice slides read proposal.pptx --full --json
 bigdogoffice guide docs

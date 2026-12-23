@@ -164,6 +164,8 @@ export interface ActionCtx {
   setSelectedIds: Set<string[]>
   editing: EditingState | null
   setEditing: Set<EditingState | null>
+  tablePick?: import('./table-selection').TableSelection | null
+  setTablePick?: Set<import('./table-selection').TableSelection | null>
   editingCell: EditingCellState | null
   setEditingCell: Set<EditingCellState | null>
   enteredGroupId: string | null

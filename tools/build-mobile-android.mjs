@@ -1,3 +1,4 @@
+import { verifyAndroid } from './verify-mobile-apk.mjs'
 import {
   cpSync,
   existsSync,
@@ -113,6 +114,8 @@ run(
   env,
 )
 const apk = join(android, 'app/build/outputs/apk/release/app-release.apk')
+await verifyAndroid(apk)
+await verifyAndroid(join(android,'app/build/outputs/apk/debug/app-debug.apk'))
 const output = join(root, '.build/mobile-release')
 mkdirSync(output, { recursive: true })
 const version = JSON.parse(readFileSync(join(root, 'apps/mobile/package.json'), 'utf8')).version

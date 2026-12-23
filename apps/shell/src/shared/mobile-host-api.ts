@@ -81,6 +81,8 @@ export interface MobilePairReply {
 }
 export interface MobileMessage {
   id: string
+  /** Position in the host transcript, omitted on older desktops. */
+  index?: number
   role: 'user' | 'assistant'
   text: string
   at: string | null

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileCapability, fileExtension, type NativeImportFormat } from './file-types'
@@ -48,13 +48,29 @@ export async function convertOfficeImport(
   options.signal?.throwIfAborted()
   let bytes: Uint8Array
   let warnings: string[] = []
-  if (cap.importAdapter === 'binary-sheet') {
+  let adapter = cap.importAdapter
+  let inspected: Buffer | undefined
+  if (adapter === 'wps-office') {
+    inspected = await readFile(source)
+    const type = await (await import('./wps-import')).inspectWps(inspected, cap.targetFormat)
+    options.signal?.throwIfAborted()
+    if (type === 'ooxml') return { format: cap.targetFormat, bytes: inspected, warnings }
+    adapter =
+      cap.targetFormat === 'docx'
+        ? 'word97'
+        : cap.targetFormat === 'xlsx'
+          ? 'binary-sheet'
+          : 'ppt97'
+  }
+  if (adapter === 'binary-sheet') {
     const converter = options.workbook ?? workbookConverter
     if (!converter) throw new Error('The native workbook import backend is unavailable.')
     const directory = await mkdtemp(join(tmpdir(), 'bigdogoffice-file-import-'))
     try {
       const target = join(directory, 'converted.xlsx')
-      await converter(source, target)
+      const legacy = inspected ? join(directory, 'inspected.xls') : source
+      if (inspected) await writeFile(legacy, inspected, { flag: 'wx' })
+      await converter(legacy, target)
       options.signal?.throwIfAborted()
       const output = await stat(target)
       if (!output.isFile() || output.size <= 0 || output.size > MAX_OFFICE_IMPORT_BYTES)
@@ -65,8 +81,8 @@ export async function convertOfficeImport(
       await rm(directory, { recursive: true, force: true })
     }
   } else {
-    const input = await readFile(source)
-    switch (cap.importAdapter) {
+    const input = inspected ?? (await readFile(source))
+    switch (adapter) {
       case 'delimited': {
         const result = await csvToXlsxBufferForOpen(
           decodeCsvBuffer(input, options.preferredEncoding ?? importDelimitedEncoding()),
@@ -112,5 +128,6 @@ export async function convertOfficeImport(
   options.signal?.throwIfAborted()
   if (!bytes?.byteLength || bytes.byteLength > MAX_OFFICE_IMPORT_BYTES)
     throw new Error('Invalid Office import output size.')
+  if (inspected) warnings.unshift('WPS 旧格式已导入工作副本，复杂对象、公式和媒体请与原件核对。')
   return { format: cap.targetFormat, bytes, warnings }
 }

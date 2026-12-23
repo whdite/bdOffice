@@ -8,7 +8,7 @@ import type {
   MaintenanceTaskState,
   RepairActionId,
 } from '../../shared/environment-api'
-import { TASK_SCHEMA } from './schema'
+import { TASK_SCHEMA, WORK_RECORD_SCHEMA } from './schema'
 import { AssistantTaskStore } from './assistant-store'
 
 type Row = Record<string, unknown>
@@ -58,6 +58,7 @@ export class TaskStore {
         throw new Error('unknown_task_store')
       if (this.db.prepare('PRAGMA quick_check').get()!.quick_check !== 'ok')
         throw new Error('task_store_corrupt')
+      this.db.exec(WORK_RECORD_SCHEMA)
       this.recover()
     } catch (error) {
       this.db.close()

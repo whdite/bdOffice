@@ -265,3 +265,14 @@ PRAGMA application_id = 0x42444f47;
 PRAGMA user_version = 1;
 COMMIT;
 `
+
+// Additive UI state for both new and existing v1 ledgers. Deleting a conversation
+// cascades to its work records without touching the task execution schema.
+export const WORK_RECORD_SCHEMA = `
+CREATE TABLE IF NOT EXISTS work_record_deletions (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  through_cursor INTEGER NOT NULL CHECK(through_cursor >= 0)
+);
+CREATE INDEX IF NOT EXISTS local_unread_by_task ON task_outbox(task_id, event_sequence)
+  WHERE route='local' AND state IN ('pending','delivered');
+`

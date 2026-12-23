@@ -1,3 +1,4 @@
+import { editorFilesBridge } from '@genoffice/ui/editor-actions-api'
 import type { AiPanelPrefs } from '@genoffice/ui'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type { Lang } from '@genoffice/i18n'
@@ -10,7 +11,8 @@ import type { AutoSaveDefault, ExportFormat, HtmlApi, SaveMode, UiTheme } from '
 const api: HtmlApi = {
   consumePending: () => ipcRenderer.invoke(HTML_CHANNELS.consumePending),
   reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
-  openSourcePath: (path: string) => ipcRenderer.invoke('home:open-path', path),
+  openSourcePath: (path: string, opts?: { page?: number }) =>
+    ipcRenderer.invoke('home:open-path', path, opts),
   consumeHeadlessExport: () => ipcRenderer.invoke(HTML_CHANNELS.consumeHeadlessExport),
   headlessExportDone: (result: { ok: boolean; error?: string }) =>
     ipcRenderer.send(HTML_CHANNELS.headlessExportDone, result),
@@ -204,3 +206,5 @@ contextBridge.exposeInMainWorld('editorApproval', {
     return () => ipcRenderer.removeListener('agent:editor-approval-mode-changed', listener)
   },
 })
+
+contextBridge.exposeInMainWorld('editorFiles', editorFilesBridge(ipcRenderer))

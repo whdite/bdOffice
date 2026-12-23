@@ -867,6 +867,7 @@ export interface TableStructureIpcOp {
   sourceId: string
   kind: 'insert-row' | 'delete-row' | 'insert-col' | 'delete-col'
   index: number
+  count?: number
   before?: boolean
 }
 
@@ -1385,6 +1386,7 @@ export type MenuCommand =
   | 'paste'
 
 export interface SlidesApi {
+  openSourcePath(path: string, opts?: { page?: number }): Promise<void | 'missing' | 'refused' | 'page-unavailable'>
   /** current UI language (persisted by the shell in app-settings.json) */
   getLanguage: () => Promise<
     'zh' | 'en' | 'ja' | 'ko' | 'fr' | 'de' | 'es' | 'th' | 'id' | 'ru' | 'ar'
@@ -1818,6 +1820,7 @@ export interface SlidesApi {
   /** the driver option groups a queue advertises (quality, color, media type); empty when none */
   printerOptions: (queue: string) => Promise<PrinterOption[]>
   save: () => Promise<{ ok: boolean; path?: string; error?: string; slides?: RenderSlide[] }>
+  exportTemplate: () => Promise<{ ok: boolean; path?: string; error?: string }>
   saveAs: (
     defaultName: string,
   ) => Promise<{ ok: boolean; path?: string; error?: string; slides?: RenderSlide[] }>
@@ -1988,6 +1991,8 @@ export interface SlidesApi {
   onShowInk: (handler: (ev: ShowInkEvent) => void) => () => void
   /** Presenter: subscribe to navigation actions sent back by the audience window */
   onAudienceNav: (handler: (action: AudienceNavAction) => void) => () => void
+  /** Presenter: notified when the external audience window connects or disconnects (display hot-plug) */
+  onPresenterAudienceChanged: (handler: (hasAudience: boolean) => void) => () => void
 }
 
 declare global {

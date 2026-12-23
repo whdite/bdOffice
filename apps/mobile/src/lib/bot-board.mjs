@@ -100,7 +100,8 @@ export class MobileBotClient {
       views[key] = { at: Date.now(), page: r }
       const keys = Object.keys(views)
       for (const k of keys.slice(0, Math.max(0, keys.length - 12))) delete views[k]
-      this.durable.save()
+      if (this.durable.saveViews) this.durable.saveViews()
+      else this.durable.save()
     }
     return r
   }

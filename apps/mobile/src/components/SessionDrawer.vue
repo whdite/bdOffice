@@ -7,8 +7,10 @@ const props = defineProps({
   hostName: String,
   online: Boolean,
   busy: Boolean,
+  more: Boolean,
+  loadingMore: Boolean,
 })
-defineEmits(['open', 'new', 'settings', 'refresh', 'close'])
+defineEmits(['more', 'open', 'new', 'settings', 'refresh', 'close'])
 const query = ref(''),
   filter = ref('all')
 function clearFilters() {
@@ -24,6 +26,8 @@ const groups = computed(() => {
     (s) =>
       (filter.value !== 'attention' || s.attention) &&
       (filter.value !== 'file' || s.kind === 'file') &&
+      (filter.value !== 'running' || s.running) &&
+      (filter.value !== 'unread' || s.unread) &&
       `${s.title || ''} ${s.preview || ''}`
         .toLocaleLowerCase()
         .includes(query.value.trim().toLocaleLowerCase()),
@@ -76,6 +80,8 @@ const groups = computed(() => {
     ></view>
     <view class="drawer-filters" role="group" aria-label="筛选对话">
       <button :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button>
+      <button :class="{ active: filter === 'running' }" @click="filter = 'running'">进行中</button>
+      <button :class="{ active: filter === 'unread' }" @click="filter = 'unread'">未读</button>
       <button :class="{ active: filter === 'attention' }" @click="filter = 'attention'">
         待确认 <text v-if="attentionCount">{{ attentionCount }}</text>
       </button>
@@ -101,9 +107,19 @@ const groups = computed(() => {
             ><text class="session-title">{{ session.title || '新对话' }}</text
             ><text v-if="session.kind === 'file'" class="muted">文件对话 · 只读</text></view
           >
+          <text v-if="session.unread" class="activity-unread">未读</text>
           <text v-if="session.attention" class="attention-label">待确认</text>
+          <text v-else-if="session.running" class="activity-running">进行中</text>
         </button>
       </view>
+      <button
+        v-if="more"
+        class="quiet-button drawer-load-more"
+        :disabled="!online || loadingMore"
+        @click="$emit('more')"
+      >
+        {{ loadingMore ? '正在加载…' : '加载更早的对话' }}
+      </button>
     </scroll-view>
     <view class="drawer-identity"
       ><button class="host-button" @click="$emit('settings')">

@@ -1185,11 +1185,22 @@ button {
   margin-bottom: 16px;
 }
 
-/* Night reading: invert only the page bitmap; overlays (markup/form/drawing) are separate in the DOM */
-.pdf-night .pdf-page-content canvas,
-.pdf-night .pdf-thumb-box > canvas,
+/* Night reading: invert the page bitmap while keeping embedded raster image overlays and DOM overlays in original colors */
+.pdf-night .pdf-page-content canvas:not(.pdf-night-images),
+.pdf-night .pdf-thumb-box > canvas:not(.pdf-night-images),
 .pdf-night .pdf-thumb-livepreview {
   filter: invert(1) hue-rotate(180deg) contrast(0.82);
+}
+
+.pdf-night-images {
+  pointer-events: none;
+}
+
+.pdf-thumb-box > canvas.pdf-night-images {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .pdf-night .pdf-thumb-box,
@@ -5211,3 +5222,34 @@ button {
   color: var(--danger);
   font-size: 12px;
 }
+
+.pdf-modal-mask.pdf-print-mask { align-items: center; padding: 12px; }
+.pdf-modal.pdf-print-dialog {
+  box-sizing: border-box;
+  min-width: min(300px, 100%);
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  overflow: auto;
+}
+.pdf-print-dialog > * { flex-shrink: 0; }
+.pdf-print-dialog .pdf-modal-title { cursor: move; user-select: none; touch-action: none; }
+
+.pdf-textblock-handle {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 0;
+  width: 10px;
+  height: 16px;
+  border: 1px solid var(--pdf-textblock-ring-hover);
+  border-radius: 4px;
+  background: var(--surface);
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+}
+.pdf-textblock-handle.h-l { left: -5px; }
+.pdf-textblock-handle.h-r { right: -5px; }
+.pdf-textblock-handle:hover, .pdf-textblock-handle:focus-visible { background: var(--pdf-textblock-ring-hover); }

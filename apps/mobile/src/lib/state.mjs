@@ -18,11 +18,30 @@ export class DraftLedger {
       this.pending = new Map(Object.entries(durable.value.pending))
     }
   }
+  edit(key, text, onError) {
+    this.dirty = true
+    this.drafts.set(key, String(text).slice(0, 8000))
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => {
+      try {
+        this.flush()
+      } catch (err) {
+        onError?.(err)
+      }
+    }, 400)
+  }
+  flush() {
+    if (this.dirty) this.persist()
+  }
   persist() {
+    clearTimeout(this.timer)
+    this.timer = undefined
     if (!this.durable) return
     this.durable.value.drafts = Object.fromEntries(this.drafts)
     this.durable.value.pending = Object.fromEntries(this.pending)
+    this.dirty = true
     this.durable.save()
+    this.dirty = false
   }
   get(key) {
     return this.drafts.get(key) ?? ''
@@ -31,7 +50,7 @@ export class DraftLedger {
     this.drafts.set(key, String(text).slice(0, 8000))
     this.persist()
   }
-  prepare(key) {
+  prepare(key, attachmentIds = []) {
     const draft = this.get(key)
     const text = draft.trim()
     if (!text) throw new Error('EMPTY_MESSAGE')
@@ -41,10 +60,15 @@ export class DraftLedger {
       this.durable?.value.queue[existing.requestId]?.status === 'blocked'
     )
       throw new Error(this.durable.value.queue[existing.requestId].errorCode || 'COMMAND_REJECTED')
-    if (existing?.text === text) return existing
+    if (
+      existing?.text === text &&
+      JSON.stringify(existing.attachmentIds || []) === JSON.stringify(attachmentIds)
+    )
+      return existing
     if (this.durable && this.durable.list().length >= 256) throw new Error('OUTBOX_FULL')
     const command = {
       requestId: this.makeId(),
+      ...(attachmentIds.length ? { attachmentIds: [...attachmentIds] } : {}),
       text,
       draft,
       createdAt: Date.now(),
@@ -52,7 +76,18 @@ export class DraftLedger {
     }
     this.pending.set(key, command)
     if (this.durable) this.durable.value.queue[command.requestId] = { key, ...command }
-    this.persist()
+    try {
+      this.persist()
+    } catch (err) {
+      // A failed durable write must not become eligible for the periodic sender.
+      if (existing) this.pending.set(key, existing)
+      else this.pending.delete(key)
+      if (this.durable) {
+        delete this.durable.value.queue[command.requestId]
+        this.durable.value.pending = Object.fromEntries(this.pending)
+      }
+      throw err
+    }
     return command
   }
   acknowledge(key, requestId) {
@@ -96,6 +131,7 @@ export function normalizeHistory(messages) {
     return [
       {
         id: row.id,
+        ...(Number.isSafeInteger(row.index) && row.index >= 0 && { index: row.index }),
         role: row.role,
         text: row.text,
         at: typeof row.at === 'string' || typeof row.at === 'number' ? row.at : null,
@@ -146,6 +182,12 @@ const errorText = {
   OWNER_CHANGED: '会话正在交接或已迁移，请连接当前执行电脑。',
   SESSION_BUSY: '请先完成或停止这段会话的任务，再迁移。',
   HANDOFF_TOO_LARGE: '会话和成果超过 32 MB，请在电脑导出并迁移。',
+  UPLOAD_UNSUPPORTED: '该文件不能作为办公附件发送，请选择文档、表格、演示文稿、文本或图片。',
+  UPLOAD_LIMIT: '单个附件最大 16 MB，每次最多 4 个，合计不超过 24 MB。',
+  UPLOAD_INVALID: '文件未通过完整性检查，请重新选择原文件。',
+  UPLOAD_MISSING: '电脑未找到完整附件，请将消息退回草稿后重新添加文件。',
+  SAVE_FAILED: '文件未保存，请检查存储空间后重试。',
+  REMOTE_NETWORK: '连接服务暂时不可达，请检查网络和电脑上的 HTTPS 服务地址。',
   PREVIEW_FAILED: '电脑未能生成预览，请稍后重试或在电脑打开原件。',
   PREVIEW_UNSUPPORTED: '这种文件暂不支持内置预览。',
   ARTIFACT_NOT_FOUND: '文件缓存已过期，请刷新成果列表后重新打开。',

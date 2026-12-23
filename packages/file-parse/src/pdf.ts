@@ -200,7 +200,13 @@ export async function pdfPagesToText(
   }
 }
 
-/** Extract text from every page, preserving the historical joined format. */
-export async function pdfToText(bytes: Uint8Array): Promise<string> {
-  return (await pdfPagesToText(bytes)).join('\n\n')
+export interface PdfToTextOptions {
+  /** Prefix each page with a 1-based `[Page N]` heading so downstream citations can locate pages */
+  pageMarkers?: boolean
+}
+
+/** extract text from a pdf with pdfjs-dist (pure JS, no native deps), one section per page */
+export async function pdfToText(bytes: Uint8Array, opts: PdfToTextOptions = {}): Promise<string> {
+  const pages = await pdfPagesToText(bytes)
+  return pages.map((text, index) => opts.pageMarkers ? `[Page ${index + 1}]${text ? '\n' + text : ''}` : text).join('\n\n')
 }

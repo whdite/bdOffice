@@ -18,3 +18,8 @@ export interface ParsedFile {
 /** parse an attachment into plain text (or flag it as image / unsupported) */
 export function parseFileToText(filePath: string): Promise<ParsedFile>
 export function configureWorkbookImportConverter(converter: ((source: string, target: string) => Promise<unknown>) | undefined, preferredEncoding?: () => string | undefined): void
+
+export function convertOfficeImport(
+  source: string,
+  options?: { workbook?: (source: string, target: string) => Promise<unknown> },
+): Promise<{ format: 'xlsx' | 'docx' | 'pptx'; bytes: Uint8Array; warnings: string[] }>

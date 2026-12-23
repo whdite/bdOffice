@@ -364,6 +364,20 @@ export function registerFileTaskIpc(options: {
           value.externalEffect === 'unknown'
             ? { externalEffect: value.externalEffect }
             : {}),
+          ...(Array.isArray(value.savedCopies) && value.savedCopies.length <= 150
+            ? {
+                savedCopies: value.savedCopies.flatMap((item: unknown) => {
+                  if (!item || typeof item !== 'object') return []
+                  const { path, sha256 } = object(item)
+                  return typeof path === 'string' &&
+                    path.length <= 4096 &&
+                    typeof sha256 === 'string' &&
+                    /^[a-f0-9]{64}$/.test(sha256)
+                    ? [{ path, sha256 }]
+                    : []
+                }),
+              }
+            : {}),
           ...(value.savedFile &&
           typeof value.savedFile === 'object' &&
           typeof object(value.savedFile).path === 'string' &&

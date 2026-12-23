@@ -1,3 +1,4 @@
+import { editorFilesBridge } from '@genoffice/ui/editor-actions-api'
 import type { AiPanelPrefs } from '@genoffice/ui'
 import { MEASUREMENT_UNIT_CHANNELS } from '@genoffice/ui/measurement'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
@@ -107,6 +108,7 @@ import type {
 } from '../shared/ipc'
 
 const api: SlidesApi = {
+  openSourcePath: (path, opts) => ipcRenderer.invoke('home:open-path', path, opts),
   getLanguage: () => ipcRenderer.invoke('app:get-language'),
   onLanguageChanged: (handler) => {
     const listener = (
@@ -419,6 +421,7 @@ const api: SlidesApi = {
     })
   },
   save: () => ipcRenderer.invoke('slides:save'),
+  exportTemplate: () => ipcRenderer.invoke('slides:export-template'),
   saveAs: (defaultName: string) => ipcRenderer.invoke('slides:save-as', defaultName),
   onCloseSaveRequest: (handler: () => void) => {
     const listener = () => handler()
@@ -552,6 +555,11 @@ const api: SlidesApi = {
     ipcRenderer.on('slides:audience-nav', listener)
     return () => ipcRenderer.removeListener('slides:audience-nav', listener)
   },
+  onPresenterAudienceChanged: (handler: (hasAudience: boolean) => void) => {
+    const listener = (_e: IpcRendererEvent, hasAudience: boolean) => handler(hasAudience)
+    ipcRenderer.on('slides:presenter-audience-changed', listener)
+    return () => ipcRenderer.removeListener('slides:presenter-audience-changed', listener)
+  },
 }
 
 /**
@@ -645,3 +653,5 @@ contextBridge.exposeInMainWorld('editorApproval', {
     return () => ipcRenderer.removeListener('agent:editor-approval-mode-changed', listener)
   },
 })
+
+contextBridge.exposeInMainWorld('editorFiles', editorFilesBridge(ipcRenderer))

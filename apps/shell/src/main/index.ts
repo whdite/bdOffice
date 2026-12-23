@@ -1,3 +1,9 @@
+import {publishSaveWitness as publishCopyWitness, witnessBytes as copyWitness} from '@genoffice/electron-utils/save-witness'
+import {WORKFLOW_CALL,WORKFLOW_STOP,officeWorkflow,workflowFailure} from '../shared/office-tools'
+import {runOfficeWorkflow,type WorkflowHost} from '@genoffice/pipelines/office/workflow'
+import {EDITOR_ACTION,EDITOR_OPEN,EDITOR_PROGRESS,editorModes,allowsOperation,type EditorKind,type OfficeMode,type OfficeRequest} from '../shared/office-tools'
+import { OfficeJobs, threadRun } from '@genoffice/pipelines/office/jobs'
+import officeToolWorker from './office-tools/worker?modulePath'
 import { quickModel } from './runtime-providers/quick-model'
 import { accountEfforts, isReasoningLevel } from '@genoffice/ai-provider/browser'
 import { desktopPresentation, rememberRelease, saveDesktopPalette } from './desktop-presentation'
@@ -185,7 +191,7 @@ import {
   type RestoreRelease,
 } from './last-session'
 import { startControlServer, type ControlServer } from './control-server'
-import { controlHandler } from './control-handlers'
+import { controlHandler, gotoTabTarget, parseOpenPage } from './control-handlers'
 import { createDefaultAppService, execFileRunner } from './default-app'
 import { registerIntegrationsIpc } from './integrations-ipc'
 import { testSearchProvider } from '@genoffice/ai-search'
@@ -228,6 +234,7 @@ import {
   recordRecentFile,
   removeRecentFiles,
   removeStarredFiles,
+  addStarredFiles,
   replaceRecentFile,
   registerAiIpc,
   registerProjectIpc,
@@ -830,6 +837,13 @@ function currentMcpSettings(): McpSettings {
 
 let cachedTabSleepEnabled: boolean | null = null
 
+/** "Stay on Home when opening a document" (#2990); off unless turned on */
+let cachedStayOnHome: boolean | null = null
+function stayOnHomeEnabled(): boolean {
+  cachedStayOnHome ??= readAppSettings(APP_SETTINGS_PATH()).stayOnHomeWhenOpening === true
+  return cachedStayOnHome
+}
+
 function tabSleepEnabled(): boolean {
   cachedTabSleepEnabled ??= readAppSettings(APP_SETTINGS_PATH()).tabSleepEnabled !== false
   return cachedTabSleepEnabled
@@ -928,6 +942,10 @@ const tMain = createI18n({
     watchdogWait: '继续等待',
     watchdogClose: '关闭文档',
     watchdogIgnore: '本次不再提醒',
+    watchdogSharedTitle: '多个文档占用资源过高',
+    watchdogSharedBody:
+      '此窗口中的 {count} 个文档共用同一个渲染进程，已持续数分钟占用大量内存或 CPU（合计内存 {memory} MB，CPU {cpu}%）。可以继续等待，或关闭其中任意一个（有未保存的改动会先询问是否保存）。诊断信息已记录。', // public-hygiene: allow
+    watchdogCloseNamed: '关闭“{title}”',
     rendererGoneTitle: '文档意外停止',
     rendererGoneBody:
       '“{title}” 意外关闭（{reason}）。很大的文档可能需要比这台电脑剩余更多的内存。可以重新打开再试，或关闭它。诊断信息已记录。', // public-hygiene: allow
@@ -1053,6 +1071,10 @@ const tMain = createI18n({
     watchdogWait: 'Keep Waiting',
     watchdogClose: 'Close Document',
     watchdogIgnore: "Don't Remind Again",
+    watchdogSharedTitle: 'Documents are using too many resources',
+    watchdogSharedBody:
+      'The {count} documents in this window share one renderer, which has been using a lot of memory or CPU for several minutes ({memory} MB, {cpu}% CPU in total). You can keep waiting, or close any one of them (you will be asked to save unsaved changes first). Diagnostics have been recorded.',
+    watchdogCloseNamed: 'Close “{title}”',
     rendererGoneTitle: 'A document stopped unexpectedly',
     rendererGoneBody:
       '“{title}” closed unexpectedly ({reason}). A very large document can need more memory than this computer has free. Reopen it to try again, or close it. Diagnostics have been recorded.',
@@ -1188,6 +1210,10 @@ const tMain = createI18n({
     watchdogWait: 'Tiếp tục chờ',
     watchdogClose: 'Đóng tài liệu',
     watchdogIgnore: 'Không nhắc lại nữa',
+    watchdogSharedTitle: 'Nhiều tài liệu đang dùng quá nhiều tài nguyên',
+    watchdogSharedBody:
+      '{count} tài liệu trong cửa sổ này dùng chung một trình kết xuất, đã dùng nhiều bộ nhớ hoặc CPU trong vài phút (tổng {memory} MB, {cpu}% CPU). Bạn có thể tiếp tục chờ hoặc đóng bất kỳ tài liệu nào trong số đó (sẽ hỏi lưu các thay đổi chưa lưu trước). Thông tin chẩn đoán đã được ghi lại.',
+    watchdogCloseNamed: 'Đóng "{title}"',
     rendererGoneTitle: 'Tài liệu đã dừng đột ngột',
     rendererGoneBody:
       '“{title}” đã đóng đột ngột ({reason}). Một tài liệu rất lớn có thể cần nhiều bộ nhớ hơn mức máy tính này còn trống. Hãy mở lại để thử lần nữa hoặc đóng nó. Thông tin chẩn đoán đã được ghi lại.',
@@ -1323,6 +1349,10 @@ const tMain = createI18n({
     watchdogWait: 'Beklemeye Devam Et',
     watchdogClose: 'Belgeyi Kapat',
     watchdogIgnore: 'Bir Daha Hatırlatma',
+    watchdogSharedTitle: 'Belgeler çok fazla kaynak kullanıyor',
+    watchdogSharedBody:
+      'Bu penceredeki {count} belge aynı işleyiciyi paylaşıyor ve birkaç dakikadır çok fazla bellek veya CPU kullanıyor (toplam {memory} MB, %{cpu} CPU). Beklemeye devam edebilir ya da bunlardan herhangi birini kapatabilirsiniz (önce kaydedilmemiş değişiklikleri kaydetmeniz istenecek). Tanılama bilgileri kaydedildi.',
+    watchdogCloseNamed: '"{title}" belgesini kapat',
     rendererGoneTitle: 'Bir belge beklenmedik şekilde durdu',
     rendererGoneBody:
       '“{title}” beklenmedik şekilde kapandı ({reason}). Çok büyük bir belge, bu bilgisayarın boş belleğinden fazlasına ihtiyaç duyabilir. Yeniden denemek için tekrar açın veya kapatın. Tanılama bilgileri kaydedildi.',
@@ -1457,6 +1487,10 @@ const tMain = createI18n({
     watchdogWait: 'Várakozás folytatása',
     watchdogClose: 'Dokumentum bezárása',
     watchdogIgnore: 'Ne emlékeztessen többé',
+    watchdogSharedTitle: 'A dokumentumok túl sok erőforrást használnak',
+    watchdogSharedBody:
+      'Az ablakban lévő {count} dokumentum ugyanazt a renderelőt használja, amely már több perce jelentős memória- vagy CPU-használatot mutat (összesen {memory} MB, {cpu}% CPU). Várhatsz tovább, vagy bezárhatod bármelyiket (a bezárás előtt megkérdezzük az elmentetlen módosítások mentését). A diagnosztikai adatok rögzítésre kerültek.',
+    watchdogCloseNamed: '„{title}” bezárása',
     rendererGoneTitle: 'Egy dokumentum váratlanul leállt',
     rendererGoneBody:
       '„{title}” váratlanul bezárult ({reason}). Egy nagyon nagy dokumentumnak több memória kellhet, mint amennyi ezen a gépen szabad. Nyissa meg újra, vagy zárja be. A diagnosztikai adatok rögzítve.',
@@ -1592,6 +1626,10 @@ const tMain = createI18n({
     watchdogWait: '待つ',
     watchdogClose: 'ドキュメントを閉じる',
     watchdogIgnore: '今回は再通知しない',
+    watchdogSharedTitle: '複数のドキュメントのリソース使用量が過大です',
+    watchdogSharedBody:
+      'このウィンドウの {count} 個のドキュメントが同じレンダラーを共有しており、数分間にわたり大量のメモリまたは CPU を使用しています（合計メモリ {memory} MB、CPU {cpu}%）。そのまま待つか、いずれかを閉じることができます（未保存の変更がある場合は保存を確認します）。診断情報を記録しました。',
+    watchdogCloseNamed: '「{title}」を閉じる',
     rendererGoneTitle: 'ドキュメントが予期せず停止しました',
     rendererGoneBody:
       '「{title}」が予期せず閉じました（{reason}）。非常に大きなドキュメントは、このコンピューターの空きメモリより多くを必要とする場合があります。もう一度開くか、閉じてください。診断情報を記録しました。',
@@ -1727,6 +1765,10 @@ const tMain = createI18n({
     watchdogWait: '계속 기다리기',
     watchdogClose: '문서 닫기',
     watchdogIgnore: '다시 알리지 않음',
+    watchdogSharedTitle: '여러 문서가 리소스를 과도하게 사용하고 있습니다',
+    watchdogSharedBody:
+      '이 창의 문서 {count}개가 하나의 렌더러를 공유하며 몇 분 동안 많은 메모리 또는 CPU를 사용하고 있습니다(총 메모리 {memory} MB, CPU {cpu}%). 계속 기다리거나 원하는 문서를 닫을 수 있습니다(저장되지 않은 변경 사항이 있으면 먼저 저장 여부를 묻습니다). 진단 정보가 기록되었습니다.',
+    watchdogCloseNamed: '"{title}" 닫기',
     rendererGoneTitle: '문서가 예기치 않게 중지됨',
     rendererGoneBody:
       '“{title}” 문서가 예기치 않게 닫혔습니다({reason}). 매우 큰 문서는 이 컴퓨터의 여유 메모리보다 많은 메모리가 필요할 수 있습니다. 다시 열어 시도하거나 닫으세요. 진단 정보가 기록되었습니다.',
@@ -1861,6 +1903,10 @@ const tMain = createI18n({
     watchdogWait: 'Continuer d’attendre',
     watchdogClose: 'Fermer le document',
     watchdogIgnore: 'Ne plus rappeler',
+    watchdogSharedTitle: 'Les documents consomment trop de ressources',
+    watchdogSharedBody:
+      'Les {count} documents de cette fenêtre partagent un même moteur de rendu, qui utilise beaucoup de mémoire ou de processeur depuis plusieurs minutes ({memory} Mo, {cpu} % CPU au total). Vous pouvez continuer à attendre ou fermer l’un d’eux (il vous sera d’abord demandé d’enregistrer les modifications non sauvegardées). Les diagnostics ont été enregistrés.',
+    watchdogCloseNamed: 'Fermer « {title} »',
     rendererGoneTitle: 'Un document s’est arrêté de façon inattendue',
     rendererGoneBody:
       '« {title} » s’est fermé de façon inattendue ({reason}). Un très gros document peut demander plus de mémoire que cet ordinateur n’en a de libre. Rouvrez-le pour réessayer, ou fermez-le. Les diagnostics ont été enregistrés.',
@@ -1997,6 +2043,10 @@ const tMain = createI18n({
     watchdogWait: 'Weiter warten',
     watchdogClose: 'Dokument schließen',
     watchdogIgnore: 'Nicht mehr erinnern',
+    watchdogSharedTitle: 'Dokumente beanspruchen zu viele Ressourcen',
+    watchdogSharedBody:
+      'Die {count} Dokumente in diesem Fenster teilen sich einen Renderer, der seit mehreren Minuten viel Arbeitsspeicher oder CPU belegt ({memory} MB, {cpu} % CPU insgesamt). Sie können weiter warten oder eines davon schließen (bei ungespeicherten Änderungen werden Sie zuerst zum Speichern gefragt). Diagnosedaten wurden aufgezeichnet.',
+    watchdogCloseNamed: '„{title}“ schließen',
     rendererGoneTitle: 'Ein Dokument wurde unerwartet beendet',
     rendererGoneBody:
       '„{title}“ wurde unerwartet geschlossen ({reason}). Ein sehr großes Dokument kann mehr Speicher brauchen, als dieser Computer frei hat. Öffnen Sie es erneut oder schließen Sie es. Diagnosedaten wurden gespeichert.',
@@ -2134,6 +2184,10 @@ const tMain = createI18n({
     watchdogWait: 'Seguir esperando',
     watchdogClose: 'Cerrar documento',
     watchdogIgnore: 'No recordar de nuevo',
+    watchdogSharedTitle: 'Los documentos consumen demasiados recursos',
+    watchdogSharedBody:
+      'Los {count} documentos de esta ventana comparten un mismo renderizador, que lleva varios minutos usando mucha memoria o CPU ({memory} MB, {cpu} % de CPU en total). Puedes seguir esperando o cerrar cualquiera de ellos (antes se te pedirá guardar los cambios sin guardar). Se ha registrado el diagnóstico.',
+    watchdogCloseNamed: 'Cerrar «{title}»',
     rendererGoneTitle: 'Un documento se detuvo inesperadamente',
     rendererGoneBody:
       '«{title}» se cerró inesperadamente ({reason}). Un documento muy grande puede necesitar más memoria de la que este equipo tiene libre. Vuelve a abrirlo para intentarlo de nuevo o ciérralo. Se registraron los diagnósticos.',
@@ -2270,6 +2324,10 @@ const tMain = createI18n({
     watchdogWait: 'รอต่อไป',
     watchdogClose: 'ปิดเอกสาร',
     watchdogIgnore: 'ไม่ต้องเตือนอีก',
+    watchdogSharedTitle: 'เอกสารหลายฉบับใช้ทรัพยากรมากเกินไป',
+    watchdogSharedBody:
+      'เอกสาร {count} ฉบับในหน้าต่างนี้ใช้ตัวเรนเดอร์เดียวกัน ซึ่งใช้หน่วยความจำหรือ CPU จำนวนมากติดต่อกันหลายนาที (รวมหน่วยความจำ {memory} MB, CPU {cpu}%) คุณสามารถรอต่อไปหรือปิดฉบับใดฉบับหนึ่งได้ (หากมีการเปลี่ยนแปลงที่ยังไม่บันทึกจะถามให้บันทึกก่อน) บันทึกข้อมูลวินิจฉัยแล้ว',
+    watchdogCloseNamed: 'ปิด "{title}"',
     rendererGoneTitle: 'เอกสารหยุดทำงานโดยไม่คาดคิด',
     rendererGoneBody:
       '“{title}” ปิดลงโดยไม่คาดคิด ({reason}) เอกสารที่ใหญ่มากอาจต้องใช้หน่วยความจำมากกว่าที่คอมพิวเตอร์เครื่องนี้มีว่าง เปิดใหม่เพื่อลองอีกครั้ง หรือปิดเอกสาร บันทึกข้อมูลวินิจฉัยไว้แล้ว',
@@ -2402,6 +2460,10 @@ const tMain = createI18n({
     watchdogWait: 'Terus Menunggu',
     watchdogClose: 'Tutup Dokumen',
     watchdogIgnore: 'Jangan ingatkan lagi',
+    watchdogSharedTitle: 'Beberapa dokumen menggunakan terlalu banyak sumber daya',
+    watchdogSharedBody:
+      '{count} dokumen di jendela ini berbagi satu perender, yang telah menggunakan banyak memori atau CPU selama beberapa menit (total {memory} MB, CPU {cpu}%). Anda dapat terus menunggu atau menutup salah satunya (perubahan yang belum disimpan akan ditanyakan lebih dulu). Diagnostik telah dicatat.',
+    watchdogCloseNamed: 'Tutup "{title}"',
     rendererGoneTitle: 'Dokumen berhenti tiba-tiba',
     rendererGoneBody:
       '“{title}” tertutup tiba-tiba ({reason}). Dokumen yang sangat besar bisa membutuhkan memori lebih banyak daripada yang masih kosong di komputer ini. Buka ulang untuk mencoba lagi, atau tutup. Diagnostik sudah dicatat.',
@@ -2538,6 +2600,10 @@ const tMain = createI18n({
     watchdogWait: 'Подождать',
     watchdogClose: 'Закрыть документ',
     watchdogIgnore: 'Больше не напоминать',
+    watchdogSharedTitle: 'Документы потребляют слишком много ресурсов',
+    watchdogSharedBody:
+      '{count} документов в этом окне используют общий процесс рендеринга, который уже несколько минут потребляет много памяти или процессора (всего {memory} МБ, {cpu}% CPU). Можно подождать ещё или закрыть любой из них (при несохранённых изменениях сначала будет предложено сохранить). Диагностика записана.',
+    watchdogCloseNamed: 'Закрыть «{title}»',
     rendererGoneTitle: 'Документ неожиданно остановлен',
     rendererGoneBody:
       '«{title}» неожиданно закрылся ({reason}). Очень большому документу может требоваться больше памяти, чем свободно на этом компьютере. Откройте его снова или закройте. Диагностика записана.',
@@ -2674,6 +2740,10 @@ const tMain = createI18n({
     watchdogWait: 'مواصلة الانتظار',
     watchdogClose: 'إغلاق المستند',
     watchdogIgnore: 'عدم التذكير مجددًا',
+    watchdogSharedTitle: 'المستندات تستهلك موارد كثيرة جدًا',
+    watchdogSharedBody:
+      'تتشارك {count} مستندات في هذه النافذة في محرك عرض واحد، يستهلك قدرًا كبيرًا من الذاكرة أو المعالج منذ عدة دقائق (الإجمالي {memory} م.ب، المعالج {cpu}%). يمكنك مواصلة الانتظار أو إغلاق أي منها (سيُطلب حفظ التغييرات غير المحفوظة أولًا). تم تسجيل بيانات التشخيص.',
+    watchdogCloseNamed: 'إغلاق "{title}"',
     rendererGoneTitle: 'توقف مستند بشكل غير متوقع',
     rendererGoneBody:
       'أُغلق «{title}» بشكل غير متوقع ({reason}). قد يحتاج المستند الكبير جدًا إلى ذاكرة أكثر مما هو متاح على هذا الكمبيوتر. أعد فتحه للمحاولة مجددًا أو أغلقه. تم تسجيل معلومات التشخيص.',
@@ -2806,6 +2876,10 @@ const tMain = createI18n({
     watchdogWait: 'Continuar aguardando',
     watchdogClose: 'Fechar documento',
     watchdogIgnore: 'Não lembrar novamente',
+    watchdogSharedTitle: 'Os documentos estão consumindo muitos recursos',
+    watchdogSharedBody:
+      'Os {count} documentos nesta janela compartilham um único renderizador, que está usando muita memória ou CPU há vários minutos ({memory} MB, {cpu}% de CPU no total). Você pode aguardar ou fechar qualquer um deles (será solicitado que salve as alterações pendentes primeiro). O diagnóstico foi registrado.',
+    watchdogCloseNamed: 'Fechar "{title}"',
     rendererGoneTitle: 'Um documento parou inesperadamente',
     rendererGoneBody:
       '“{title}” fechou inesperadamente ({reason}). Um documento muito grande pode precisar de mais memória do que este computador tem livre. Reabra-o para tentar de novo ou feche-o. Os diagnósticos foram registrados.',
@@ -2942,6 +3016,10 @@ const tMain = createI18n({
     watchdogWait: 'Continua ad attendere',
     watchdogClose: 'Chiudi documento',
     watchdogIgnore: 'Non ricordare più',
+    watchdogSharedTitle: 'I documenti stanno usando troppe risorse',
+    watchdogSharedBody:
+      'I {count} documenti in questa finestra condividono un unico renderer, che sta usando molta memoria o CPU da diversi minuti ({memory} MB, {cpu}% CPU in totale). Puoi continuare ad attendere o chiudere uno di essi (ti verrà chiesto prima di salvare le modifiche non salvate). La diagnostica è stata registrata.',
+    watchdogCloseNamed: 'Chiudi "{title}"',
     rendererGoneTitle: 'Un documento si è interrotto inaspettatamente',
     rendererGoneBody:
       '«{title}» si è chiuso inaspettatamente ({reason}). Un documento molto grande può richiedere più memoria di quella libera su questo computer. Riaprilo per riprovare oppure chiudilo. La diagnostica è stata registrata.',
@@ -3078,6 +3156,10 @@ const tMain = createI18n({
     watchdogWait: 'Czekaj dalej',
     watchdogClose: 'Zamknij dokument',
     watchdogIgnore: 'Nie przypominaj ponownie',
+    watchdogSharedTitle: 'Dokumenty zużywają zbyt dużo zasobów',
+    watchdogSharedBody:
+      'Dokumenty w tym oknie ({count}) współdzielą jeden proces renderowania, który od kilku minut zużywa dużo pamięci lub procesora (łącznie {memory} MB, {cpu}% CPU). Możesz dalej czekać albo zamknąć dowolny z nich (najpierw pojawi się pytanie o zapisanie niezapisanych zmian). Dane diagnostyczne zostały zapisane.',
+    watchdogCloseNamed: 'Zamknij „{title}”',
     rendererGoneTitle: 'Dokument nieoczekiwanie przestał działać',
     rendererGoneBody:
       '„{title}” zamknął się nieoczekiwanie ({reason}). Bardzo duży dokument może potrzebować więcej pamięci, niż ten komputer ma wolnej. Otwórz go ponownie albo zamknij. Diagnostyka została zapisana.',
@@ -3214,6 +3296,10 @@ const tMain = createI18n({
     watchdogWait: 'Dál čekat',
     watchdogClose: 'Zavřít dokument',
     watchdogIgnore: 'Znovu nepřipomínat',
+    watchdogSharedTitle: 'Dokumenty spotřebovávají příliš mnoho prostředků',
+    watchdogSharedBody:
+      'Dokumenty v tomto okně ({count}) sdílejí jeden renderer, který už několik minut využívá hodně paměti nebo procesoru (celkem {memory} MB, {cpu} % CPU). Můžete dál čekat, nebo zavřít kterýkoli z nich (u neuložených změn se nejdřív zeptáme na uložení). Diagnostika byla zaznamenána.',
+    watchdogCloseNamed: 'Zavřít „{title}“',
     rendererGoneTitle: 'Dokument se neočekávaně zastavil',
     rendererGoneBody:
       '„{title}“ se neočekávaně zavřel ({reason}). Velmi velký dokument může potřebovat víc paměti, než má tento počítač volné. Otevřete ho znovu, nebo ho zavřete. Diagnostika byla zaznamenána.',
@@ -3348,6 +3434,10 @@ const tMain = createI18n({
     watchdogWait: 'Blijven wachten',
     watchdogClose: 'Document sluiten',
     watchdogIgnore: 'Niet opnieuw herinneren',
+    watchdogSharedTitle: 'Documenten gebruiken te veel systeembronnen',
+    watchdogSharedBody:
+      'De {count} documenten in dit venster delen één renderer, die al enkele minuten veel geheugen of CPU gebruikt (samen {memory} MB, {cpu}% CPU). U kunt blijven wachten of een van de documenten sluiten (bij niet-opgeslagen wijzigingen wordt eerst gevraagd of u wilt opslaan). Diagnostische gegevens zijn vastgelegd.',
+    watchdogCloseNamed: '"{title}" sluiten',
     rendererGoneTitle: 'Een document is onverwacht gestopt',
     rendererGoneBody:
       '‘{title}’ is onverwacht gesloten ({reason}). Een heel groot document kan meer geheugen nodig hebben dan deze computer vrij heeft. Open het opnieuw of sluit het. De diagnose is vastgelegd.',
@@ -3484,6 +3574,10 @@ const tMain = createI18n({
     watchdogWait: 'Terus Menunggu',
     watchdogClose: 'Tutup Dokumen',
     watchdogIgnore: 'Jangan ingatkan lagi',
+    watchdogSharedTitle: 'Dokumen menggunakan terlalu banyak sumber',
+    watchdogSharedBody:
+      '{count} dokumen dalam tetingkap ini berkongsi satu penyampai, yang telah menggunakan banyak memori atau CPU selama beberapa minit (jumlah {memory} MB, CPU {cpu}%). Anda boleh terus menunggu atau menutup mana-mana satu daripadanya (perubahan yang belum disimpan akan ditanya dahulu). Diagnostik telah direkodkan.',
+    watchdogCloseNamed: 'Tutup "{title}"',
     rendererGoneTitle: 'Dokumen berhenti tanpa diduga',
     rendererGoneBody:
       '“{title}” tertutup tanpa diduga ({reason}). Dokumen yang sangat besar mungkin memerlukan lebih banyak memori daripada yang kosong pada komputer ini. Buka semula untuk mencuba lagi, atau tutupnya. Diagnostik telah direkodkan.',
@@ -3619,6 +3713,10 @@ const tMain = createI18n({
     watchdogWait: 'להמשיך לחכות',
     watchdogClose: 'סגירת המסמך',
     watchdogIgnore: 'לא להזכיר שוב',
+    watchdogSharedTitle: 'מסמכים צורכים יותר מדי משאבים',
+    watchdogSharedBody:
+      '{count} המסמכים בחלון הזה חולקים אותו מרנדר, שמשתמש בהרבה זיכרון או מעבד כבר כמה דקות (בסך הכול {memory} MB, מעבד {cpu}%). אפשר להמשיך לחכות או לסגור כל אחד מהם (אם יש שינויים שלא נשמרו, תתבקשו לשמור קודם). נתוני האבחון נרשמו.',
+    watchdogCloseNamed: 'סגירת "{title}"',
     rendererGoneTitle: 'מסמך נעצר באופן בלתי צפוי',
     rendererGoneBody:
       '‏„{title}” נסגר באופן בלתי צפוי ({reason}). מסמך גדול מאוד עשוי לדרוש יותר זיכרון ממה שפנוי במחשב זה. פתחו אותו מחדש כדי לנסות שוב, או סגרו אותו. פרטי האבחון נרשמו.',
@@ -3751,6 +3849,10 @@ const tMain = createI18n({
     watchdogWait: 'इंतज़ार जारी रखें',
     watchdogClose: 'दस्तावेज़ बंद करें',
     watchdogIgnore: 'दोबारा याद न दिलाएँ',
+    watchdogSharedTitle: 'कई दस्तावेज़ बहुत अधिक संसाधन ले रहे हैं',
+    watchdogSharedBody:
+      'इस विंडो के {count} दस्तावेज़ एक ही रेंडरर साझा करते हैं, जो कई मिनटों से बहुत अधिक मेमोरी या CPU इस्तेमाल कर रहा है (कुल मेमोरी {memory} MB, CPU {cpu}%)। आप इंतज़ार जारी रख सकते हैं या इनमें से कोई भी दस्तावेज़ बंद कर सकते हैं (बिना सहेजे बदलाव होने पर पहले सहेजने के लिए पूछा जाएगा)। निदान जानकारी दर्ज कर ली गई है।',
+    watchdogCloseNamed: '"{title}" बंद करें',
     rendererGoneTitle: 'दस्तावेज़ अचानक रुक गया',
     rendererGoneBody:
       '“{title}” अचानक बंद हो गया ({reason})। बहुत बड़े दस्तावेज़ को इस कंप्यूटर में खाली मेमोरी से अधिक मेमोरी चाहिए हो सकती है। फिर से कोशिश करने के लिए इसे दोबारा खोलें, या बंद करें। निदान जानकारी दर्ज कर ली गई है।',
@@ -3887,6 +3989,10 @@ const tMain = createI18n({
     watchdogWait: '繼續等待',
     watchdogClose: '關閉文件',
     watchdogIgnore: '本次不再提醒',
+    watchdogSharedTitle: '多個文件佔用資源過高',
+    watchdogSharedBody:
+      '此視窗中的 {count} 個文件共用同一個渲染程序，已持續數分鐘佔用大量記憶體或 CPU（合計記憶體 {memory} MB，CPU {cpu}%）。可以繼續等待，或關閉其中任意一個（有未儲存的變更會先詢問是否儲存）。診斷資訊已記錄。', // public-hygiene: allow
+    watchdogCloseNamed: '關閉「{title}」',
     rendererGoneTitle: '文件意外停止',
     rendererGoneBody:
       '「{title}」意外關閉（{reason}）。非常大的文件可能需要比這台電腦剩餘更多的記憶體。可以重新開啟再試，或關閉它。診斷資訊已記錄。', // public-hygiene: allow
@@ -4179,6 +4285,7 @@ function getMobileRemote() {
     () =>
       createMobileHostDependencies({
         bot: getExperimentalBot,
+        uploadRoot: () => defaultSaveDir(),
         preview: createMobilePreview(
           userData,
           app.isPackaged ? process.execPath : undefined,
@@ -4635,6 +4742,7 @@ function getWorkspaceAgentRuntime(): WorkspaceAgentRuntimeInstance {
     },
     userDataPath: app.getPath('userData'),
     toolProfile: 'p1',
+    workflowHost: () => officeWorkflowHost(),
     onDiagnosticError: () => diagnosticError('agent_run_failed'),
     decodeImage: decodeLocalImage,
     wordFiles: new WordFileExecutor(bundledCliRunner()),
@@ -5700,7 +5808,9 @@ function createShellWindow(): void {
   })
 
   win.on('closed', () => {
-    if (shellWindow === win) shellWindow = null
+    if (shellWindow === win) {
+      shellWindow = null
+    }
     if (tabManager === manager) {
       // a clean close releases a still-armed restore: it must not count as a
       // crashed attempt at the next launch
@@ -5795,8 +5905,8 @@ function registerDroppedFilesIpc(): void {
 }
 
 /** the single router: extension decides which module owns the file; false = nothing opened */
-function openDocumentPath(filePath: string, placement?: DocsDropPlacement): boolean {
-  return routeDocumentPath(filePath, placement)
+function openDocumentPath(filePath: string, placement?: DocsDropPlacement, background = false): boolean {
+  return routeDocumentPath(filePath, placement, undefined, background)
 }
 
 /**
@@ -5884,7 +5994,7 @@ interface DocsDropPlacement {
   afterTabId: string
 }
 
-function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, complete?: (result: FileOpenReceipt) => void): boolean {
+function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, complete?: (result: FileOpenReceipt) => void, background = false): boolean {
   if (!existsSync(filePath) || !statSync(filePath).isFile()) return false
   const capability = fileCapability(filePath)
   if (capability.open === 'image' || capability.open === 'none') {
@@ -5910,7 +6020,9 @@ function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, comp
   }
   if (DOCX_RE.test(filePath)) {
     const existing = tabManager.findDocsTabByPath(filePath)
-    if (existing) activateOrTrackOpen(existing, complete)
+    if (existing) {
+      if (!background) activateOrTrackOpen(existing, complete)
+    } else if (background) tabManager.addBackgroundTab('docs', filePath)
     else {
       const newTabId = tabManager.openDocsTab(filePath, placement)
       trackNewTab(newTabId)
@@ -5920,7 +6032,9 @@ function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, comp
   if (XLSX_RE.test(filePath)) {
     const existing = tabManager.findSheetsTabByPath(filePath)
     if (existing) {
-      tabManager.activateTab(existing)
+      if (!background) activateOrTrackOpen(existing, complete)
+    } else if (background) {
+      tabManager.addBackgroundTab('sheets', filePath)
     } else {
       trackNewTab(tabManager.openSheetsTab(filePath, placement))
       startQueuedWorkbookNudge()
@@ -5930,7 +6044,9 @@ function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, comp
   if (PPTX_RE.test(filePath)) {
     const existing = tabManager.findSlidesTabByPath(filePath)
     if (existing) {
-      tabManager.activateTab(existing)
+      if (!background) activateOrTrackOpen(existing, complete)
+    } else if (background) {
+      tabManager.addBackgroundTab('slides', filePath)
     } else {
       // For a new tab the path goes through the pending queue; the renderer consumes it after mounting
       trackNewTab(tabManager.openSlidesTab(filePath, placement))
@@ -5939,19 +6055,25 @@ function routeDocumentPath(filePath: string, placement?: DocsDropPlacement, comp
   }
   if (PDF_RE.test(filePath)) {
     const existing = tabManager.findPdfTabByPath(filePath)
-    if (existing) activateOrTrackOpen(existing, complete)
+    if (existing) {
+      if (!background) activateOrTrackOpen(existing, complete)
+    } else if (background) tabManager.addBackgroundTab('pdf', filePath)
     else trackNewTab(tabManager.openPdfTab(filePath, placement))
     return true
   }
   if (TEXT_RE.test(filePath)) {
     const existing = tabManager.findMarkdownTabByPath(filePath)
-    if (existing) activateOrTrackOpen(existing, complete)
+    if (existing) {
+      if (!background) activateOrTrackOpen(existing, complete)
+    } else if (background) tabManager.addBackgroundTab('markdown', filePath)
     else trackNewTab(tabManager.openMarkdownTab(filePath, placement))
     return true
   }
   if (HTML_RE.test(filePath)) {
     const existing = tabManager.findHtmlTabByPath(filePath)
-    if (existing) activateOrTrackOpen(existing, complete)
+    if (existing) {
+      if (!background) activateOrTrackOpen(existing, complete)
+    } else if (background) tabManager.addBackgroundTab('html', filePath)
     else trackNewTab(tabManager.openHtmlTab(filePath, placement))
     return true
   }
@@ -6212,9 +6334,196 @@ function statEntries(paths: string[]): Promise<RecentEntry[]> {
 
 let homeIpcRegistered = false
 
+// The originating document view owns its picked files, progress and draft.
+const editorJobs = new WeakMap<WebContents,{kind:EditorKind;path?:string; jobs:OfficeJobs}>()
+function officeWorkflowHost(belongs: () => boolean = () => true): Omit<WorkflowHost, 'resolve'> {
+  return {
+    defaultFolder: defaultSaveDir,
+    witness: (path, data) => publishCopyWitness(path, copyWitness(data)),
+    library: join(app.getPath('userData'), 'office-templates'),
+    scratch: app.getPath('temp'),
+    extraTemplates: async () => {
+      const { readdir } = await import('node:fs/promises')
+      const word = join(app.getPath('userData'), 'Templates')
+      const decks = join(app.getPath('userData'), 'slide-templates')
+      const sources: Array<{ path: string; name: string; origin: string }> = []
+      for (const e of await readdir(word, { withFileTypes: true }).catch(() => [])) {
+        if (e.isFile() && /\.(?:docx|dotx)$/i.test(e.name))
+          sources.push({ path: join(word, e.name), name: e.name, origin: 'Word' })
+      }
+      const { UserSlideTemplateStore } = await import('@genoffice/pipelines/slides/user-templates')
+      for (const item of await new UserSlideTemplateStore(app.getPath('userData'))
+        .list()
+        .catch(() => [])) {
+        if (/^user:[a-f0-9]{64}$/.test(item.id))
+          sources.push({
+            path: join(decks, item.id.slice(5) + '.source'),
+            name: basename(item.name) + '.' + item.format,
+            origin: 'PPT',
+          })
+      }
+      return sources
+    },
+    render: async (bytes, pageIndex, width, height) => {
+      const { renderPagePreviewPng } = await import('../../../pdf/src/main/image-edit')
+      const rendered = await renderPagePreviewPng(bytes, {
+        pageIndex,
+        excludeRects: [],
+        clip: { x: 0, y: 0, width, height },
+        pxWidth: Math.min(940, Math.max(100, Math.floor((1160 * width) / height))),
+        rotate: 0,
+      })
+      if (!rendered) throw Error('此页无法生成预览')
+      return 'data:image/png;base64,' + rendered.png
+    },
+    allowed: () => belongs(),
+    dirty: async (path) =>
+      !!getDocumentContextService().liveReference(path)?.dirty() ||
+      tabManager?.isFileDirty(path) === true ||
+      detachedIsFileDirty(path),
+    runner: bundledCliRunner,
+    ...(app.isPackaged ? { binary: process.execPath } : {}),
+    transform: (task, signal) => threadRun(officeToolWorker, task, signal),
+  }
+}
+
+const activeFileWorkflows = new WeakMap<WebContents, { id: string; controller: AbortController }>()
+function registerWorkflowIpc() {
+  ipcMain.handle(WORKFLOW_STOP, (event, id: unknown) => {
+    const active = activeFileWorkflows.get(event.sender)
+    if (event.senderFrame === event.sender.mainFrame && active && active.id === id)
+      active.controller.abort()
+  })
+  ipcMain.handle(WORKFLOW_CALL, async (event, id: unknown, name: unknown, input: unknown) => {
+    const wc = event.sender
+    const editor = taskEditor(wc)
+    const spec = typeof name === 'string' ? officeWorkflow(name) : undefined
+    if (
+      !editor ||
+      wc.mainFrame !== event.senderFrame ||
+      !spec ||
+      !allowsOperation(editor.kind, spec.mode) ||
+      !input ||
+      typeof input !== 'object' ||
+      Array.isArray(input) ||
+      'outputDir' in input ||
+      typeof id !== 'string' ||
+      !id ||
+      id.length > 80 ||
+      activeFileWorkflows.has(wc)
+    )
+      return workflowFailure(Error('当前文档不允许此操作或正在处理其他文件。'))
+    const controller = new AbortController()
+    const stop = () => controller.abort()
+    activeFileWorkflows.set(wc, { id, controller })
+    wc.once('destroyed', stop)
+    wc.once('did-navigate', stop)
+    const belongs = () => {
+      if (wc.isDestroyed() || controller.signal.aborted) return false
+      const current = taskEditor(wc)
+      return current?.path === editor.path && current?.kind === editor.kind
+    }
+    try {
+      return await runOfficeWorkflow(
+        {
+          ...officeWorkflowHost(belongs),
+          editor: editor.kind as EditorKind,
+          resolve: async (key, purpose) => {
+            if (!belongs() || purpose !== 'read') throw Error('文档已切换或操作未授权。')
+            if (key === '@current') {
+              if (!editor.path) throw Error('请先保存当前文档。')
+              return editor.path
+            }
+            if (!sharedPathGrants().has(wc.id, key))
+              throw Error('请使用当前文档或本页已附加的文件。')
+            return key
+          },
+        },
+        spec.name,
+        input as Record<string, unknown>,
+        controller.signal,
+      )
+    } finally {
+      wc.removeListener('destroyed', stop)
+      wc.removeListener('did-navigate', stop)
+      activeFileWorkflows.delete(wc)
+    }
+  })
+}
+
+function jobsForEditor(contents: WebContents, kind: EditorKind, path?: string) {
+  const previous = editorJobs.get(contents)
+  if (previous && previous.kind === kind && previous.path === path) return previous.jobs
+  previous?.jobs.close()
+  if (!previous) {
+    const invalidate = () => {
+      editorJobs.get(contents)?.jobs.close()
+      editorJobs.delete(contents)
+      if (!contents.isDestroyed()) contents.removeListener('destroyed', invalidate)
+    }
+    contents.once('destroyed', invalidate)
+    contents.once('did-navigate', invalidate)
+  }
+  const belongs = () => {
+    const current = taskEditor(contents)
+    return current?.kind === kind && current.path === path
+  }
+  const owner = () => {
+    const win = BrowserWindow.fromWebContents(contents) ?? shellWindow
+    if (!win || win.isDestroyed() || !belongs()) throw Error('文档已切换，请重新打开操作')
+    return win
+  }
+  const jobs = new OfficeJobs({
+    editor: kind,
+    currentPath: () => path,
+    ...officeWorkflowHost(belongs),
+    choose: async (extensions, single) => {
+      const selection = await showOpenDialogWithMemory(dialog, owner(), {
+        title: single ? '选择文件' : '选择要处理的文件',
+        filters: [{ name: '可用文件', extensions }],
+        properties: single ? ['openFile'] : ['openFile', 'multiSelections'],
+      })
+      return selection.canceled ? [] : selection.filePaths
+    },
+    directory: async () => {
+      const picked = await showOpenDialogWithMemory(dialog, owner(), {
+        title: '选择副本的保存位置',
+        properties: ['openDirectory', 'createDirectory'],
+      })
+      return picked.canceled ? undefined : picked.filePaths[0]
+    },
+    reveal: (path) => shell.showItemInFolder(path),
+    trash: (path) => shell.trashItem(path),
+    progress: (text) => {
+      if (belongs()) contents.send(EDITOR_PROGRESS, text)
+    },
+    open: async (path, print) => {
+      const receipt = await openDocumentPathWithReceipt(path)
+      if (receipt.status !== 'opened') throw Error(receipt.detail || '尚未完成加载')
+      if (print) {
+        const tab = tabManager?.findPdfTabByPath(path)
+        if (!tab) throw Error('请在合订本中按 Ctrl+P 打印')
+        const contents = tabManager?.webContentsForTab(tab)
+        if (!contents) throw Error('请在合订本中按 Ctrl+P 打印')
+        sendPdfPrintRequest(contents)
+      }
+    },
+  })
+  editorJobs.set(contents, { kind, path, jobs })
+  return jobs
+}
+
 function registerHomeIpc(): void {
   if (homeIpcRegistered) return
   homeIpcRegistered = true
+
+  registerWorkflowIpc()
+  ipcMain.handle(EDITOR_ACTION, (event,input:OfficeRequest)=>{
+    const editor=taskEditor(event.sender)
+    if(!editor || event.senderFrame!==event.sender.mainFrame || !Object.hasOwn(editorModes,editor.kind))
+      throw Error('Only the owning editor can run this operation.')
+    return jobsForEditor(event.sender,editor.kind as EditorKind,editor.path).request(input)
+  })
 
   // AI credentials are configured through the OpenAI-compatible settings pane;
   // the home IPC exposes only local files and application settings.
@@ -6559,8 +6868,8 @@ function registerHomeIpc(): void {
     if (typeof path === 'string') toggleStarredFile(path)
   })
 
-  ipcMain.handle(HOME_CHANNELS.openPath, (event, path: unknown) => {
-    if (typeof path !== 'string' || !path || path.length > 4096) return
+  ipcMain.handle(HOME_CHANNELS.openPath, async (event, path: unknown, opts?: unknown) => {
+    if (typeof path !== 'string' || !path || path.length > 4096) return 'refused'
     // Renderer-facing open channel: the path must be one the home UI can
     // legitimately show (folder tree, recents, starred, save folder), one
     // beside a document the view has open (wiki links resolve there), or
@@ -6575,12 +6884,32 @@ function registerHomeIpc(): void {
       !isBesideOpenDocument(path) &&
       !sharedPathGrants().has(event.sender.id, path)
     )
-      return
+      return 'refused'
+    const requestedPage = parseOpenPage(opts)
     // no grant here: opening is its own authority, and a grant to the calling
     // view would let any view read anything beside a folder root or a recent
     // through files:read without ever opening it
-    openDocumentPath(path)
-    fileIndexer?.refresh()
+    // "Stay on Home when opening a document" (genoffice#2990): a document opened from the
+    // Home page while Home is on screen is added as a tab without switching to it; an
+    // explicit deep-link page target overrides background mode so the PDF opens at that page.
+    const background =
+      requestedPage === undefined &&
+      stayOnHomeEnabled() &&
+      event.sender === shellWindow?.webContents &&
+      tabManager?.homeIsActive() === true
+    const opened = openDocumentPath(path, undefined, background)
+    if (opened) {
+      fileIndexer?.refresh()
+      if (requestedPage !== undefined && PDF_RE.test(path)) {
+        const tab = tabManager?.findTabByPath(path) ?? findDetachedTabByPath(path)
+        if (!tab || tab.kind !== 'pdf') return 'page-unavailable'
+        const jumped = await gotoTabTarget(tab.webContents, { kind: 'page', page: requestedPage })
+        if (!jumped.ok) return 'page-unavailable'
+      }
+      return undefined
+    }
+    // only a path the view may open is told apart as missing
+    return existsSync(path) ? 'refused' : 'missing'
   })
 
   ipcMain.handle(HOME_CHANNELS.browse, async (event) => {
@@ -6661,6 +6990,13 @@ function registerHomeIpc(): void {
   // selection action is "unstar", not "remove from recents" — removeRecent
   // keeps existing files' stars on purpose, which made the Starred view's
   // bulk removal a no-op for anything still on disk
+  // "Star all files in this folder" (#3167): the documents the folder's table
+  // lists (its own files, not its subfolders'), so Ask AI can answer from them
+  ipcMain.handle(HOME_CHANNELS.starFolderFiles, (_event, dir: unknown): number => {
+    if (!insideRoot(dir)) return 0
+    return addStarredFiles(listFolder(dir, new Set()).files.map((file) => file.path))
+  })
+
   ipcMain.handle(HOME_CHANNELS.unstarPaths, (_event, paths: unknown) => {
     removeStarredFiles(stringPaths(paths))
   })
@@ -6947,6 +7283,13 @@ function registerHomeIpc(): void {
     if (typeof on !== 'boolean') return
     cachedTabSleepEnabled = on
     writeAppSettings(APP_SETTINGS_PATH(), { tabSleepEnabled: on })
+  })
+
+  ipcMain.handle(HOME_CHANNELS.getStayOnHome, () => stayOnHomeEnabled())
+  ipcMain.handle(HOME_CHANNELS.setStayOnHome, (_event, on: unknown) => {
+    if (typeof on !== 'boolean') return
+    cachedStayOnHome = on
+    writeAppSettings(APP_SETTINGS_PATH(), { stayOnHomeWhenOpening: on })
   })
 
   ipcMain.handle(HOME_CHANNELS.getRestoreLastSession, () =>
@@ -7666,6 +8009,17 @@ function registerWorkspaceAgentIpc(): void {
     service.start()
     return result.task
   })
+  ipcMain.handle(
+    ASSISTANT_TASK_CHANNELS.updateRecord,
+    (event, id: unknown, action: unknown, through: unknown) => {
+      guard(event)
+      if (action !== 'read' && action !== 'delete' && action !== 'restore')
+        throw Error('invalid_record_action')
+      if (typeof through !== 'number' || !Number.isSafeInteger(through) || through < 0)
+        throw Error('invalid_notice_cursor')
+      return getAssistantTaskService().store.updateRecord(taskId(id), action, through)
+    },
+  )
   ipcMain.handle(ASSISTANT_TASK_CHANNELS.acknowledge, (event, id: unknown) => {
     guard(event)
     getAssistantTaskService().store.acknowledge(taskId(id))
@@ -8434,6 +8788,13 @@ function registerTabsIpc(): void {
         },
       }) : [],
     })
+    const fileActions=editorMenuItems(tab.kind,()=>{
+      if(!tabManager?.list().some(item=>item.id===id && item.filePath===tab.filePath))return
+      tabManager.activateTab(id)
+      return tabManager.webContentsForTab(id)
+    })
+    if(fileActions.length)template.unshift(...fileActions,{type:'separator'})
+
     Menu.buildFromTemplate(template).popup({
       window: shellWindow,
       ...(typeof x === 'number' && typeof y === 'number'
@@ -8617,6 +8978,7 @@ function buildPdfMenu(): void {
           click: () => void exportPdfAsXlsxLocal(),
         },
         { type: 'separator' },
+        ...editorMenuItems('pdf'),
         {
           label: tm('menuPrint'),
           accelerator: 'CmdOrCtrl+P',
@@ -8724,6 +9086,7 @@ function buildMarkdownMenu(): void {
           },
         },
         { type: 'separator' },
+        ...editorMenuItems('markdown'),
         {
           label: tm('menuPrint'),
           accelerator: 'CmdOrCtrl+P',
@@ -8824,6 +9187,7 @@ function buildHtmlMenu(): void {
           },
         },
         { type: 'separator' },
+        ...editorMenuItems('html'),
         {
           label: tm('menuPrint'),
           accelerator: 'CmdOrCtrl+P',
@@ -9318,7 +9682,39 @@ function openThirdPartyNotices(): Promise<string> {
   return shell.openPath(path)
 }
 
-/** every module's File menu gets a way back to the launcher */
+function focusedDocumentContents(){
+ const detached=focusedDetachedTab()
+ if(detached)return detached.webContents
+ const active=tabManager?.list().find(tab=>tab.active)
+ return active ? tabManager?.webContentsForTab(active.id) : undefined
+}
+function editorMenuItems(kind:string,resolveView:()=>WebContents|undefined=focusedDocumentContents):MenuItemConstructorOptions[]{
+ if(!Object.hasOwn(editorModes,kind))return []
+ const zh=currentLang().startsWith('zh')
+ const labels:Record<OfficeMode,[string,string]>={
+   word:['范文与专业排版','Format from a sample'],
+   merge:['按表头汇总','Merge by column header'],
+   split:['按列拆分','Split by column'],
+   slides:['整套演示美化','Restyle presentation'],
+   pdf:['批量转换','Batch conversion'],
+   print:['合并打印','Combine and print'],
+   templates:['我的模板','My templates'],
+   import:[kind==='docs'?'批量导入 WPS 文字':kind==='sheets'?'批量导入 ET 表格':'批量导入 DPS 演示','Import WPS files'],
+ }
+ return editorModes[kind as EditorKind].map(mode=>({
+   label:labels[mode][zh?0:1]+'…',
+   click:()=>{
+     const view=resolveView()
+     if(!view||view.isDestroyed()||!allowsOperation(kind,mode))return
+     const launch=()=>{
+       if(taskEditor(view)?.kind===kind)view.send(EDITOR_OPEN,mode)
+     }
+     if(view.isLoadingMainFrame())view.once('did-finish-load',launch)
+     else launch()
+   }
+ }))
+}
+
 function installBackToHomeItems(): void {
   const backToHomeItem: MenuItemConstructorOptions = {
     label: tm('backToHome'),
@@ -9328,9 +9724,9 @@ function installBackToHomeItems(): void {
   // in Docs on the Mac ⇧⌘H is Replace, as in Word
   const inDocs =
     process.platform === 'darwin' ? { ...backToHomeItem, accelerator: undefined } : backToHomeItem
-  setDocsExtraFileMenuItems([inDocs])
-  setSheetsExtraFileMenuItems([backToHomeItem])
-  setSlidesExtraFileMenuItems([backToHomeItem])
+  setDocsExtraFileMenuItems([...editorMenuItems('docs'),inDocs])
+  setSheetsExtraFileMenuItems([...editorMenuItems('sheets'),backToHomeItem])
+  setSlidesExtraFileMenuItems([...editorMenuItems('slides'),backToHomeItem])
 }
 
 /** The Settings view lives in the Home tab, so every app's menu points here:
@@ -9914,6 +10310,15 @@ app.whenReady().then(async () => {
     abandonBlankTab: (wcId) => abandonBlankSheetsTabForMcp(wcId),
   })
   configureMcpRuntime({
+    workflow: (name, input) =>
+      runOfficeWorkflow(
+        {
+          ...officeWorkflowHost(),
+          resolve: (path) => localUserFilePolicy().resolve(path, defaultSaveDir()),
+        },
+        name,
+        input,
+      ),
     version: app.getVersion(),
     onToolCall: (client, success) => {
       getModelUsageStore().recordExternalTool(client, success)

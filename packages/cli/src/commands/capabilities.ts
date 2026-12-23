@@ -1,3 +1,4 @@
+import { officeWorkflows } from '@genoffice/agent-core/office-workflows'
 import {
   activeMediaProvider,
   activeSearchProvider,
@@ -36,6 +37,12 @@ export const capabilitiesCommand: CommandDef = {
     const mediaAnalysis = mediaAnalysisAvailable(settings, false)
     const via = (byok: string | null | undefined) => (byok ? byok : gsk ? 'genspark' : null)
     const detail = {
+      workflows: {
+        command: 'workflow <tool> --ops <json-file|->',
+        tools: officeWorkflows.map((spec) => spec.name),
+        output: 'new_copies',
+        preview: true,
+      },
       search: {
         available: search,
         via: customSearch ? searchProvider : gskSearch ? 'genspark' : null,

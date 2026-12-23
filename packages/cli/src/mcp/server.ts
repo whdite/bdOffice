@@ -30,6 +30,7 @@ const WORKFLOW = [
 /** What the client shows the model about this server before any tool is called. */
 export const INSTRUCTIONS = [
   ABOUT,
+  'Batch workflows accept files in order. Omit preview for verified copies or set preview=true to simulate. Never overwrite originals, repeat successful outputs or claim that a print bundle has been printed.',
   'Paths are absolute, or relative to the working directory the server was started in. Only search, image and media send data off the machine, to the provider configured in BigDogOffice.',
   ...WORKFLOW,
   'A file open in a BigDogOffice tab is not written unless force is set. Do not call open unless the user asks to see the file.',
@@ -106,7 +107,7 @@ export async function createMcpServer(
       tool.name,
       {
         description: tool.description,
-        inputSchema: toolShape(tool, ctx.mode, typed),
+        inputSchema: toolShape(tool, ctx.mode, typed, opts.compactSchemas === true),
         annotations: {
           readOnlyHint: tool.readOnly === true,
           openWorldHint: tool.openWorld === true,

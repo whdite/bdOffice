@@ -1,3 +1,4 @@
+import { editorFilesBridge } from '@genoffice/ui/editor-actions-api'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
 import type { IpcRendererEvent } from 'electron'
 import { VIEW_IMAGE_CHANNEL, type MarkdownImage, type PdfInternalLink } from '../shared/ipc'
@@ -242,6 +243,8 @@ const api: DesktopApi = {
   ) => ipcRenderer.invoke('docs:export-markdown', defaultName, markdown, images, outPath),
   printPdfBuffer: (pageWidthTwips: number, pageHeightTwips: number, scale?: number) =>
     ipcRenderer.invoke('docs:print-pdf-buffer', pageWidthTwips, pageHeightTwips, scale),
+  collectPrintGarbage: () => ipcRenderer.invoke('docs:collect-print-garbage'),
+  captureWindow: () => ipcRenderer.invoke('docs:capture-window'),
   saveMergedPdf: (
     defaultName: string,
     base64Parts: string[],
@@ -307,7 +310,8 @@ const api: DesktopApi = {
   kbRead: (path: string, offset: number) => ipcRenderer.invoke('kb:read', { path, offset }),
   getPathForFile: (file: File) => webUtils.getPathForFile(file),
   openNewTab: (openPath?: string | null) => ipcRenderer.invoke('win:new', openPath ?? null),
-  openSourcePath: (path: string) => ipcRenderer.invoke('home:open-path', path),
+  openSourcePath: (path: string, opts?: { page?: number }) =>
+    ipcRenderer.invoke('home:open-path', path, opts),
   listDocsTabs: () => ipcRenderer.invoke('win:list'),
   arrangeAllWindows: () => ipcRenderer.invoke('win:arrange-all'),
   gatherWindows: () => ipcRenderer.invoke('win:gather'),
@@ -443,3 +447,5 @@ contextBridge.exposeInMainWorld('editorApproval', {
     return () => ipcRenderer.removeListener('agent:editor-approval-mode-changed', listener)
   },
 })
+
+contextBridge.exposeInMainWorld('editorFiles', editorFilesBridge(ipcRenderer))

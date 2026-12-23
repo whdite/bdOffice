@@ -1,3 +1,5 @@
+import { EditorFileActions } from '@genoffice/ui/editor-actions'
+import { menuSelection, tableSelection, type TableCellAddress, type TableSelection } from './table-selection'
 import { useManagedChatOpen } from '@genoffice/ui'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
@@ -425,6 +427,11 @@ export function App() {
   )
   const [editing, setEditing] = useState<EditingState | null>(null)
   const [editingCell, setEditingCell] = useState<EditingCellState | null>(null)
+  const [tablePick, setTablePick] = useState<TableSelection | null>(null)
+  useEffect(() => { setTablePick(null) }, [current, path])
+  useEffect(() => {
+    setTablePick(prev => prev && selectedIds.length === 1 && selectedIds[0] === prev.sourceId ? prev : null)
+  }, [selectedIds])
   /** Element-scoped AI edits waiting to be submitted (session-only, see the queue helpers below) */
   const [editQueue, setEditQueue] = useState<EditQueueItem[]>([])
   // Armed shape draw mode (ribbon gallery pick); null = normal selection behavior
@@ -918,7 +925,7 @@ export function App() {
       needsFitRef.current = true
       setStatus(
         result.importedFrom
-          ? [t('appStatusOpened', { name: `${baseName(result.importedFrom)} → .pptx` }), ...(result.importWarnings ?? [])].join(' · ')
+          ? [t('appStatusOpened', { name: `${baseName(result.importedFrom)} → ${baseName(result.importedFrom).replace(/\.[^.]+$/, '.pptx')}`, count: result.slides.length }), ...(result.importWarnings ?? [])].join(' · ')
           : result.path
           ? t('appStatusOpened', {
               name: baseName(result.path),
@@ -1728,7 +1735,7 @@ export function App() {
    * applyBrushToElement, without changing the selection (existing selection preserved).
    */
   const handleCanvasSelect = useCallback(
-    (id: string | null, additive = false) => {
+    (id: string | null, additive = false, cell?: TableCellAddress, extend = false) => {
       if (brushMode && id) {
         void applyBrushToElement(id)
         return
@@ -1740,7 +1747,13 @@ export function App() {
       ) {
         setEnteredGroupId(null)
       }
-      setSelectedId(id, additive)
+      if (id && cell && (!additive || extend)) {
+        setTablePick(prev => tableSelection(id, cell, extend ? prev : null))
+        setSelectedId(id, false)
+      } else {
+        setTablePick(null)
+        setSelectedId(id, additive)
+      }
     },
     [brushMode, applyBrushToElement, setSelectedId, enteredGroupId, enteredGroupNode],
   )
@@ -2391,6 +2404,8 @@ export function App() {
       void window.slidesApi.clipboardProbe().then(setHasClipboard)
       if (sourceId) {
         setSelectedIds((prev) => (prev.includes(sourceId) ? prev : [sourceId]))
+        setTablePick(prev => cell ? menuSelection(sourceId,cell,prev) : null)
+        if (cell) setSelectedIds([sourceId])
         setCtxMenu({ kind: 'element', x, y, targetId: sourceId, ...(cell ? { cell } : {}) })
       } else {
         setSelectedIds([])
@@ -2577,6 +2592,7 @@ export function App() {
 
   const startEditCell = useCallback((sourceId: string, row: number, col: number) => {
     setEditing(null)
+    setTablePick(tableSelection(sourceId, { row, col }))
     setEditingCell({ sourceId, row, col })
   }, [])
 
@@ -3204,6 +3220,8 @@ export function App() {
     setEditing,
     editingCell,
     setEditingCell,
+    tablePick,
+    setTablePick,
     enteredGroupId,
     setEnteredGroupId,
     enteredGroupNode,
@@ -3366,6 +3384,7 @@ export function App() {
   return (
     <div className="app">
       <ToastHost />
+      <EditorFileActions kind="slides" documentKey={path} dirty={dirty} onSave={()=>save()} />
       <Ribbon
         hasDoc={!!slide}
         deckEmpty={deckEmpty}
@@ -3380,6 +3399,7 @@ export function App() {
         onUndo={() => void undo()}
         onRedo={() => void redo()}
         onSaveAs={() => void saveAs()}
+        onExportTemplate={() => void fileActions.exportTemplate(() => ctxRef.current)}
         onNameWithAi={() => void nameWithAi()}
         onExportPdf={() => void exportPdf()}
         onPrint={() => setPrintDlgOpen(true)}
@@ -4203,6 +4223,7 @@ export function App() {
                               slide={slide}
                               selectedIds={selectedIds}
                               onSelect={handleCanvasSelect}
+                              tablePick={tablePick}
                               onEditText={startEdit}
                               onTransform={onTransform}
                               onEditTableCell={startEditCell}

@@ -16,8 +16,32 @@ export class DurableState {
         { key, ...command },
       ]),
     )
-    this.value.catalogs ??= {}
-    this.value.history ??= {}
+    this.cacheKey = key + '.views'
+    this.lastSaved = raw
+    let cached = {}
+    try {
+      const source = storage.get(this.cacheKey)
+      if (source) {
+        const parsed = JSON.parse(source)
+        if (parsed?.version === 1) {
+          cached = parsed
+          this.lastCache = source
+        }
+      }
+    } catch {
+      // A damaged, disposable read cache must never discard unsent requests.
+    }
+    this.value.catalogs ??= cached.catalogs ?? {}
+    this.value.history ??= cached.history ?? {}
+    this.value.botViews ??= cached.botViews ?? {}
+    // Legacy v2 kept these fields inline. Migrate them before the first ledger write.
+    this.cacheDirty = Boolean(
+      raw &&
+      !this.lastCache &&
+      [this.value.history, this.value.catalogs, this.value.botViews].some(
+        (v) => Object.keys(v).length,
+      ),
+    )
     this.value.receipts ??= {}
     const connection = this.value.connection
     for (const command of Object.values(this.value.queue)) {
@@ -37,17 +61,45 @@ export class DurableState {
       }
     }
   }
-  save() {
-    // Read caches are disposable. Drafts, pending commands and receipts are not.
-    let encoded = JSON.stringify(this.value)
-    for (const section of ['botViews', 'history', 'catalogs']) {
-      for (const key of Object.keys(this.value[section] || {})) {
-        if (encoded.length < 3 * 1024 * 1024) break
-        delete this.value[section][key]
-        encoded = JSON.stringify(this.value)
+  // Write the latest bounded snapshot independently from the acknowledgement ledger.
+  // A full or locked cache must not block a command, approval or receipt.
+  rememberView(section, key, value) {
+    const bucket = this.value[section]
+    const encoded = JSON.stringify(value)
+    if (JSON.stringify(bucket[key]) === encoded) return false
+    delete bucket[key]
+    bucket[key] = JSON.parse(encoded)
+    this.cacheDirty = true
+    this.saveViews()
+    return true
+  }
+  saveViews() {
+    const { history, catalogs, botViews } = this.value
+    const views = { version: 1, history, catalogs, botViews }
+    try {
+      let encoded = JSON.stringify(views)
+      for (const bucket of [botViews, history, catalogs]) {
+        for (const key of Object.keys(bucket)) {
+          if (encoded.length < 3 * 1024 * 1024) break
+          delete bucket[key]
+          encoded = JSON.stringify(views)
+        }
       }
+      if (encoded !== this.lastCache) this.storage.set(this.cacheKey, encoded)
+      this.lastCache = encoded
+      this.cacheDirty = false
+    } catch {
+      this.cacheDirty = true
     }
+  }
+  save() {
+    if (this.cacheDirty) this.saveViews()
+    // Drafts and the request queue stay in a single atomic update across sends.
+    const { history, catalogs, botViews, ...ledger } = this.value
+    const encoded = JSON.stringify(ledger)
+    if (encoded === this.lastSaved) return
     this.storage.set(this.key, encoded)
+    this.lastSaved = encoded
   }
   host(address) {
     return this.value.hosts[address]

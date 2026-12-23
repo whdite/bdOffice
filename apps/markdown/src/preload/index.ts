@@ -1,3 +1,4 @@
+import { editorFilesBridge } from '@genoffice/ui/editor-actions-api'
 import type { AiPanelPrefs } from '@genoffice/ui'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Lang } from '@genoffice/i18n'
@@ -18,7 +19,8 @@ import type {
 const api: MarkdownApi = {
   consumePending: () => ipcRenderer.invoke(MARKDOWN_CHANNELS.consumePending),
   reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
-  openSourcePath: (path: string) => ipcRenderer.invoke('home:open-path', path),
+  openSourcePath: (path: string, opts?: { page?: number }) =>
+    ipcRenderer.invoke('home:open-path', path, opts),
   resolveWikiLinks: (request) => ipcRenderer.invoke(MARKDOWN_CHANNELS.resolveWikiLinks, request),
   rememberWikiFragment: (path, fragment) =>
     ipcRenderer.invoke(MARKDOWN_CHANNELS.rememberWikiFragment, path, fragment),
@@ -68,6 +70,14 @@ const api: MarkdownApi = {
   saveImage: (data) => ipcRenderer.invoke(MARKDOWN_CHANNELS.saveImage, data),
   readImage: (src) => ipcRenderer.invoke(MARKDOWN_CHANNELS.readImage, src),
   saveImageAs: (src) => ipcRenderer.invoke(MARKDOWN_CHANNELS.saveImageAs, src),
+  listUserThemes: () => ipcRenderer.invoke(MARKDOWN_CHANNELS.listUserThemes),
+  readUserTheme: (id) => ipcRenderer.invoke(MARKDOWN_CHANNELS.readUserTheme, id),
+  openUserThemesFolder: () => ipcRenderer.invoke(MARKDOWN_CHANNELS.openUserThemesFolder),
+  onUserThemesChanged: (handler) => {
+    const listener = () => handler()
+    ipcRenderer.on(MARKDOWN_CHANNELS.userThemesChanged, listener)
+    return () => ipcRenderer.removeListener(MARKDOWN_CHANNELS.userThemesChanged, listener)
+  },
   getMarkdownTheme: async () => {
     const result: unknown = await ipcRenderer.invoke(MARKDOWN_CHANNELS.getMarkdownTheme)
     return normalizeMarkdownTheme(result)
@@ -241,3 +251,5 @@ contextBridge.exposeInMainWorld('editorApproval', {
     return () => ipcRenderer.removeListener('agent:editor-approval-mode-changed', listener)
   },
 })
+
+contextBridge.exposeInMainWorld('editorFiles', editorFilesBridge(ipcRenderer))

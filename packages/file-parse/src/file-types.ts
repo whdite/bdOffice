@@ -15,6 +15,9 @@ export type FileFamily =
   | 'other'
 export type FileEditor = 'docs' | 'sheets' | 'slides' | 'pdf' | 'markdown' | 'html'
 export type FileKind =
+  | 'wps'
+  | 'et'
+  | 'dps'
   | 'docx'
   | 'doc'
   | 'dot'
@@ -50,7 +53,7 @@ export type FileKind =
 export type FileReadMode = 'document' | 'text' | 'image' | 'none'
 export type NativeImportFormat = 'docx' | 'xlsx' | 'pptx'
 export type FileImportAdapter =
-  'word97' | 'odf-word' | 'hwp' | 'binary-sheet' | 'delimited' | 'ppt97' | 'odf-slides'
+  'word97' | 'odf-word' | 'hwp' | 'binary-sheet' | 'delimited' | 'ppt97' | 'odf-slides' | 'wps-office'
 export interface FileCapability {
   family: FileFamily
   kind: FileKind
@@ -90,6 +93,7 @@ const editor = (
   extensions,
   open,
   preview: 'editor',
+  ...(extra.importAdapter && extra.importAdapter !== 'delimited' ? { mobilePdfPreview: true } : {}),
   read,
   parser,
   edit,
@@ -207,6 +211,18 @@ export const FILE_CAPABILITIES: readonly FileCapability[] = [
   editor('slides', 'odp', ['odp', 'otp'], 'slides', 'document', 'office', 'import', {
     targetFormat: 'pptx',
     importAdapter: 'odf-slides',
+  }),
+  editor('word', 'wps', ['wps'], 'docs', 'document', 'office', 'import', {
+    targetFormat: 'docx',
+    importAdapter: 'wps-office',
+  }),
+  editor('sheet', 'et', ['et'], 'sheets', 'document', 'office', 'import', {
+    targetFormat: 'xlsx',
+    importAdapter: 'wps-office',
+  }),
+  editor('slides', 'dps', ['dps'], 'slides', 'document', 'office', 'import', {
+    targetFormat: 'pptx',
+    importAdapter: 'wps-office',
   }),
   editor('pdf', 'pdf', ['pdf'], 'pdf', 'document', 'office', 'native', {
     mime: 'application/pdf',
@@ -389,6 +405,12 @@ export function mobileDocumentType(name: string, mime?: string) {
     ? FILE_CAPABILITIES.find((cap) => cap.mobileDocument && cap.mime === normalized)
     : undefined
   return fromMime?.mobileDocument ?? fileCapability(name).mobileDocument ?? null
+}
+
+/** Byte validation and any required conversion happen on the authenticated desktop. */
+export function acceptsMobileAttachment(name: string) {
+  const cap = fileCapability(name)
+  return !!cap.botAttachment || !!cap.importAdapter
 }
 
 export { isWpsFormat, WPS_INTERCHANGE, wpsTargets, type WpsFormat } from './wps-formats'

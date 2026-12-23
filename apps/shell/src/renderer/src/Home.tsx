@@ -1555,6 +1555,12 @@ export function Home({ allowStarPrompt = false }: { allowStarPrompt?: boolean } 
     void window.aiOffice.toggleStar(path).then(refresh)
   }
 
+  /** star the documents in a folder, so Ask AI can answer from all of them (#3167) */
+  const starFolderFiles = (path: string) => {
+    setFolderMenu(null)
+    void window.aiOffice.starFolderFiles?.(path).then(refresh)
+  }
+
   const removeRecent = (paths: string[]) => {
     setRowMenu(null)
     setSelected(new Set())
@@ -2004,6 +2010,11 @@ export function Home({ allowStarPrompt = false }: { allowStarPrompt?: boolean } 
               }}
             >
               {t('revealInFolder')}
+            </button>
+          )}
+          {(rootEntry?.readable ?? true) && (
+            <button role="menuitem" onClick={() => starFolderFiles(entry.path)}>
+              {t('starFolderFiles')}
             </button>
           )}
           {!rootEntry && editableAt(entry.path) && (
@@ -2627,6 +2638,9 @@ export function Home({ allowStarPrompt = false }: { allowStarPrompt?: boolean } 
                   }}
                 >
                   {t('revealInFolder')}
+                </button>
+                <button role="menuitem" onClick={() => starFolderFiles(entry.path)}>
+                  {t('starFolderFiles')}
                 </button>
                 {editable && (
                   <>

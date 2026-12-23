@@ -68,3 +68,22 @@ Use `& $office` or `"$office"` in place of `bigdogoffice` below. If no launcher 
 | Conversion or template | `convert` for file formats, `merge` for named placeholders | Reopen the output, compare key facts and inspect layout |
 
 Use `--json` for machine-readable commands. Check exit code, `status`, `detail` and `warnings` together. An audit may exit successfully with issues. A partial batch may have written files. Older Windows builds can emit export progress on stderr even after a successful save. If a reply is lost or ambiguous, inspect the affected files before retrying. Give the user the final paths and any material verification gaps. Open a window only when requested.
+
+### Checked file copies and batches
+
+For local batch work, use the matching MCP tool below. The CLI equivalent is `bigdogoffice workflow xlsx.consolidate --ops plan.json --json`. Replace the first underscore in the MCP tool name with a dot for the CLI. Check `capabilities --json` for `detail.workflows` on older hosts.
+
+Pass ordered `files` and optionally an existing `outputDir`. A normal call checks the inputs and saves separate copies. Use `preview: true` for simulation only. Use the returned paths, hashes and warnings. Retry only failed, unwritten rows. Review uncertain writes before repeating any operation.
+
+- `office_import` makes editable copies of WPS, ET and DPS files.
+- `docx_apply_reference` takes a sample in `reference`. `docx_apply_profile` takes `profile` set to `official`, `academic` or `contract`.
+- `xlsx_consolidate` aligns headers across workbooks. `xlsx_split` takes one workbook and a `group` column heading. Both support `sheet`, `header` and `aliases`. Keep formulas unless the user explicitly asks for cached values.
+- `pptx_restyle` accepts a reference deck or a theme and optional `exclude` page ranges.
+- `office_batch_convert` takes `target`. `office_print_bundle` builds an ordered PDF. Printing needs user confirmation.
+- `office_templates` takes `action` of `list` with optional `query`, `import` with `files`, or `create` with a returned `templateId`.
+
+### Safe spreadsheet changes and review notes
+
+Preview single-cell changes with `bigdogoffice sheet apply input.xlsx --cells changes.json --dry-run`.
+Recalculate supported formulas in a separate output with `bigdogoffice sheet recalc input.xlsx --out refreshed.xlsx`.
+Read spreadsheet annotations with `bigdogoffice sheet read input.xlsx --notes --json` and PowerPoint review comments with `bigdogoffice slides read deck.pptx --comments --json`.

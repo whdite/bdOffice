@@ -1,3 +1,10 @@
+import {
+  officeWorkflow,
+  officeWorkflows,
+  workflowCapability,
+  workflowRequired,
+  workflowGuide,
+} from '@genoffice/agent-core/office-workflows'
 import { PET_SUMMARY_TOOL } from '../desktop-pet/reply-tool'
 import {
   DOCUMENT_DELIVERY_GUIDE,
@@ -53,6 +60,7 @@ const P0_NAMES = new Set([
 ])
 
 const P1_NAMES = new Set([
+  ...officeWorkflows.map((t) => t.name),
   'docx.tools',
   'docx.call',
   'html.create',
@@ -88,6 +96,7 @@ const P1_NAMES = new Set([
 ])
 
 const WRITE_NAMES = new Set([
+  ...officeWorkflows.map((t) => t.name),
   'docx.call',
   'html.create',
   'office.export',
@@ -212,6 +221,7 @@ export function workspaceToolPolicy(
           ? 'write'
           : 'read'
   const required =
+    (officeWorkflow(name) ? workflowRequired(officeWorkflow(name)!) : undefined) ??
     REQUIRED_FIELDS[name] ??
     ('path' in properties && name !== 'workspace.list' && name !== 'workspace.list_files'
       ? ['path']
@@ -221,7 +231,7 @@ export function workspaceToolPolicy(
     access,
     capability: capabilityFor(name),
     required,
-    createsFile: CREATE_NAMES.has(name),
+    createsFile: CREATE_NAMES.has(name) || !!officeWorkflow(name),
   }
 }
 
@@ -304,6 +314,7 @@ export function workspaceHarnessGuide(definitions: readonly AgentToolDef[]): str
   return [
     '# Harness tool routing and recovery',
     DOCUMENT_DELIVERY_GUIDE,
+    ...(definitions.some((d) => officeWorkflow(d.name)) ? [workflowGuide] : []),
     ...routes,
     ...(names.has('workspace.read_file')
       ? [
@@ -339,6 +350,8 @@ export function workspaceCallCapability(
   call: Pick<AgentToolCall, 'name' | 'input'>,
   descriptor?: WorkspaceToolDescriptor,
 ): ToolCapability {
+  const workflow = workflowCapability(call.name, call.input)
+  if (workflow) return workflow
   if (call.name === 'docx.call') {
     const args = call.input.args
     return editorToolCapability(

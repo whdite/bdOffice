@@ -1,3 +1,5 @@
+import { templateArchive } from './template-package'
+import { pruneDanglingContentTypeOverrides } from './resource-cleanup'
 /**
  * pptx-engine top-level API.
  *
@@ -83,6 +85,11 @@ import type {
 } from './types'
 import { patchTableStyleXml, ensureTableStyleXml, type TableStyleEdit } from './table-edit'
 import {
+  CHART_REL_TYPE,
+  cloneChartPart,
+  cloneSlideChartParts,
+  isChartRelType,
+  retargetRelationshipTarget,
   buildChartSpaceXml,
   writeChartWorkbook,
   type NewChartKind,
@@ -785,10 +792,11 @@ export async function savePptx(opened: OpenedPptx): Promise<Uint8Array> {
  *
  * Prefer this for anything that lands on disk: savePptx has to assemble the whole
  * package into one contiguous buffer, which on a large deck fails outright with
- * "Array buffer allocation failed". Streaming keeps peak memory to a chunk at a
- * time. JSZip throws stream errors from inside its own scheduled callbacks, so the
- * stream's 'error' event — not just the returned promise — has to be handled or the
- * throw escapes as an uncaught exception and takes the process down.
+ * "Array buffer allocation failed". Streaming entry-by-entry avoids allocating
+ * one contiguous buffer for the entire package. JSZip throws stream errors from
+ * inside its own scheduled callbacks, so the stream's 'error' event — not just
+ * the returned promise — has to be handled or the throw escapes as an uncaught
+ * exception and takes the process down.
  *
  * The stream truncates `filePath` before its first chunk lands, so a caller that
  * replaces an existing deck hands this a sibling temp path and renames it over the
@@ -798,11 +806,15 @@ export async function savePptx(opened: OpenedPptx): Promise<Uint8Array> {
 export async function savePptxToFile(opened: OpenedPptx, filePath: string): Promise<void> {
   const { createWriteStream } = await import('node:fs')
   const { pipeline } = await import('node:stream/promises')
+  // streamFiles: false still streams entry-by-entry to disk without building a
+  // single contiguous package buffer, while writing CRC32/sizes in every local
+  // file header instead of bit 3 data descriptors. PowerPoint 2007/2010 reject
+  // bit 3 data descriptors, and STORE + data descriptor is invalid for LibreOffice.
   const source = buildZip(opened).generateNodeStream({
     type: 'nodebuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 6 },
-    streamFiles: true,
+    streamFiles: false,
   })
   try {
     await pipeline(source, createWriteStream(filePath))
@@ -820,6 +832,12 @@ export async function savePptxToFile(opened: OpenedPptx, filePath: string): Prom
  * write never contained.
  */
 const saveSnapshot = new WeakMap<OpenedPptx, Map<string, string>>()
+
+/** A template is an independent export, never a commit of the working presentation. */
+export async function saveTemplateToFile(opened: OpenedPptx, filePath: string): Promise<void> {
+  const snapshot: OpenedPptx = { ...opened, archive: templateArchive(opened.archive) }
+  await savePptxToFile(snapshot, filePath)
+}
 
 /**
  * Sync the in-memory model with what savePptx/savePptxToFile just wrote, without
@@ -880,6 +898,7 @@ function slideIsDirty(s: Slide): boolean {
 function buildZip(opened: OpenedPptx): JSZip {
   const { deck, archive } = opened
   stripStaleEmbeddedFonts(deck, archive)
+  pruneDanglingContentTypeOverrides(archive)
   const patched = new Map<string, string>()
   for (const s of deck.slides) {
     if (slideIsDirty(s)) patched.set(s.path, patchSlideXml(s))
@@ -2094,6 +2113,7 @@ export function duplicateSlide(
     archive.entries.set(relsPathFor(newPath), Buffer.from(cleaned, 'utf8'))
   }
 
+  cloneSlideChartParts(archive, newPath)
   const slide = registerNewSlide(opened, sourceIndex, newPath)
   if (!slide) return null
   if (opts?.clearText) {
@@ -3021,6 +3041,36 @@ export function ensureTableStylePart(
  * new data/type/colors, and write it back to the archive. structureDirty=true
  * triggers a reparse.
  */
+function writableChartPath(opened: OpenedPptx, slide: Slide, el: ChartElement): string | undefined {
+  const archive = opened.archive
+  const xml = el.anchor.originalXml
+  const rid = /<(?:(?:c|cx):)?chart\b[^>]*\br:id=["']([^"']+)["']/.exec(xml)?.[1]
+  if (!rid) return
+  const rel = archive.readRels(slide.path).get(rid)
+  if (!rel || !isChartRelType(rel.type) || rel.targetMode === 'External') return
+  const path = resolveTarget(slide.path, rel.target)
+  // Legacy presentations can share one chart between slides, or even frames on the same slide.
+  const frameRef = new RegExp(`<(?:c|cx):chart\\b[^>]*\\br:id=["']${escapeRegex(rid)}["']`, 'g')
+  const sameSlide = slide.elements.reduce((n, item) => n + (item.anchor.originalXml.match(frameRef)?.length ?? 0), 0) > 1
+  const shared = sameSlide || opened.deck.slides.some(s =>
+    [...archive.readRels(s.path).values()].some(r =>
+      !(s.path === slide.path && r.id === rid) && r.targetMode !== 'External' && isChartRelType(r.type) &&
+      resolveTarget(s.path, r.target) === path))
+  if (!shared) return path
+  const copy = cloneChartPart(archive, path)
+  if (!copy) return
+  if (!sameSlide) return retargetRelationshipTarget(archive, slide.path, rid, copy) ? copy : undefined
+  const rp = relsPathFor(slide.path)
+  const rels = archive.readText(rp)
+  if (!rels || !rels.includes('</Relationships>')) return
+  const fresh = `rId${maxRelationshipIdNumber(rels) + 1}`
+  const tag = `<Relationship Id="${fresh}" Type="${escapeXmlAttr(rel.type)}" Target="${escapeXmlAttr(relTargetFromSlide(copy))}"/>`
+  archive.entries.set(rp, Buffer.from(rels.replace('</Relationships>', tag + '</Relationships>'), 'utf8'))
+  el.anchor.originalXml = xml.replace(frameRef, (match) => match.replace(rid, fresh))
+  slide.structureDirty = true
+  return copy
+}
+
 export function editChartElement(
   opened: OpenedPptx,
   slideIndex: number,
@@ -3057,20 +3107,8 @@ export function editChartElement(
 
   // Find the chart part path (looked up from the slide rels)
   const { archive } = opened
-  const relsPath = relsPathFor(slide.path)
-  const rels = archive.readText(relsPath)
-  if (!rels) return false
-
-  // Find the r:id in originalXml
-  const rIdInFrame = /r:id=["']([^"']+)["']/.exec(el.anchor.originalXml)
-  if (!rIdInFrame) return false
-  const rId = rIdInFrame[1]!
-
-  // Find the chart part path in the rels
-  const relRe = new RegExp(`Id=["']${escapeRegex(rId)}["'][^>]*Target=["']([^"']+)["']`)
-  const relMatch = relRe.exec(rels)
-  if (!relMatch) return false
-  const chartPath = resolveTarget(slide.path, relMatch[1]!)
+  const chartPath = writableChartPath(opened, slide, chartEl)
+  if (!chartPath) return false
 
   // Read existing chart data (used to fill unspecified fields)
   const existing = chartEl.chart
@@ -3789,10 +3827,10 @@ export function setGroupChildParagraphFormat(
 // ── Table row/column structure editing ──────────────────────────────────
 
 export type TableStructureOp =
-  | { kind: 'insert-row'; index: number; before?: boolean }
-  | { kind: 'delete-row'; index: number }
-  | { kind: 'insert-col'; index: number; before?: boolean }
-  | { kind: 'delete-col'; index: number }
+  | { kind: 'insert-row'; index: number; count?: number; before?: boolean }
+  | { kind: 'delete-row'; index: number; count?: number }
+  | { kind: 'insert-col'; index: number; count?: number; before?: boolean }
+  | { kind: 'delete-col'; index: number; count?: number }
 
 /** Row/column surgery is unsafe when the table has merged cells (gridSpan/rowSpan/hMerge/vMerge); refuse. */
 function tableHasMerges(xml: string): boolean {
@@ -3852,6 +3890,12 @@ export function editTableStructure(
   const gridCols = gridColSpans(xml)
   const nCols = gridCols.length
   if (!nRows || !nCols) return null
+  const count = op.count ?? 1
+  const length = op.kind.endsWith('-row') ? nRows : nCols
+  if (!Number.isSafeInteger(count) || count < 1 || count > length ||
+      !Number.isSafeInteger(op.index) || op.index < 0 || op.index >= length) return null
+  // No model mutation until every cell has been checked. One transaction, including range edits.
+  if (op.kind.startsWith('delete-') && (count === length || op.index + count > length)) return null
 
   if (op.kind === 'insert-row' || op.kind === 'delete-row') {
     const at = op.index
@@ -3860,14 +3904,17 @@ export function editTableStructure(
     const refXml = xml.slice(ref.start, ref.end)
     const rowH = Number(/<a:tr\s[^>]*\bh="(\d+)"/.exec(refXml)?.[1] ?? 0)
     if (op.kind === 'insert-row') {
-      const clone = clearTcText(refXml)
+      // Row identity belongs to the source only. A newly inserted row has no Office extension id yet.
+      const clone = clearTcText(refXml).replace(/<a16:rowId\b[^>]*\/>/g, '')
       const insertAt = op.before ? ref.start : ref.end
-      xml = xml.slice(0, insertAt) + clone + xml.slice(insertAt)
-      xml = bumpFrameExt(xml, 'cy', rowH)
+      xml = xml.slice(0, insertAt) + clone.repeat(count) + xml.slice(insertAt)
+      xml = bumpFrameExt(xml, 'cy', rowH * count)
     } else {
-      if (nRows <= 1) return null
-      xml = xml.slice(0, ref.start) + xml.slice(ref.end)
-      xml = bumpFrameExt(xml, 'cy', -rowH)
+      const removed = trSpans.slice(at, at + count)
+      const height = removed.reduce((sum, row) =>
+        sum + Number(/\bh="(\d+)"/.exec(xml.slice(row.start, row.end))?.[1] ?? 0), 0)
+      xml = xml.slice(0, ref.start) + xml.slice(removed[removed.length - 1]!.end)
+      xml = bumpFrameExt(xml, 'cy', -height)
     }
   } else {
     const at = op.index
@@ -3887,9 +3934,11 @@ export function editTableStructure(
       if (op.kind === 'insert-col') {
         const clone = clearTcText(trXml.slice(tc.start, tc.end))
         const insertAt = op.before ? tc.start : tc.end
-        newTr = trXml.slice(0, insertAt) + clone + trXml.slice(insertAt)
+        newTr = trXml.slice(0, insertAt) + clone.repeat(count) + trXml.slice(insertAt)
       } else {
-        newTr = trXml.slice(0, tc.start) + trXml.slice(tc.end)
+        const last = nthTagSpan(trXml, 'a:tc', at + count - 1)
+        if (!last) return null
+        newTr = trXml.slice(0, tc.start) + trXml.slice(last.end)
       }
       xml = xml.slice(0, tr.start) + newTr + xml.slice(tr.end)
     }
@@ -3899,11 +3948,13 @@ export function editTableStructure(
       // Fresh self-closing clone: copying the full span would duplicate the
       // reference column's a16:colId, which must stay unique per column
       const insertAt = op.before ? gc.start : gc.end
-      xml = xml.slice(0, insertAt) + `<a:gridCol w="${colW}"/>` + xml.slice(insertAt)
-      xml = bumpFrameExt(xml, 'cx', colW)
+      xml = xml.slice(0, insertAt) + `<a:gridCol w="${colW}"/>`.repeat(count) + xml.slice(insertAt)
+      xml = bumpFrameExt(xml, 'cx', colW * count)
     } else {
-      xml = xml.slice(0, gc.start) + xml.slice(gc.end)
-      xml = bumpFrameExt(xml, 'cx', -colW)
+      const columns = gridColSpans(xml).slice(at, at + count)
+      const width = columns.reduce((sum, col) => sum + Number(/\bw="(\d+)"/.exec(col.open)?.[1] ?? 0), 0)
+      xml = xml.slice(0, gc.start) + xml.slice(columns[columns.length - 1]!.end)
+      xml = bumpFrameExt(xml, 'cx', -width)
     }
   }
 
@@ -4331,6 +4382,7 @@ export function pasteElements(
   }
 
   // Land dependency parts the target deck is missing (all items at once, so shared media imports once)
+  const existing = new Set(archive.entries.keys())
   const bundledParts: Record<string, string> = {}
   const bundledCT: Record<string, string> = {}
   for (const item of items) {
@@ -4341,11 +4393,23 @@ export function pasteElements(
     ? importClipboardParts(archive, bundledParts, bundledCT)
     : null
 
+  const claimedCharts = new Set<string>()
+  const ownChartPart = (type: string, landed: string): string => {
+    if (!isChartRelType(type)) return landed
+    const target =
+      existing.has(landed) || claimedCharts.has(landed)
+        ? (cloneChartPart(archive, landed) ?? landed)
+        : landed
+    claimedCharts.add(target)
+    return target
+  }
+
   let nextId = nextCNvPrId(slide)
   const xmls = items.map((item) => {
     let xml = item.xml
     for (const rel of item.rels) {
-      const landed = rel.external ? rel.target : (pathMap?.get(rel.target) ?? rel.target)
+      const imported = rel.external ? rel.target : (pathMap?.get(rel.target) ?? rel.target)
+      const landed = rel.external ? imported : ownChartPart(rel.type, imported)
       const key = `${rel.type} ${landed}`
       let rid = byKey.get(key)
       if (!rid) {

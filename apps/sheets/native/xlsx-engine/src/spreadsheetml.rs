@@ -5,11 +5,12 @@
 //! unreadable container.
 //!
 //! Values, formulas, merges, column widths, hidden sheets, and named ranges are
-//! carried over. Styles are not: the source expresses them through a
+//! carried over; a column Excel would autofit to its numbers and dates is
+//! widened the same way (see `ColumnLayout`). Styles are not: the source expresses them through a
 //! workbook-wide `Style` table that this importer does not read, so a converted
 //! workbook shows its values in a default face rather than the original's.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
 use std::path::Path;
@@ -155,7 +156,7 @@ fn parse_worksheet(worksheet: Node) -> ParsedSheet {
         };
     };
 
-    let mut columns = Vec::new();
+    let mut layout = ColumnLayout::new(measure(table, "DefaultColumnWidth"));
     let mut next_column = 0u32;
     for column in table.children().filter(|node| is_element(*node, "Column")) {
         if let Some(index) = measure(column, "Index")
@@ -171,21 +172,14 @@ fn parse_worksheet(worksheet: Node) -> ParsedSheet {
             .saturating_add(1)
             .saturating_add(column_span)
             .min(MAX_COLUMN);
-
-        let width = measure(column, "Width").filter(|value| *value > 0.0);
-        let hidden = flag(column, "Hidden");
-        if width.is_none() && !hidden {
-            continue;
-        }
-        let width = width
-            .map(|value| format!(r#" width="{value}""#))
-            .unwrap_or_default();
-        let hidden = if hidden { r#" hidden="1""# } else { "" };
-        columns.push(format!(
-            r#"<col min="{}" max="{}"{width}{hidden}/>"#,
-            first + 1,
-            (first + column_span).min(MAX_COLUMN - 1) + 1
-        ));
+        layout.declare(
+            first,
+            (first + column_span).min(MAX_COLUMN - 1),
+            measure(column, "Width").filter(|value| *value > 0.0),
+            // AutoFitWidth defaults to true
+            attribute(column, "AutoFitWidth").is_none_or(is_truthy),
+            flag(column, "Hidden"),
+        );
     }
 
     let mut merges: Vec<String> = Vec::new();
@@ -235,6 +229,9 @@ fn parse_worksheet(worksheet: Node) -> ParsedSheet {
                 ));
             }
 
+            if let Some(extent) = autofit_extent_px(cell_node) {
+                layout.fit(column, extent);
+            }
             if let Some(xml) = cell_xml(index, column, cell_node) {
                 cells.push((column, xml));
             }
@@ -287,11 +284,7 @@ fn parse_worksheet(worksheet: Node) -> ParsedSheet {
         ));
     }
 
-    let columns_xml = if columns.is_empty() {
-        String::new()
-    } else {
-        format!("<cols>{}</cols>", columns.concat())
-    };
+    let columns_xml = layout.xml();
     let tail = if merges.is_empty() {
         String::new()
     } else {
@@ -317,6 +310,250 @@ fn parse_worksheet(worksheet: Node) -> ParsedSheet {
     ParsedSheet {
         xml: worksheet_document(&dimension, &columns_xml, &sheet_data, &tail),
         cells: count,
+    }
+}
+
+/// SpreadsheetML measures `Width` and `DefaultColumnWidth` in points, 48 when
+/// the table names none; an xlsx width counts digits of the workbook's default
+/// face, Calibri 11 for every workbook this importer writes: 7px at 96 dpi.
+const DIGIT_PX: f64 = 7.0;
+const PT_TO_PX: f64 = 96.0 / 72.0;
+const DEFAULT_COLUMN_PT: f64 = 48.0;
+/// The room a cell keeps around its text: Excel's autofit adds it to the text,
+/// and the General display only fits as many characters as the width leaves
+/// past it (`floor((px - 5) / digit)`).
+const CELL_PADDING_PX: f64 = 5.0;
+
+/// A `<Column>` the table declared, over the columns its `Span` covers.
+struct DeclaredColumn {
+    first: u32,
+    last: u32,
+    width_px: Option<f64>,
+    autofit: bool,
+    hidden: bool,
+}
+
+/// The column widths of one worksheet.
+///
+/// `ss:AutoFitWidth` (true unless set to 0) sizes a column to its numbers and
+/// dates, never to its text (XML Spreadsheet Reference). Excel for Mac,
+/// resaving probes: the column grows to show the value's whole General text
+/// and never shrinks below its width; every column of a table that declares
+/// no `<Column>` autofits, and so does one up to the last column a table
+/// declares, while a column past it keeps the default width.
+struct ColumnLayout {
+    default_px: f64,
+    custom_default: bool,
+    declared: Vec<DeclaredColumn>,
+    last_declared: Option<u32>,
+    extents: HashMap<u32, f64>,
+}
+
+impl ColumnLayout {
+    fn new(default_pt: Option<f64>) -> Self {
+        let custom = default_pt.filter(|value| *value > 0.0);
+        ColumnLayout {
+            default_px: custom.unwrap_or(DEFAULT_COLUMN_PT) * PT_TO_PX,
+            custom_default: custom.is_some(),
+            declared: Vec::new(),
+            last_declared: None,
+            extents: HashMap::new(),
+        }
+    }
+
+    fn declare(
+        &mut self,
+        first: u32,
+        last: u32,
+        width_pt: Option<f64>,
+        autofit: bool,
+        hidden: bool,
+    ) {
+        self.last_declared = Some(self.last_declared.map_or(last, |seen| seen.max(last)));
+        self.declared.push(DeclaredColumn {
+            first,
+            last,
+            width_px: width_pt.map(|points| points * PT_TO_PX),
+            autofit,
+            hidden,
+        });
+    }
+
+    /// Record a value that needs `px` of column to show whole.
+    fn fit(&mut self, column: u32, px: f64) {
+        let extent = self.extents.entry(column).or_insert(0.0);
+        if px > *extent {
+            *extent = px;
+        }
+    }
+
+    fn declaration(&self, column: u32) -> Option<&DeclaredColumn> {
+        self.declared
+            .iter()
+            .rev()
+            .find(|declared| declared.first <= column && column <= declared.last)
+    }
+
+    /// `<sheetFormatPr>` and `<cols>`, in the order the worksheet takes them.
+    fn xml(&self) -> String {
+        let mut entries: std::collections::BTreeMap<u32, (Option<f64>, bool)> =
+            std::collections::BTreeMap::new();
+        for declared in &self.declared {
+            if declared.width_px.is_none() && !declared.hidden {
+                continue;
+            }
+            for column in declared.first..=declared.last {
+                entries.insert(column, (declared.width_px, declared.hidden));
+            }
+        }
+        for (&column, &extent) in &self.extents {
+            let declared = self.declaration(column);
+            let autofits = match declared {
+                Some(declared) => declared.autofit,
+                None => self.last_declared.is_none_or(|last| column <= last),
+            };
+            let width = declared
+                .and_then(|declared| declared.width_px)
+                .unwrap_or(self.default_px);
+            if autofits && extent > width {
+                entries.insert(column, (Some(extent), declared.is_some_and(|d| d.hidden)));
+            }
+        }
+
+        let mut cols = String::new();
+        let mut run: Option<(u32, u32, (Option<f64>, bool))> = None;
+        let flush =
+            |cols: &mut String, (first, last, (width, hidden)): (u32, u32, (Option<f64>, bool))| {
+                let width = width
+                    .map(|px| format!(r#" width="{}""#, px_to_width(px)))
+                    .unwrap_or_default();
+                let hidden = if hidden { r#" hidden="1""# } else { "" };
+                cols.push_str(&format!(
+                    r#"<col min="{}" max="{}"{width}{hidden}/>"#,
+                    first + 1,
+                    last + 1
+                ));
+            };
+        for (column, value) in entries {
+            run = match run {
+                Some((first, last, current)) if last + 1 == column && current == value => {
+                    Some((first, column, current))
+                }
+                Some(done) => {
+                    flush(&mut cols, done);
+                    Some((column, column, value))
+                }
+                None => Some((column, column, value)),
+            };
+        }
+        if let Some(done) = run {
+            flush(&mut cols, done);
+        }
+        let format = if self.custom_default {
+            format!(
+                r#"<sheetFormatPr defaultColWidth="{}" defaultRowHeight="15"/>"#,
+                px_to_width(self.default_px)
+            )
+        } else {
+            String::new()
+        };
+        if cols.is_empty() {
+            format
+        } else {
+            format!("{format}<cols>{cols}</cols>")
+        }
+    }
+}
+
+/// An xlsx width (digits of the default face) holding `px`, rounded up to the
+/// 1/256 the format stores so the column never comes out a pixel short.
+fn px_to_width(px: f64) -> f64 {
+    (px / DIGIT_PX * 256.0).ceil() / 256.0
+}
+
+/// The column room a number or date cell needs to show whole, in pixels;
+/// `None` for a cell autofit does not measure (text, booleans, errors, blanks).
+fn autofit_extent_px(cell: Node) -> Option<f64> {
+    let data = cell.children().find(|child| is_element(*child, "Data"))?;
+    let text = text_content(data);
+    let shown = match attribute(data, "Type")? {
+        "Number" => general_display(text.trim().parse::<f64>().ok()?),
+        "DateTime" => date_display(text.trim())?,
+        _ => return None,
+    };
+    let glyphs: f64 = shown.chars().map(calibri_advance_px).sum();
+    let chars = shown.chars().count() as f64;
+    Some(
+        (glyphs + CELL_PADDING_PX)
+            .max(CELL_PADDING_PX + DIGIT_PX * chars)
+            .ceil(),
+    )
+}
+
+/// Calibri 11 advance widths at 96 dpi (hmtx / 2048 em), for the characters a
+/// General number or a default date is written with; a digit for the rest.
+fn calibri_advance_px(character: char) -> f64 {
+    match character {
+        '.' => 3.702,
+        ',' => 3.66,
+        'E' => 7.161,
+        '+' => 7.305,
+        '-' => 4.49,
+        '/' => 5.665,
+        ':' => 3.924,
+        ' ' => 3.316,
+        _ => 7.434,
+    }
+}
+
+/// Excel's General text for a number given all the room it wants: eleven
+/// characters besides the sign, an integer of up to eleven digits whole, and
+/// six significant digits in scientific notation from 1E+11 (Excel shows
+/// 2.71828E+15, -3.14159E+13, -2.5E+12).
+fn general_display(value: f64) -> String {
+    if !value.is_finite() {
+        return String::new();
+    }
+    let magnitude = value.abs();
+    if magnitude >= 1e11 || (magnitude != 0.0 && magnitude < 1e-9) {
+        let text = format!("{value:.5e}");
+        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+        let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+        let exponent: i32 = exponent.parse().unwrap_or(0);
+        let sign = if exponent < 0 { '-' } else { '+' };
+        return format!("{mantissa}E{sign}{:02}", exponent.abs());
+    }
+    let integer_digits = if magnitude < 1.0 {
+        1
+    } else {
+        magnitude.log10().floor() as usize + 1
+    };
+    let decimals = 10usize.saturating_sub(integer_digits);
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
+    }
+}
+
+/// The text of a `DateTime` in the two date styles this importer writes:
+/// `m/d/yyyy` for a whole day, `m/d/yy h:mm` with a time of day.
+fn date_display(text: &str) -> Option<String> {
+    let (date, time) = text.split_once('T').unwrap_or((text, ""));
+    let mut fields = date.split('-').map(|field| field.parse::<u32>().ok());
+    let (year, month, day) = (fields.next()??, fields.next()??, fields.next()??);
+    let mut clock = time.split(':').map(|field| field.parse::<f64>().ok());
+    let hours = clock.next().flatten().unwrap_or(0.0) as u32;
+    let minutes = clock.next().flatten().unwrap_or(0.0) as u32;
+    let seconds = clock.next().flatten().unwrap_or(0.0);
+    if hours == 0 && minutes == 0 && seconds == 0.0 {
+        Some(format!("{month}/{day}/{year}"))
+    } else {
+        Some(format!(
+            "{month}/{day}/{:02} {hours}:{minutes:02}",
+            year % 100
+        ))
     }
 }
 

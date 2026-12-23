@@ -157,6 +157,8 @@ export interface LocalTextEdit {
       (it is the save-time match key). The engine-side position rides in input.translate
       (pure moves) or the shifted input.origin (moved rebuild edits). */
   moveBy?: [number, number]
+  /** Pending paragraph width, independent of the original selection used for matching. */
+  boxWidth?: number
   /** The matched run drew nothing at commit time (the OCR bake layer's invisible
       form, from the draft's probe). Renderer metadata only: reopening the edit
       keeps offering the reveal toggle. Kept like cover/baseInk. */
@@ -187,6 +189,36 @@ export const shiftRect = (
   r: readonly [number, number, number, number],
   d: readonly [number, number],
 ): [number, number, number, number] => [r[0] + d[0], r[1] + d[1], r[2] + d[0], r[3] + d[1]]
+
+export function editDrawRect(te: LocalTextEdit): [number, number, number, number] {
+  const r = te.moveBy ? shiftRect(te.input.rect, te.moveBy) : te.input.rect
+  return te.boxWidth === undefined ? r : [r[0], r[1], r[0] + te.boxWidth, r[3]]
+}
+
+export function resizedBlockRect(te: LocalTextEdit): [number, number, number, number] | undefined {
+  if (te.boxWidth === undefined || !te.input.origin) return
+  const r = editDrawRect(te)
+  const size = te.input.newFontSize ?? te.input.fontSize
+  const lead = te.input.lineLeading ?? size * 1.2
+  const last = te.input.origin[1] - (te.input.newText.split('\n').length - 1) * lead
+  return [r[0], last - size * 0.2, r[2], r[3]]
+}
+
+export function overlapsAnotherBlock(edit: LocalTextEdit, self: TextBlock, blocks?: TextBlock[]): boolean {
+  const box = resizedBlockRect(edit) ?? editDrawRect(edit)
+  return !!blocks?.some(other => other !== self && blockRectKey(other.rect) !== blockRectKey(self.rect)
+    && Math.min(box[2], other.rect[2]) - Math.max(box[0], other.rect[0]) > 1
+    && Math.min(box[3], other.rect[3]) - Math.max(box[1], other.rect[1]) > 1)
+}
+
+/** Clamp in PDF points before rewrapping. The opposite edge stays fixed. */
+export function resizedBlockEdges(left: number, right: number, side: 'l' | 'r', dx: number,
+  fontSize: number, pageLeft: number, pageRight: number): [number, number] {
+  const min = Math.min(right - left, Math.max(fontSize * 3, 12))
+  return side === 'l'
+    ? [Math.max(Math.min(pageLeft, left), Math.min(right - min, left + dx)), right]
+    : [left, Math.min(Math.max(pageRight, right), Math.max(left + min, right + dx))]
+}
 
 /** Pure move of an untouched block: the engine translates the original text objects
     as-is (fonts/kerning/leading survive byte-identical); newText keeps the document's
@@ -400,7 +432,7 @@ export const textEditPreviewParts = (
   const style: CSSProperties = {
     // A moved block previews at its new position; input.rect stays at the original
     // (it is the save-time match key, and the cover below must hide the original ink)
-    ...pdfRectToCss(geom, te.moveBy ? shiftRect(te.input.rect, te.moveBy) : te.input.rect, scale),
+    ...pdfRectToCss(geom, editDrawRect(te), scale),
     fontSize: fs,
     ...(te.input.lineLeading ? { lineHeight: `${leadPx}px` } : {}),
     ...paperCss(erased, te.paper),
@@ -570,16 +602,26 @@ export interface TextDraft {
   moveBy?: [number, number]
 }
 
+function withoutBoxWidth({ boxWidth: _width, ...rest }: LocalTextEdit): LocalTextEdit {
+  return rest
+}
+
 /** Fold a floating-editor draft into the pending-edit list; null = nothing changed,
     'overflow' = a block reflow would spill onto occupied space below (not merged —
-    the caller notifies and keeps the draft). `pageBlocks` carries the neighbors the
-    overflow guard measures against; `newId` mints pending-edit ids. */
+    the caller notifies and keeps the draft). With `onOverflow` such a reflow is
+    merged anyway, the box growing over what sits below, and `onOverflow` is called
+    so the caller can say so. `pageBlocks` carries the neighbors the overflow guard
+    measures against; `newId` mints pending-edit ids. */
 export function mergeTextDraft(
   edits: LocalTextEdit[],
   d: TextDraft,
-  ctx: { pageBlocks: Map<number, TextBlock[]>; newId: () => string },
+  ctx: { pageBlocks: Map<number, TextBlock[]>; newId: () => string; onOverflow?: () => void },
 ): LocalTextEdit[] | null | 'overflow' {
   const existing = d.editId ? edits.find((e) => e.id === d.editId) : undefined
+  const originalWidth = d.rect[2] - d.rect[0]
+  const widthChanged = !!d.block && Math.abs(d.block.widthPt - (existing?.boxWidth ?? originalWidth)) > 0.01
+  const resized = !!d.block && Math.abs(d.block.widthPt - originalWidth) > 0.01
+  const width = resized ? { boxWidth: d.block!.widthPt } : {}
   // Block drafts commit their reflowed form: greedy-wrap each paragraph to the
   // block width in the same face/size the editor previews with, and anchor the
   // rebuilt lines at the block corner with the block's original leading
@@ -655,6 +697,7 @@ export function mergeTextDraft(
   // fold-seeded styles of those edits are not a change either; the eye state
   // the fold seeded is not one — only a toggle past it is)
   if (
+    !widthChanged &&
     d.foldBase !== undefined &&
     d.value === d.foldBase &&
     d.size === undefined &&
@@ -672,6 +715,7 @@ export function mergeTextDraft(
   // The eye toggle is a change in itself: reveal is the invisible -> visible edit,
   // and comparing it away would swallow a pure reveal (fresh draft or reopened)
   if (
+    !widthChanged &&
     cmpValue === prevValue &&
     d.size === prevSize &&
     d.color === prevColor &&
@@ -689,6 +733,7 @@ export function mergeTextDraft(
   // reproduce), and "unchanged text" must not read as "revert" below — that
   // would silently delete the pending move
   if (
+    !widthChanged &&
     existing?.input.translate &&
     d.value === d.oldText &&
     d.size === undefined &&
@@ -705,6 +750,7 @@ export function mergeTextDraft(
     return dropFolded(edits).map((e) => (e.id === existing.id ? { ...e, input } : e))
   }
   if (
+    !resized && !(widthChanged && existing?.moveBy) &&
     d.value === d.oldText &&
     d.size === undefined &&
     d.color === undefined &&
@@ -718,7 +764,10 @@ export function mergeTextDraft(
     // reveal is itself a change: invisible -> visible is the edit.
     return dropFolded(edits.filter((e) => e.id !== d.editId))
   }
-  if (overflowed) return 'overflow'
+  if (overflowed) {
+    if (!ctx.onOverflow) return 'overflow'
+    ctx.onOverflow()
+  }
   const input: TextEditInput = {
     pageIndex: d.origIdx,
     rect: d.rect,
@@ -742,7 +791,8 @@ export function mergeTextDraft(
     ? dropFolded(edits).map((e) =>
         e.id === d.editId
           ? {
-              ...e,
+              ...withoutBoxWidth(e),
+              ...width,
               input,
               cover: d.cover ?? e.cover,
               baseInk: d.seedInk ?? e.baseInk,
@@ -756,6 +806,7 @@ export function mergeTextDraft(
         ...edits,
         {
           id: ctx.newId(),
+          ...width,
           input,
           cover: d.cover,
           baseInk: d.seedInk,

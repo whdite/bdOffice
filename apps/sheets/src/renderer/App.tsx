@@ -1,9 +1,13 @@
+import { createOfficeWorkflowSkill } from '@genoffice/agent-core/office-workflows'
+import { EditorFileActions } from '@genoffice/ui/editor-actions'
+import { installGraphemeDelete } from './delete-grapheme'
 import { createEditorSaveSkill } from '@genoffice/agent-core'
 import { useManagedChatActivation, managedChatRows } from '@genoffice/ui'
 import { createChatPersistence, restoreChatContext } from '@genoffice/project-store/browser'
 import { hasPendingUndoCarry } from './undo-carry'
 import { documentCommandError } from '../../../shell/src/shared/document-tool-contracts'
 import { focusWorksheet } from './sheet-focus'
+import { SHEET_ZOOM_BASE, clampZoomPercent, percentFromRatio, ratioFromPercent } from './zoom-range'
 import {
   activateFormulaClosure,
   applyDefinedNames,
@@ -94,6 +98,7 @@ import {
   CellValueType,
   getNumfmtParseValueFilter,
   BooleanNumber,
+  ICommandService,
   InterceptorEffectEnum,
   isRealNum,
   IUndoRedoService,
@@ -453,7 +458,11 @@ import { installVertAlignRender } from './vert-align-render'
 import { installMultiRowAutofit } from './autofit-multi-row'
 import { registerExcelJumpNav } from './excel-jump-nav'
 import { registerEditorWordJump } from './editor-word-jump'
-import { registerExcelShortcuts } from './excel-shortcuts'
+import {
+  registerExcelShortcuts,
+  SELECT_SHEET_END_ID,
+  SELECT_SHEET_HOME_ID,
+} from './excel-shortcuts'
 import { InsertDeleteCellsDialog } from './InsertDeleteCellsDialog'
 import { runCellsChoice } from './insert-delete-cells'
 import type { CellsMode } from './insert-delete-cells'
@@ -500,6 +509,7 @@ import { installExcel365Functions } from './excel-365-functions'
 import { installFormulaLocaleCoercion } from './formula-locale-coercion'
 import { installCriteriaCompareCacheFix } from './criteria-compare-cache'
 import { installRateFallback } from './rate-function'
+import { installLookupArrayVectorFix } from './lookup-vector'
 import {
   handleRibbonCommand as handleRibbonCommandImpl,
   type RibbonCommandContext,
@@ -1108,6 +1118,11 @@ export function App({
     return commitActiveCellEditor(editor).catch(() => false)
   }, [])
   const refreshSelectionFormatRef = useRef<() => void>(() => {})
+  /// Every zoom entry point (Ctrl+wheel, the status-bar slider, the +/- buttons)
+  /// goes through the one function the grid installs, so all of them keep
+  /// working while a cell is being edited. It takes the percent the user sees
+  /// (zoom-range.ts).
+  const applyZoomRef = useRef<(percent: number) => void>(() => {})
   const chartEditRef = useRef<(chartPath: string, edit: ChartEditData) => void>(() => {})
   const chartVectorRef = useRef<(chartPath: string, range: string) => Promise<ChartVectorRead>>(
     () => Promise.reject(new Error('Workbook not ready.')),
@@ -1708,6 +1723,7 @@ export function App({
       runTimeoutError: () => t('aiTimeoutError'),
       skill: composeSkills('sheets+files', '', [
         createEditorSaveSkill(),
+        createOfficeWorkflowSkill('sheets', availableAttachments),
         createWorkbookSkill(sheetsSkillDeps()),
         createFilesSkill(availableAttachments),
         createMergeSkill({
@@ -2006,6 +2022,13 @@ export function App({
 
   async function handleAddPastedImage(data: ArrayBuffer, ext: string): Promise<void> {
     mergeAttachments(await window.desktopApi.addPastedImage(data, ext))
+  }
+
+  /** Files handed over with a request join the composer first, so the send that follows consumes them like picked ones. */
+  function handleAttach(files: readonly AttachmentMeta[]): void {
+    const seen = new Set(attachmentsRef.current.map((a) => a.path))
+    attachmentsRef.current = [...attachmentsRef.current, ...files.filter((a) => !seen.has(a.path))]
+    setAttachments(attachmentsRef.current)
   }
 
   function handleRemoveAttachment(path: string): void {
@@ -2450,6 +2473,23 @@ export function App({
     // Univer places the open cell editor once; keep it on its cell while the
     // grid scrolls (the bridge refresh is a no-op when no editor is open)
     const editorScrollFollow = installEditorScrollFollow(runtime)
+    const graphemeDeleteDisposable = installGraphemeDelete(runtime)
+    const applyZoom = (percent: number): void => {
+      const workbook = runtime.univerAPI.getActiveWorkbook()
+      const sheet = workbook?.getActiveSheet()
+      if (!workbook || !sheet) return
+      void runtime.univer
+        .__getInjector()
+        .get(ICommandService)
+        .executeCommand(SET_ZOOM_OPERATION, {
+          unitId: workbook.getId(),
+          subUnitId: sheet.getSheetId(),
+          zoomRatio: ratioFromPercent(percent),
+        })
+      setZoomPercent(clampZoomPercent(percent))
+      editorScrollFollow.refresh()
+    }
+    applyZoomRef.current = applyZoom
     // Load-time wrap-row measures queue until Univer's auto-height
     // interceptor exists (lifecycle Rendered).
     const wrapMeasureDisposable = installWrapMeasureLifecycle(runtime)
@@ -2605,6 +2645,9 @@ export function App({
     })
     // RATE converges near -100% via bisection instead of erroring.
     const rateFallbackDisposable = installRateFallback(runtime)
+    // LOOKUP over a 2-D lookup_vector still answers from result_vector, the
+    // way Excel reduces the range, instead of the engine's array form.
+    const lookupVectorDisposable = installLookupArrayVectorFix(runtime)
     // MINIFS/MAXIFS over zero matching cells return 0, not blank.
     const ifsEmptySetDisposable = installIfsEmptySetFix(runtime)
     // GROUPBY/PIVOTBY with Excel's bare-function argument shape.
@@ -2817,7 +2860,7 @@ export function App({
       runtime.univerAPI.Event.SheetZoomChanged,
       ({ worksheet }) => {
         setAiSelectionAskAnchor(null)
-        setZoomPercent(Math.round(worksheet.getZoom() * 100))
+        setZoomPercent(percentFromRatio(worksheet.getZoom()))
       },
     )
     // In-cell editor open/closed, read by the AutoSave tick: saving reloads
@@ -2864,7 +2907,7 @@ export function App({
         // formula view is per-sheet (sheetView/@showFormulas)
         applyShowFormulasView(runtime, lazyWorkbookRef.current, activeSheet.getSheetId())
         // zoom is per-sheet state; echo the new sheet's level
-        setZoomPercent(Math.round(activeSheet.getZoom() * 100))
+        setZoomPercent(percentFromRatio(activeSheet.getZoom()))
         refreshSelectionFormatRef.current()
         visualViewportKeyRef.current = ''
         if (!lazyWorkbookRef.current) {
@@ -3050,6 +3093,15 @@ export function App({
                 pendingCopySource = undefined
               } else {
                 recordSheetInsert(state.editJournal, id, name)
+                // a new sheet starts at Univer's own 1.0, not at what 100% draws
+                // at on this platform (zoom-range.ts): it would show larger than
+                // the workbook's other sheets
+                if (SHEET_ZOOM_BASE !== 1) {
+                  setTimeout(() => {
+                    const added = runtime.univerAPI.getActiveWorkbook()?.getSheetBySheetId(id)
+                    if (added && added.getZoom() === 1) added.zoom(ratioFromPercent(100))
+                  }, 0)
+                }
               }
             }
           } else if (event.id === 'sheet.mutation.remove-sheet') {
@@ -3151,9 +3203,10 @@ export function App({
             autoHeightInfo?: number | Record<number, number>
           }
           const uniform = axisAttr.axis === 'row' ? attrParams.rowHeight : attrParams.colWidth
+          // a row of no pixels saves as one pixel: the save refuses a size of 0
           const toFileSize = (pixels: number): number =>
             axisAttr.axis === 'row'
-              ? Math.round(pixels * 0.75 * 100) / 100
+              ? Math.max(Math.round(pixels * 0.75 * 100) / 100, 0.75)
               : pixelsToCharacterWidth(pixels)
           for (const range of attrParams.ranges ?? []) {
             const start = axisAttr.axis === 'row' ? range.startRow : range.startColumn
@@ -3182,8 +3235,26 @@ export function App({
                   })
                 }
               } else if (info && typeof info === 'object') {
+                const rows = runtime.univerAPI
+                  .getActiveWorkbook()
+                  ?.getSheetBySheetId(params.subUnitId)
+                  ?.getSheet()
+                  .getRowManager()
                 for (let line = start; line <= end; line += 1) {
-                  if (info[line] !== 1) continue
+                  if (info[line] === 0) {
+                    // Undoing an auto-fit turns auto off again and sends no
+                    // height: the row shows its own height once more, so that
+                    // is what the save writes, not the fit it replaces.
+                    const pixels = rows?.getRow(line)?.h
+                    recordStructuralOp(state.editJournal, params.subUnitId, {
+                      kind: sizeKind,
+                      start: line,
+                      end: line,
+                      size: typeof pixels === 'number' && pixels > 0 ? toFileSize(pixels) : null,
+                    })
+                    continue
+                  }
+                  // An undo restores "never set", which is auto as well.
                   recordStructuralOp(state.editJournal, params.subUnitId, {
                     kind: sizeKind,
                     start: line,
@@ -3335,7 +3406,8 @@ export function App({
             !isSheetRemoved(state.editJournal, zoom.subUnitId)
           ) {
             recordPageSetup(state.editJournal, zoom.subUnitId, {
-              zoomScale: Math.min(400, Math.max(10, Math.round(zoom.zoomRatio * 100))),
+              // the percent the user sees, which is Excel's (zoom-range.ts)
+              zoomScale: percentFromRatio(zoom.zoomRatio),
             })
             setPendingEdits(journalSize(state.editJournal))
           }
@@ -3495,6 +3567,13 @@ export function App({
         if (merge) {
           for (const range of params.ranges ?? []) {
             if (range.endRow < range.startRow || range.endColumn < range.startColumn) continue
+            if (
+              merge === 'merge-cells' &&
+              range.endRow === range.startRow &&
+              range.endColumn === range.startColumn
+            ) {
+              continue
+            }
             recordStructuralOp(state.editJournal, params.subUnitId, {
               kind: merge,
               range: {
@@ -3984,10 +4063,16 @@ export function App({
     const disposeWheelZoom = gridHost
       ? installWheelZoomSteps(gridHost, {
           isCellEditing: () => editingCellRef.current,
-          getZoom: () => runtime.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getZoom(),
-          setZoom: (zoom) => {
-            runtime.univerAPI.getActiveWorkbook()?.getActiveSheet()?.zoom(zoom)
+          // the steps run on the percent the user sees (zoom-range.ts), not
+          // rounded, so a continuous pinch keeps its fraction of a percent
+          getZoom: () => {
+            const ratio = runtime.univerAPI.getActiveWorkbook()?.getActiveSheet()?.getZoom()
+            return ratio === undefined ? undefined : ratio / SHEET_ZOOM_BASE
           },
+          setZoom: (zoom) => applyZoom(zoom * 100),
+          // Univer's own pinch stops at the ratio limits of its facade, 0.1-4:
+          // 10-400% only where 100% draws at 1.0
+          continuousZoom: SHEET_ZOOM_BASE !== 1,
         })
       : () => undefined
     let selectionAskRaf: number | null = null
@@ -4138,6 +4223,8 @@ export function App({
       findRevealDispose()
       gridGrowthDispose()
       canvasResizeDispose()
+      graphemeDeleteDisposable.dispose()
+      applyZoomRef.current = () => {}
       editorScrollFollow.dispose()
       wrapMeasureDisposable.dispose()
       prefersDark.removeEventListener('change', applyUniverDark)
@@ -4157,6 +4244,7 @@ export function App({
       numberFormatFixDisposable.dispose()
       cellFilenameDisposable.dispose()
       rateFallbackDisposable.dispose()
+      lookupVectorDisposable.dispose()
       ifsEmptySetDisposable.dispose()
       excel365AggregatorsDisposable.dispose()
       excel365Disposable.dispose()
@@ -4631,15 +4719,25 @@ export function App({
     ops: readonly WorkbookOperation[],
     successMessage?: string | null,
   ): Promise<ApplyOutcome> {
+    return runUiOpSteps([() => ops], successMessage)
+  }
+
+  /** Each step's ops are planned once the steps before it have applied; all of them are one undo step. */
+  function runUiOpSteps(
+    steps: ReadonlyArray<() => readonly WorkbookOperation[]>,
+    successMessage?: string | null,
+    batch: readonly WorkbookOperation[] = [],
+  ): Promise<ApplyOutcome> {
     const runtime = univerRef.current
     const state = lazyWorkbookRef.current
     const workbook = runtime?.univerAPI.getActiveWorkbook()
     if (!runtime || !state || !workbook) {
       return Promise.resolve({ ok: false, reason: t('appNoWorkbookOpen') })
     }
+    const plans = steps.map((step) => () => planFromOps(step(), workbook, 'ribbon'))
     let plan: ChangePlan
     try {
-      plan = planFromOps(ops, workbook, 'ribbon')
+      plan = plans[0]!()
     } catch (error: unknown) {
       const reason = error instanceof Error ? error.message : t('appApplyTxFailed')
       setMessage(reason)
@@ -4648,6 +4746,7 @@ export function App({
     return applyChangePlan(plan, opExecutorContext(runtime, workbook, state), {
       userFacing: true,
       ...(successMessage === undefined ? {} : { successMessage }),
+      then: { ops: batch, plans: plans.slice(1) },
       // The apply queues behind in-flight applies; the file may be closed or
       // replaced meanwhile — drop the click silently rather than mutate the
       // wrong workbook.
@@ -4836,6 +4935,7 @@ export function App({
       chartEditRef,
       shapeEditRef,
       refreshSelectionFormatRef,
+      applyZoom: (percent) => applyZoomRef.current(percent),
       selectedVisual,
       selectedChart,
       setMessage,
@@ -5334,9 +5434,20 @@ export function App({
     }
     const cellCounts = workbookCellCounts(selected.sheets)
     const progressive = selected.sheets.some((sheet) => sheet.progressive)
+    // `<calcPr fullCalcOnLoad="1"/>`: the file declares its cached formula
+    // results stale, so the engine has to hold the formulas to show the numbers
+    // the file means — otherwise the session displays the caches the file just
+    // called out of date. The recalculation budget still applies.
+    const recalcOnLoad =
+      selected.fullCalcOnLoad === true &&
+      !recalcOverBudgetAtOpen(selected.fileBytes, cellCounts.gridCells)
     let initialViewportReady = false
     function scheduleProgressiveFullLoad(): void {
-      if (!initialViewportReady || !progressiveFullLoadMode(state.file.sheets)) return
+      if (
+        !initialViewportReady ||
+        !progressiveFullLoadMode(state.file.sheets, state.file.fullCalcOnLoad === true)
+      )
+        return
       const load = (): void => {
         const runtime = univerRef.current
         if (!runtime || lazyWorkbookRef.current !== state || state.flags.preloadComplete) return
@@ -5447,7 +5558,7 @@ export function App({
       showFormulaSheets: new Set(
         selected.sheets.filter((sheet) => sheet.showFormulas).map((sheet) => sheet.id),
       ),
-      formulaMode: !progressive && opensInFormulaMode(cellCounts),
+      formulaMode: !progressive && opensInFormulaMode(cellCounts, recalcOnLoad),
       editJournal: createEditJournal(),
       flags: { preloadComplete: false, preloadRunning: false },
       closure: {
@@ -5723,7 +5834,7 @@ export function App({
         // apply the opening sheet's formula view (sheetView/@showFormulas)
         applyShowFormulasView(runtime, state, worksheet.getSheetId())
         setActiveSheetId(worksheet.getSheetId())
-        if (progressive) setZoomPercent(Math.round(worksheet.getZoom() * 100))
+        if (progressive) setZoomPercent(percentFromRatio(worksheet.getZoom()))
         syncProgressivePreview(worksheet.getSheetId())
         queueVisualInstall(
           runtime,
@@ -6516,7 +6627,7 @@ export function App({
         /* the address is malformed, or the workbook closed mid-jump */
       }
     },
-    applyOps: async (ops, dryRun) => {
+    applyOps: async (steps, dryRun, batch) => {
       const runtime = univerRef.current
       const state = lazyWorkbookRef.current
       const workbook = runtime?.univerAPI.getActiveWorkbook()
@@ -6525,7 +6636,7 @@ export function App({
       }
       if (dryRun) {
         try {
-          const plan = planFromOps(ops, workbook, 'mcp')
+          const plan = planFromOps(steps[0]!(), workbook, 'mcp')
           return {
             ok: true,
             dryRun: true,
@@ -6541,7 +6652,16 @@ export function App({
           return { ok: false, reason: error instanceof Error ? error.message : String(error) }
         }
       }
-      const outcome = await runUiOps(ops)
+      const ops: WorkbookOperation[] = []
+      const outcome = await runUiOpSteps(
+        steps.map((step) => () => {
+          const next = step()
+          ops.push(...next)
+          return next
+        }),
+        undefined,
+        batch,
+      )
       if (!outcome.ok) return outcome
       // A formula's text lands synchronously but its result is computed
       // asynchronously, so an immediate read of the cells this batch targeted
@@ -6570,8 +6690,11 @@ export function App({
       readCells: (addresses, sheetId) => handlers.current?.readCells(addresses, sheetId) ?? {},
       sheets: () => handlers.current?.sheets() ?? [],
       focusSheet: (sheetId, address) => handlers.current?.focusSheet(sheetId, address),
-      applyOps: async (ops, dryRun) =>
-        (await handlers.current?.applyOps(ops, dryRun)) ?? { ok: false, reason: 'not ready' },
+      applyOps: async (steps, dryRun, batch) =>
+        (await handlers.current?.applyOps(steps, dryRun, batch)) ?? {
+          ok: false,
+          reason: 'not ready',
+        },
       saveTo: async (path, overwrite) =>
         (await handlers.current?.saveTo(path, overwrite)) ?? {
           ok: false,
@@ -6864,6 +6987,16 @@ export function App({
           onClose={() => setChartDialog(null)}
         />
       )}
+      <EditorFileActions kind="sheets" documentKey={workbookFile?.csvPath ?? workbookFile?.path ?? null} dirty={pendingEdits>0||!!workbookFile?.unsavedNew}
+        onSave={async()=>(await handleSave('save')).ok}
+        sheetContext={(row)=>{
+          const book=univerRef.current?.univerAPI.getActiveWorkbook()
+          const sheet=book?.getActiveSheet()
+          const column=book?.getActiveRange()?.getColumn()
+          if(!sheet)return {}
+          const group=column===undefined?'':String(sheet.getRange(row-1,column,1,1).getDisplayValue()??'').trim()
+          return {sheet:sheet.getSheetName(),group}
+        }} />
       <ExcelShell
         openingWorkbook={openingWorkbook}
         prompt={prompt}

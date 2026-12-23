@@ -135,6 +135,7 @@ import {
   reparseDeck,
   savePptx,
   savePptxToFile,
+  saveTemplateToFile,
   commitSaved,
   builtinLayoutInfos,
   ensureBuiltinLayout,
@@ -301,6 +302,7 @@ import {
   scheduleHistoryNotify,
   setActiveSlidesWebContents,
   sessions,
+  viewerWcIds,
   showChrome,
   takeSnapshot,
   windowRefs,
@@ -3396,6 +3398,7 @@ export function registerSlidesIpc(): void {
           target: { slide: op.slideIndex, el: op.sourceId },
           kind: op.kind,
           index: op.index,
+          ...(op.count !== undefined ? { count: op.count } : {}),
           ...(op.before ? { before: true } : {}),
         },
       ],
@@ -4835,6 +4838,34 @@ export function registerSlidesIpc(): void {
         path: session.path,
         slides: buildAllRenderSlides(session.opened, session.fitWidthPx),
       }
+    } catch (err) {
+      return { ok: false, error: String(err) }
+    }
+  })
+
+  ipcMain.handle('slides:export-template', async (event) => {
+    const session = sessions.get(event.sender.id)
+    if (!session || viewerWcIds.has(event.sender.id)) return { ok: false, error: 'No editable presentation' }
+    const opened = session.opened
+    const original = session.path || session.importedFrom || ''
+    const name = original ? basename(original).replace(/\.[^.]*$/, '') : 'Presentation'
+    const location = original ? join(dirname(original), name + '.potx') : name + '.potx'
+    const target = await showSaveDialogWithMemory(dialog, dialogParent(), {
+      defaultPath: location,
+      filters: [{ name: 'PowerPoint Template', extensions: ['potx'] }],
+    }, getDraftsDir())
+    if (target.canceled || !target.filePath) return { ok: false }
+    const path = target.filePath
+    if (event.sender.isDestroyed() || sessions.get(event.sender.id)?.opened !== opened)
+      return { ok: false, error: 'Presentation changed while choosing a file' }
+    if (!/\.potx$/i.test(path) || [session.path, session.importedFrom].some(
+      source => source && resolve(source).toLowerCase() === resolve(path).toLowerCase(),
+    )) return { ok: false, error: 'Choose a separate .potx file' }
+    try {
+      await atomicWriteVia(path, async tmp => {
+        await saveTemplateToFile(opened, tmp)
+      })
+      return { ok: true, path }
     } catch (err) {
       return { ok: false, error: String(err) }
     }

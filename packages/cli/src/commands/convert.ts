@@ -1,3 +1,4 @@
+import { convertOfficeImport } from '@genoffice/file-parse/import-file'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, extname, join } from 'node:path'
@@ -192,6 +193,12 @@ async function run(
     } finally {
       rmSync(dir, { recursive: true, force: true, maxRetries: 3 })
     }
+  }
+  if (isWpsFormat(from)) {
+    if (extension(output) !== WPS_INTERCHANGE[from] || to !== WPS_INTERCHANGE[from])
+      throw new CliError(EXIT.usage, 'Choose the matching Office extension.')
+    const converted = await convertOfficeImport(input, { workbook: convertLegacyWorkbook })
+    return { bytes: converted.bytes, detail: { via: 'wps-import', warnings: converted.warnings, originalPreserved: true } }
   }
   const password = flagString(args, 'password')
   if (from === 'pdf' && (to === 'md' || to === 'html')) {

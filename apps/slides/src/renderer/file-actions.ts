@@ -20,19 +20,9 @@ import {
 import { t } from './i18n/locale'
 import { showToast } from './components/toast-bus'
 
-/**
- * If a text box/table is still being edited on ⌘S/close-save, blur first so the
- * overlay commits (blur→commitEdit), and save only after the commit lands —
- * otherwise we save pre-edit content and get a dirty-close prompt again.
- */
-export async function flushActiveEdit(ctx: ActionCtx): Promise<void> {
-  const active = document.activeElement as HTMLElement | null
-  if (!active?.isContentEditable) return
-  active.blur()
-  for (let i = 0; i < 40 && ctx.editingActiveRef.current; i++) {
-    await new Promise((r) => setTimeout(r, 50))
-  }
-}
+import { flushActiveEdit } from './flush-active-edit'
+export { flushActiveEdit } from './flush-active-edit'
+
 
 /**
  * After save, the main process reopens the file with all-new element ids: swap
@@ -182,6 +172,22 @@ export async function saveAsWithName(getCtx: () => ActionCtx, name: string | nul
       ctx.setStatus(failed)
       showToast(failed, 'error')
     }
+  })
+}
+
+export async function exportTemplate(getCtx: () => ActionCtx): Promise<void> {
+  await runSerialized(async () => {
+    const ctx = getCtx()
+    await flushActiveEdit(ctx)
+    await ctx.flushNotes()
+    const result = await window.slidesApi.exportTemplate()
+    if (!result.ok && !result.error) return
+    const text = result.ok
+      ? t('appStatusSavedAs') + ' ' + (result.path ?? '')
+      : t('appStatusSaveFailed', { error: shortFileError(result.error ?? 'POTX') })
+    ctx.setStatus(text)
+    if (result.ok) showToast(text)
+    else showToast(text, 'error')
   })
 }
 

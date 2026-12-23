@@ -1,3 +1,4 @@
+import { MobileInbox, type MobileFile } from './attachments'
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { fileCapability } from '@genoffice/file-parse/file-types'
 import { inspectImageFile } from '@genoffice/file-parse/image-file'
@@ -38,12 +39,16 @@ export interface MobileHostDependencies {
   session(id: string): ManagedSessionMeta
   history(id: string): Promise<{ messages: Array<{ role: string; text?: string }>; cursor: number }>
   events(id: string): Promise<WorkspaceAgentEvent[]>
+  displayCursor?(id: string): Promise<number | null>
+  taskRevision?(id: string): string
   send(
     actor: SessionActor,
     id: string,
     requestId: string,
     text: string,
+    attachments?: MobileFile[],
   ): Promise<{ taskId: string; duplicate: boolean }>
+  fileUploads?: boolean
   tasks(id: string): AssistantTaskView[]
   results(id: string): Promise<PortableResults | undefined>
   receipt?(
@@ -151,6 +156,16 @@ export class MobileDevHost {
   private attempts: number[] = []
   private credentials = new Map<string, Credential>()
   private artifacts = new Map<string, CachedArtifact>()
+  // Loopback development hosts have no identity store. Their acknowledgements
+  // belong to this host lifetime and are still isolated per paired device.
+  private readonly temporaryReads = new Set<string>()
+  private isRead(deviceId: string, noticeId: string) {
+    return (
+      this.identities?.acknowledged(deviceId, noticeId) ??
+      this.temporaryReads.has(JSON.stringify([deviceId, noticeId]))
+    )
+  }
+  private readonly inbox: MobileInbox
   private submissions = new Map<
     string,
     { text: string; result: Promise<{ taskId: string; duplicate: boolean }> }
@@ -169,6 +184,7 @@ export class MobileDevHost {
       /[\x00-\x20\x7f]/.test(pairingCode)
     )
       throw new Error('Mobile development gateway requires a valid pairing code.')
+    this.inbox = new MobileInbox(now)
     this.codeDigest = createHash('sha256').update(pairingCode).digest()
     this.issuedAt = now()
   }
@@ -265,6 +281,8 @@ export class MobileDevHost {
     this.server = undefined
     this.credentials.clear()
     this.artifacts.clear()
+    this.temporaryReads.clear()
+    this.inbox.clear()
     this.submissions.clear()
     if (server) {
       server.closeAllConnections()
@@ -563,6 +581,14 @@ export class MobileDevHost {
                 return {
                   ...meta,
                   canSend: meta.kind !== 'file',
+                  running: tasks.some((row) =>
+                    ['queued', 'preparing', 'running', 'verifying'].includes(row.state),
+                  ),
+                  unread: tasks.some(
+                    (row) =>
+                      ['completed', 'failed', 'waiting_user', 'interrupted'].includes(row.state) &&
+                      !this.isRead(actor.deviceId, `${row.id}:${row.revision}`),
+                  ),
                   preview: tasks[0]?.title.slice(0, 100),
                   attention: task
                     ? { taskId: task.id, title: task.title, state: task.state }
@@ -587,6 +613,7 @@ export class MobileDevHost {
           'capabilities',
           'messages.history',
           'messages.send',
+          'attachments.put',
           'messages.receipt',
           'events.poll',
           'tasks.list',
@@ -609,6 +636,8 @@ export class MobileDevHost {
           protocol: 'bigdog.session.v1',
           development: true,
           events: 'poll',
+          incrementalHistory: true,
+          changeProbe: !!this.dependencies.displayCursor && !!this.dependencies.taskRevision,
           taskSubmission: true,
           fileConversationSending: false,
           methods: [
@@ -620,6 +649,7 @@ export class MobileDevHost {
             'sessions.command',
             'messages.history',
             'messages.send',
+            ...(this.dependencies.fileUploads ? ['attachments.put'] : []),
             'messages.receipt',
             'events.poll',
             'tasks.list',
@@ -636,9 +666,29 @@ export class MobileDevHost {
       } else {
         const sid = sessionId(params.sessionId),
           meta = this.requireSession(sid)
+        const scope = JSON.stringify([actor.principalId, actor.deviceId, sid])
         switch (request.method) {
           case 'messages.history': {
-            only(params, ['sessionId', 'limit', 'beforeOffset'])
+            only(params, [
+              'sessionId',
+              'limit',
+              'beforeOffset',
+              'anchorIndex',
+              'anchorId',
+              'beforeIndex',
+            ])
+            const anchor = params.anchorIndex,
+              before = params.beforeIndex
+            if (
+              (anchor !== undefined &&
+                (!Number.isSafeInteger(anchor) ||
+                  (anchor as number) < 0 ||
+                  typeof params.anchorId !== 'string' ||
+                  !/^[a-f0-9]{64}$/.test(params.anchorId))) ||
+              (before !== undefined && (!Number.isSafeInteger(before) || (before as number) < 0)) ||
+              (anchor !== undefined && before !== undefined)
+            )
+              throw new MobileError('INVALID_REQUEST', 'Invalid history anchor.')
             const limit = params.limit ?? 100,
               offset = params.beforeOffset ?? 0
             if (
@@ -655,10 +705,25 @@ export class MobileDevHost {
             const rows = history.messages.filter(
               (m) => (m.role === 'user' || m.role === 'assistant') && typeof m.text === 'string',
             )
-            const end = Math.max(0, rows.length - (offset as number)),
-              start = Math.max(0, end - (limit as number))
+            const rowId = (index: number) =>
+              digest(JSON.stringify([sid, index, rows[index]!.role, rows[index]!.text]))
+            const end =
+              before === undefined
+                ? Math.max(0, rows.length - (offset as number))
+                : Math.min(rows.length, before as number)
+            // A matching prefix permits replacing just the last streaming message and new rows.
+            // Rewrites, long gaps and changed anchors always return an authoritative page.
+            const incremental =
+              typeof anchor === 'number' &&
+              anchor < end &&
+              end - anchor - 1 <= (limit as number) &&
+              rowId(anchor) === params.anchorId
+            const start = incremental
+              ? (anchor as number) + 1
+              : Math.max(0, end - (limit as number))
             const messages: MobileMessage[] = rows.slice(start, end).map((m, index) => ({
-              id: digest(JSON.stringify([sid, start + index, m.role, m.text])),
+              id: rowId(start + index),
+              index: start + index,
               role: m.role as 'user' | 'assistant',
               text: m.text!.slice(0, 32_000),
               at: null,
@@ -668,11 +733,34 @@ export class MobileDevHost {
               cursor: history.cursor,
               hasMore: start > 0,
               nextOffset: rows.length - start,
+              startIndex: start,
+              total: rows.length,
+              incremental,
             }
             break
           }
+          case 'attachments.put': {
+            only(params, ['sessionId', 'name', 'bytes', 'digest', 'offset', 'base64'])
+            if (!this.dependencies.fileUploads)
+              throw new MobileError('METHOD_NOT_SUPPORTED', 'File transfer unavailable.')
+            if (meta.kind === 'file')
+              throw new MobileError('EDITOR_REQUIRED', 'Open a writable conversation.')
+            if (meta.state !== 'active')
+              throw new MobileError('SESSION_INACTIVE', 'Session inactive.')
+            if (params.offset === 0) await this.dependencies.authorizeWrite?.(sid)
+            value = await this.inbox.put(scope, params)
+            break
+          }
           case 'messages.send': {
-            only(params, ['sessionId', 'requestId', 'text'])
+            only(params, ['sessionId', 'requestId', 'text', 'attachmentIds'])
+            const ids = params.attachmentIds ?? []
+            if (
+              !Array.isArray(ids) ||
+              ids.length > 4 ||
+              ids.some((v) => typeof v !== 'string' || !/^[0-9a-f]{64}$/.test(v)) ||
+              (ids.length && !this.dependencies.fileUploads)
+            )
+              throw new Error('UPLOAD_INVALID')
             if (meta.kind === 'file')
               throw new MobileError(
                 'EDITOR_REQUIRED',
@@ -690,8 +778,17 @@ export class MobileDevHost {
             )
               throw new MobileError('INVALID_REQUEST', 'Invalid message.')
             const key = JSON.stringify([actor.principalId, actor.deviceId, sid, params.requestId]),
-              text = params.text.trim()
-            const persisted = this.identities?.receipt(actor.deviceId, sid, params.requestId, text)
+              text = params.text.trim(),
+              signature = ids.length ? JSON.stringify([text, ids]) : text
+            const submitting = this.submissions.get(key)
+            if (submitting && submitting.text !== signature)
+              throw new RemoteIdentityError('REQUEST_CONFLICT')
+            const persisted = this.identities?.receipt(
+              actor.deviceId,
+              sid,
+              params.requestId,
+              signature,
+            )
             const accepted = this.dependencies.receipt?.(actor, sid, params.requestId)
             if (accepted && accepted.text !== text)
               throw new RemoteIdentityError('REQUEST_CONFLICT')
@@ -702,7 +799,7 @@ export class MobileDevHost {
                   actor.deviceId,
                   sid,
                   params.requestId,
-                  text,
+                  signature,
                   accepted.taskId,
                 )
               break
@@ -710,7 +807,7 @@ export class MobileDevHost {
             await this.dependencies.authorizeWrite?.(sid)
             const previous = this.submissions.get(key)
             if (previous) {
-              if (previous.text !== text)
+              if (previous.text !== signature)
                 throw new MobileError(
                   'REQUEST_CONFLICT',
                   'A request ID cannot be reused for different text.',
@@ -725,17 +822,21 @@ export class MobileDevHost {
                   429,
                 )
               // Retain the pending promise too: retries during preparation cannot queue a second task.
-              const result = this.dependencies.send(actor, sid, params.requestId, text)
-              this.submissions.set(key, { text, result })
+              const files = this.inbox.files(scope, ids)
+              const result = files.length
+                ? this.dependencies.send(actor, sid, params.requestId, text, files)
+                : this.dependencies.send(actor, sid, params.requestId, text)
+              this.submissions.set(key, { text: signature, result })
               // Keep failures as well: an executor may have accepted a clarification before
               // a later persistence failure. Retrying that request must never start a new task.
               value = await result
+              this.inbox.release(scope, ids)
             }
             this.identities?.record(
               actor.deviceId,
               sid,
               params.requestId,
-              text,
+              signature,
               (value as { taskId: string }).taskId,
             )
             break
@@ -831,7 +932,7 @@ export class MobileDevHost {
                   title: t.title,
                   revision: t.revision,
                 }))
-                .filter((n) => !this.identities?.acknowledged(actor.deviceId, n.id))
+                .filter((n) => !this.isRead(actor.deviceId, n.id))
                 .slice(0, 100),
             }
             break
@@ -843,15 +944,36 @@ export class MobileDevHost {
               !this.dependencies.tasks(sid).some((t) => `${t.id}:${t.revision}` === params.noticeId)
             )
               throw new MobileError('INVALID_REQUEST', 'Unknown notice revision.')
-            this.identities?.acknowledge(actor.deviceId, params.noticeId)
+            if (this.identities) this.identities.acknowledge(actor.deviceId, params.noticeId)
+            else {
+              this.temporaryReads.add(JSON.stringify([actor.deviceId, params.noticeId]))
+              if (this.temporaryReads.size > 4096)
+                this.temporaryReads.delete(this.temporaryReads.values().next().value!)
+            }
             value = { acknowledged: true }
             break
           }
           case 'events.poll': {
-            only(params, ['sessionId', 'afterSequence'])
+            only(params, ['sessionId', 'afterSequence', 'changesOnly'])
             const after = params.afterSequence ?? 0
             if (!Number.isSafeInteger(after) || (after as number) < 0)
               throw new MobileError('INVALID_REQUEST', 'Invalid event cursor.')
+            if (
+              params.changesOnly === true &&
+              this.dependencies.displayCursor &&
+              this.dependencies.taskRevision
+            ) {
+              const cursor =
+                meta.kind === 'file' ? null : await this.dependencies.displayCursor(sid)
+              this.requireSession(sid)
+              value = {
+                events: [],
+                cursor: cursor ?? 0,
+                resyncRequired: cursor === null || (after as number) > cursor,
+                taskRevision: this.dependencies.taskRevision(sid),
+              }
+              break
+            }
             if (meta.kind === 'file') {
               value = { events: [], cursor: 0, resyncRequired: (after as number) !== 0 }
               break
@@ -871,6 +993,10 @@ export class MobileDevHost {
               type: e.type,
               timestamp: e.timestamp,
               runId: e.runId,
+              turnId: e.turnId,
+              stepId: e.stepId,
+              ...(e.replaceText && { replaceText: true }),
+              ...(e.truncated && { truncated: true }),
               role: e.role,
               text: e.text?.slice(0, 16_000),
               status: e.status,
@@ -878,6 +1004,8 @@ export class MobileDevHost {
               tool: e.tool
                 ? {
                     callId: e.tool.callId,
+                    ...(e.tool.denied && { denied: true }),
+                    ...(e.tool.skipped && { skipped: true }),
                     name: e.tool.name,
                     summary: e.tool.summary?.slice(0, 500),
                     error: e.tool.error,
@@ -895,6 +1023,7 @@ export class MobileDevHost {
           case 'tasks.list':
             only(params, ['sessionId'])
             value = {
+              taskRevision: this.dependencies.taskRevision?.(sid),
               tasks: this.dependencies
                 .tasks(sid)
                 .slice(0, 100)
@@ -1033,6 +1162,10 @@ export class MobileDevHost {
                   [
                     'OWNER_CHANGED',
                     'SESSION_BUSY',
+                    'UPLOAD_INVALID',
+                    'UPLOAD_UNSUPPORTED',
+                    'UPLOAD_LIMIT',
+                    'UPLOAD_MISSING',
                     'HANDOFF_TOO_LARGE',
                     'HANDOFF_CORRUPT',
                     'HANDOFF_OFFSET',

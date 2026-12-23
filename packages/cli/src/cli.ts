@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { flagBool, parseArgs } from './args'
 import { appendAudit } from './audit'
 import { capabilitiesCommand } from './commands/capabilities'
+import { workflowCommand } from './commands/workflow'
 import { convertCommand } from './commands/convert'
 import { docsCommand } from './commands/docs'
 import { createCommand } from './commands/create'
@@ -54,6 +55,7 @@ export function defaultRegistry(): CommandRegistry {
   return new CommandRegistry()
     .register(infoCommand)
     .register(convertCommand)
+    .register(workflowCommand)
     .register(createCommand)
     .register(slidesCommand)
     .register(sheetCommand)

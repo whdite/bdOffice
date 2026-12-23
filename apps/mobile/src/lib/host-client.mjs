@@ -159,6 +159,13 @@ export class HostClient {
       })
     } catch (error) {
       if (error instanceof HostError) throw error
+      const code = String(error?.code || error?.message || '')
+      if (
+        /^(HOST_IDENTITY_CHANGED|DEVICE_REVOKED|AUTH_INVALID|AUTH_REQUIRED|PAIRING_FAILED|CERTIFICATE_MISMATCH|TLS_PIN_MISMATCH|STALE_CONNECTION)$/.test(
+          code,
+        )
+      )
+        throw new HostError(code)
       throw new HostError('NETWORK_ERROR')
     }
     if (epoch !== this.epoch) throw new HostError('STALE_CONNECTION')
@@ -179,7 +186,7 @@ export class HostClient {
     const id = newRequestId()
     const options = {
       method: 'POST',
-      timeout: method === 'artifacts.preview' ? 180000 : 12000,
+      timeout: method === 'artifacts.preview' ? 180000 : method === 'capabilities' ? 8000 : 12000,
       data: { version: 1, id, method, params },
     }
     let reply
@@ -207,18 +214,26 @@ export class HostClient {
       throw new HostError('INVALID_ARTIFACT')
     return `${this.base}/mobile/v1/artifacts/${encodeURIComponent(sessionId)}/${encodeURIComponent(artifactId)}`
   }
-  async readArtifact(sessionId, artifact, progress) {
+  async readArtifact(sessionId, artifact, progress, { sink, current = () => true } = {}) {
     if (artifact.bytes > 24 * 1024 * 1024) throw new HostError('FILE_TOO_LARGE')
-    const chunks = []
-    let offset = 0
+    if (!Number.isSafeInteger(artifact.bytes) || artifact.bytes < 0)
+      throw new HostError('INVALID_ARTIFACT')
+    const bytes = sink ? null : new Uint8Array(artifact.bytes)
+    const initialEpoch = this.epoch
+    const valid = () => current() && this.epoch === initialEpoch
+    if (!valid()) throw new HostError('STALE_CONNECTION')
+    let offset = sink ? sink.start() : 0
+    if (!Number.isSafeInteger(offset) || offset < 0 || offset > artifact.bytes)
+      throw new HostError('SAVE_FAILED')
     while (offset < artifact.bytes) {
+      if (!valid()) throw new HostError('STALE_CONNECTION')
       const request = { sessionId, artifactId: artifact.id, offset }
       const epoch = this.epoch
       let part
       try {
         part = await this.rpc('artifacts.read', request)
       } catch (e) {
-        if (epoch !== this.epoch || e.code !== 'NETWORK_ERROR') throw e
+        if (epoch !== this.epoch || !valid() || e.code !== 'NETWORK_ERROR') throw e
         part = await this.rpc('artifacts.read', request)
       }
       if (
@@ -229,18 +244,21 @@ export class HostClient {
         part.nextOffset > artifact.bytes
       )
         throw new HostError('INVALID_ARTIFACT')
-      const decoded = Uint8Array.from(atob(part.base64), (c) => c.charCodeAt(0))
-      if (decoded.length !== part.nextOffset - offset) throw new HostError('INVALID_ARTIFACT')
-      chunks.push(decoded)
+      if (!valid()) throw new HostError('STALE_CONNECTION')
+      if (typeof part.base64 !== 'string' || part.base64.length > 256 * 1024)
+        throw new HostError('INVALID_ARTIFACT')
+      if (sink) {
+        if (!sink.append(offset, part.base64)) throw new HostError('SAVE_FAILED')
+      } else {
+        const decoded = Uint8Array.from(atob(part.base64), (c) => c.charCodeAt(0))
+        if (decoded.length !== part.nextOffset - offset) throw new HostError('INVALID_ARTIFACT')
+        bytes.set(decoded, offset)
+      }
       offset = part.nextOffset
       progress?.(Math.round((offset * 100) / artifact.bytes))
     }
-    const bytes = new Uint8Array(offset)
-    let cursor = 0
-    for (const chunk of chunks) {
-      bytes.set(chunk, cursor)
-      cursor += chunk.length
-    }
+    if (!valid()) throw new HostError('STALE_CONNECTION')
+    if (sink) return
     if (globalThis.crypto?.subtle) {
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
       let hex = ''
@@ -257,6 +275,7 @@ export function uniRequest(options) {
   if (globalThis.BigDogNative?.network)
     return fetch(options.url, {
       method: options.method,
+      timeout: options.timeout,
       headers: options.header,
       ...(options.lanCertificate ? { lanCertificate: options.lanCertificate } : {}),
       ...(options.data === undefined ? {} : { body: JSON.stringify(options.data) }),

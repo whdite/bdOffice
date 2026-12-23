@@ -1,3 +1,4 @@
+import { workflowCapability } from './office-workflows'
 import type { AgentToolCall, ToolExecution } from './types'
 
 export type ToolCapability = 'read' | 'preview' | 'edit' | 'external'
@@ -145,6 +146,8 @@ export function declaredEditorToolCapability(
   call: Pick<AgentToolCall, 'name' | 'input'>,
   editor?: string,
 ): ToolCapability | undefined {
+  const workflow = workflowCapability(call.name, call.input)
+  if (workflow) return workflow
   if (readers.has(call.name)) return 'read'
   if (
     (call.name === 'run_cli' || call.name === 'run_genoffice') &&

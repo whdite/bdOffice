@@ -133,7 +133,9 @@ register({
   name: 'tableStructure',
   validate(op, ctx) {
     resolveElement(ctx, op, { types: ['table'] })
-    if (typeof op.kind !== 'string' || typeof op.index !== 'number') {
+    if (!['insert-row', 'delete-row', 'insert-col', 'delete-col'].includes(String(op.kind)) ||
+        !Number.isSafeInteger(op.index) || Number(op.index) < 0 ||
+        (op.count !== undefined && (!Number.isSafeInteger(op.count) || Number(op.count) < 1))) {
       throw new GuidedError('op "tableStructure" needs "kind" and "index".')
     }
   },
@@ -142,6 +144,7 @@ register({
     const r = editTableStructure(ctx.opened, index, el.id, {
       kind: op.kind,
       index: op.index,
+      ...(op.count !== undefined ? { count: op.count } : {}),
       ...(op.before ? { before: true } : {}),
     } as TableStructureOp)
     if (!r) {

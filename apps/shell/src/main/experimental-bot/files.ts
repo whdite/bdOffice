@@ -49,11 +49,12 @@ export async function stageOfficeFile(
   name: string,
   hash: string,
   bytes: Uint8Array,
+  folder: 'BigDog Bot' | 'Mobile Files' = 'BigDog Bot',
 ): Promise<string> {
   if (!/^[a-z0-9_-]+$/iu.test(session) || sha256(bytes) !== hash)
     throw new Error('bot_file_changed')
   let parent = await realpath(root)
-  for (const segment of ['BigDog Bot', session]) {
+  for (const segment of [folder, session]) {
     const child = join(parent, segment)
     try {
       await mkdir(child, { mode: 0o700 })

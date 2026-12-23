@@ -17,6 +17,7 @@ export async function deliverCommand(client, sessionId, command) {
       sessionId,
       requestId: command.requestId,
       text: command.text,
+      ...(command.attachmentIds?.length ? { attachmentIds: command.attachmentIds } : {}),
     }))
   if (!receipt || typeof receipt.taskId !== 'string') throw new Error('INVALID_RESPONSE')
   return receipt

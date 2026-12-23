@@ -866,3 +866,22 @@
 .release-log li>div { min-width:0; }
 .release-log .release-log-more summary { padding-block:5px 1px; width:fit-content; color:var(--accent); cursor:pointer; font-size:12px; font-weight:550; }
 .release-log .release-log-more p { padding:6px 0 6px 12px; border-inline-start:2px solid var(--desk-tint-line); overflow-wrap:anywhere; }
+
+.release-log li.release-community {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--accent-soft);
+  border-radius: 16px;
+  padding: 14px 16px;
+}
+.release-community small { display: block; color: var(--text-secondary); font-size: 12px; margin-top: 8px; }
+.release-community button { flex: none; border: 0; padding: 0; background: transparent; cursor: zoom-in; color: var(--accent); font-size: 12px; }
+.release-community img { display: block; width: 136px; height: auto; border-radius: 10px; background: white; margin: 0 auto 4px; }
+.release-log li.release-community:has([aria-expanded="true"]) { flex-direction: column; text-align: center; }
+.release-community button[aria-expanded="true"] { cursor: zoom-out; }
+.release-community [aria-expanded="true"] img { width: min(344px, 58vw, 46vh); }
+@media (max-width: 490px) {
+  .release-log li.release-community { flex-direction: column; text-align: center; }
+}

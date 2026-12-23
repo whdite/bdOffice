@@ -1,3 +1,4 @@
+import { officeWorkflow } from './office-workflows'
 import { explicitlyRequestsSave, wordPartReader } from './tool-capability'
 import { DOCUMENT_DELIVERY_GUIDE } from './document-delivery'
 import type { ExecutedToolCall } from './skill'
@@ -303,12 +304,17 @@ export function verifyEditorResponse(
     }
   let lastMutation = -1
   executed.forEach((call, index) => {
-    if (call.mutated || call.effect === 'applied') lastMutation = index
+    if (!officeWorkflow(call.name) && (call.mutated || call.effect === 'applied'))
+      lastMutation = index
   })
   if (
     kind === 'docs' &&
     explicitlyRequestsSave(instruction) &&
     !executed.some((t) => t.name === 'create_document') &&
+    !(
+      lastMutation < 0 &&
+      executed.some((t) => officeWorkflow(t.name) && t.ok && t.effect === 'applied')
+    ) &&
     tools.some((t) => t.name === 'save_document') &&
     !executed.slice(lastMutation + 1).some((t) => t.name === 'save_document' && t.ok) &&
     !executed.some((t) => t.name === 'save_document' && !t.ok)
@@ -325,11 +331,12 @@ export function verifyEditorResponse(
   const externalWrite = executed.some(
     (call) =>
       call.ok &&
-      ['create_document', 'merge_attached_workbooks', 'generate_image'].includes(call.name),
+      (['create_document', 'merge_attached_workbooks', 'generate_image'].includes(call.name) ||
+        (!!officeWorkflow(call.name) && call.effect === 'applied')),
   )
   if (lastMutation >= 0) {
     const missing = executed.flatMap((write, index) => {
-      if (!write.mutated && write.effect !== 'applied') return []
+      if (officeWorkflow(write.name) || (!write.mutated && write.effect !== 'applied')) return []
       if (
         kind === 'slides' &&
         write.name === 'generate_deck' &&

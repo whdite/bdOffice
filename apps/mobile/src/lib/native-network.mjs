@@ -29,10 +29,13 @@ export function installNativeNetwork() {
   globalThis.fetch = (url, options = {}) =>
     new Promise((resolve, reject) => {
       const id = `http-${++serial}`
+      const timeout = Number.isFinite(options.timeout)
+        ? Math.max(1000, Math.min(180000, options.timeout))
+        : 180000
       const timer = setTimeout(() => {
         pending.delete(id)
         reject(new Error('NETWORK_TIMEOUT'))
-      }, 180000)
+      }, timeout)
       pending.set(id, { resolve, reject, timer })
       options.signal?.addEventListener(
         'abort',
@@ -49,6 +52,7 @@ export function installNativeNetwork() {
         JSON.stringify({
           id,
           method: 'http',
+          timeout,
           ...(options.lanCertificate ? { lanCertificate: options.lanCertificate } : {}),
           url: String(url),
           verb: options.method || 'GET',

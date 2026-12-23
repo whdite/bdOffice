@@ -9,6 +9,8 @@
     ".": "./src/index.ts",
     "./ai-panel-prefs": "./src/ai-panel-prefs.ts",
     "./measurement": "./src/measurement.ts",
+    "./editor-actions-api": "./src/editor-actions-api.ts",
+    "./editor-actions": "./src/editor-actions.tsx",
     "./use-measurement-unit": "./src/use-measurement-unit.ts",
     "./tokens.css": "./src/tokens.css",
     "./screentip.css": "./src/screentip.css",
@@ -16,6 +18,8 @@
     "./dropdown.css": "./src/dropdown.css",
     "./find-panel.css": "./src/find-panel.css",
     "./ribbon-collapse.css": "./src/ribbon-collapse.css",
+    "./markdown-math": "./src/markdown-math.ts",
+    "./file-nav": "./src/file-nav.ts",
     "./markdown.css": "./src/markdown.css",
     "./ai-panel-prefs.css": "./src/ai-panel-prefs.css",
     "./ai-scope-quote.css": "./src/ai-scope-quote.css",
@@ -42,6 +46,7 @@
     "@genoffice/pptx-render": "*",
     "@genoffice/agent-core": "*",
     "@genoffice/ai-provider": "*",
-    "@genoffice/project-store": "*"
+    "@genoffice/project-store": "*",
+    "katex": "^0.18.2"
   }
 }

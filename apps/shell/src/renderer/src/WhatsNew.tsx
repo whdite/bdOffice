@@ -1,13 +1,13 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import groupCode from './assets/wechat-1.3.6.png'
 import {
   Apps20Regular,
-  AnimalDog20Regular,
   Bot20Regular,
-  Chat20Regular,
-  Cloud20Regular,
-  DocumentMultiple20Regular,
+  DocumentText20Regular,
+  Table20Regular,
+  SlideLayout20Regular,
+  DocumentPdf20Regular,
   Phone20Regular,
-  Color20Regular,
   Dismiss20Regular,
 } from '@fluentui/react-icons'
 import { createPortal } from 'react-dom'
@@ -17,8 +17,8 @@ import { DogIllustration } from './DogIllustration'
 
 import { releaseHighlights } from './release-highlights'
 const symbols = [
-  Phone20Regular, Cloud20Regular, AnimalDog20Regular, Chat20Regular,
-  Bot20Regular, DocumentMultiple20Regular, Color20Regular,
+  Bot20Regular, DocumentText20Regular, Table20Regular, SlideLayout20Regular,
+  DocumentPdf20Regular, Phone20Regular,
 ]
 
 export function WhatsNew({
@@ -32,6 +32,8 @@ export function WhatsNew({
 }) {
   const { lang } = useI18n()
   const zh = lang.startsWith('zh')
+  const [zoom, setZoom] = useState(false)
+  const groupVisible = version === '1.3.6'
   const panel = useRef<HTMLDivElement>(null)
   const primary = useRef<HTMLButtonElement>(null)
   useModalFocus(panel, primary, onClose)
@@ -100,6 +102,19 @@ export function WhatsNew({
           </button>
         </header>
         <ul>
+          {groupVisible && (
+            <li className="release-community">
+              <div>
+                <strong>{zh ? '加入大狗 Office 微信交流群' : 'Join the BigDogOffice WeChat group'}</strong>
+                <p>{zh ? '用微信扫一扫，交流办公技巧、反馈问题。' : 'Scan with WeChat to share tips and feedback.'}</p>
+                <small>{zh ? '仅在 1.3.6 版展示' : 'Shown in version 1.3.6 only'}</small>
+              </div>
+              <button type="button" aria-expanded={zoom} onClick={() => setZoom(!zoom)}>
+                <img src={groupCode} alt={zh ? '大狗 Office 微信交流群二维码' : 'WeChat group QR code'} />
+                <span>{zoom ? (zh ? '收起' : 'Collapse') : (zh ? '放大扫码' : 'Enlarge')}</span>
+              </button>
+            </li>
+          )}
           {releaseHighlights(zh).map(([title, body, changes], index) => {
             const Icon=symbols[index]??Apps20Regular
             return (

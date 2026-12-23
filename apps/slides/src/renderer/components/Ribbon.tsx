@@ -1,3 +1,4 @@
+import { FileActionButton, EditorFileMenu } from '@genoffice/ui/editor-actions'
 /**
  * Ribbon: tab bar + grouped buttons. Same mechanism as the apps/docs Ribbon
  * (local state switches tabs, .ribbon-body dispatches); content is trimmed to slide capabilities,
@@ -1080,6 +1081,7 @@ export function Ribbon({
   onUndo,
   onRedo,
   onSaveAs,
+  onExportTemplate,
   onNameWithAi,
   onExportPdf,
   onPrint,
@@ -1236,7 +1238,7 @@ export function Ribbon({
   onFlip,
   canDistribute,
 }: Props) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const contextTab = contextTabForElement(contextElementType ?? null)
   const autoContextTab = autoContextTabForElement(contextElementType ?? null)
 
@@ -1769,6 +1771,16 @@ export function Ribbon({
                   disabled={!hasDoc}
                   onClick={() => {
                     setFileOpen(false)
+                    onExportTemplate()
+                  }}
+                >
+                  {lang.startsWith('zh') ? '导出为模板' : 'Export as Template'}
+                  <span className="file-menu-key">.potx</span>
+                </button>
+                <button
+                  disabled={!hasDoc}
+                  onClick={() => {
+                    setFileOpen(false)
                     onNameWithAi()
                   }}
                 >
@@ -1792,6 +1804,7 @@ export function Ribbon({
                 >
                   {t('ribbonFilePrint')} <span className="file-menu-key">Ctrl+P</span>
                 </button>
+                <EditorFileMenu kind="slides" zh={lang.startsWith('zh')} close={()=>setFileOpen(false)} />
                 <button
                   disabled={!hasDoc}
                   onClick={() => {
@@ -1929,6 +1942,11 @@ export function Ribbon({
           />
         ) : tab === 'design' ? (
           <>
+            <Group label={lang.startsWith('zh')?'整套设计':'Presentation'}>
+              <FileActionButton mode="slides" zh={lang.startsWith('zh')} disabled={!hasDoc}/>
+              <FileActionButton mode="templates" zh={lang.startsWith('zh')}/>
+            </Group>
+            <div className="ribbon-sep" />
             {onOpenTemplateLibrary && (
               <>
                 <Group label={templateLibraryLabel ?? 'Templates'}>

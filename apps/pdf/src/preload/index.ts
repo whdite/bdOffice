@@ -1,3 +1,4 @@
+import { editorFilesBridge } from '@genoffice/ui/editor-actions-api'
 import type { AiPanelPrefs } from '@genoffice/ui'
 import { contextBridge, ipcRenderer } from 'electron'
 import type { Lang } from '@genoffice/i18n'
@@ -9,12 +10,16 @@ import type { PdfApi, UiTheme } from '../shared/ipc'
 const api: PdfApi = {
   consumePending: () => ipcRenderer.invoke(PDF_CHANNELS.consumePending),
   reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
-  openSourcePath: (path: string) => ipcRenderer.invoke('home:open-path', path),
+  openSourcePath: (path: string, opts?: { page?: number }) =>
+    ipcRenderer.invoke('home:open-path', path, opts),
   materialize: (request) => ipcRenderer.invoke(PDF_CHANNELS.materialize, request),
   readFile: (path) => ipcRenderer.invoke(PDF_CHANNELS.readFile, path),
   readFileChunk: (path: string, start: number, end: number) =>
     ipcRenderer.invoke(PDF_CHANNELS.readFileChunk, path, start, end),
   decryptPdf: (bytes, password) => ipcRenderer.invoke(PDF_CHANNELS.decryptPdf, bytes, password),
+  checkPdfPassword: (path, password) =>
+    ipcRenderer.invoke(PDF_CHANNELS.checkPdfPassword, path, password),
+  fileHasXfaMarker: (path) => ipcRenderer.invoke(PDF_CHANNELS.fileHasXfaMarker, path),
   save: (request) => ipcRenderer.invoke(PDF_CHANNELS.save, request),
   pickAttachmentFile: () => ipcRenderer.invoke(PDF_CHANNELS.pickAttachmentFile),
   exportAttachment: (path, name, bytesBase64) =>
@@ -29,6 +34,8 @@ const api: PdfApi = {
     ipcRenderer.invoke(PDF_CHANNELS.canDrawText, text, font, bold, italic),
   listPageImages: (path) => ipcRenderer.invoke(PDF_CHANNELS.listPageImages, path),
   listStaticFormFills: (path) => ipcRenderer.invoke(PDF_CHANNELS.listStaticFormFills, path),
+  surveyPages: (path) => ipcRenderer.invoke(PDF_CHANNELS.surveyPages, path),
+  collectGarbage: () => ipcRenderer.invoke(PDF_CHANNELS.collectGarbage),
   ocrPage: (png) => ipcRenderer.invoke(PDF_CHANNELS.ocrPage, png),
   pageImagePng: (request) => ipcRenderer.invoke(PDF_CHANNELS.pageImagePng, request),
   pagePreviewPng: (request) => ipcRenderer.invoke(PDF_CHANNELS.pagePreviewPng, request),
@@ -43,7 +50,9 @@ const api: PdfApi = {
   mergePdf: (request) => ipcRenderer.invoke(PDF_CHANNELS.mergePdf, request),
   mergePages: (request) => ipcRenderer.invoke(PDF_CHANNELS.mergePages, request),
   replacePages: (request) => ipcRenderer.invoke(PDF_CHANNELS.replacePages, request),
+  snapshotFile: (path) => ipcRenderer.invoke(PDF_CHANNELS.snapshotFile, path),
   restoreFile: (request) => ipcRenderer.invoke(PDF_CHANNELS.restoreFile, request),
+  dropSnapshots: (snapshots) => ipcRenderer.invoke(PDF_CHANNELS.dropSnapshots, snapshots),
   setPageSize: (request) => ipcRenderer.invoke(PDF_CHANNELS.setPageSize, request),
   splitPages: (request) => ipcRenderer.invoke(PDF_CHANNELS.splitPages, request),
   cropPages: (request) => ipcRenderer.invoke(PDF_CHANNELS.cropPages, request),
@@ -234,3 +243,5 @@ contextBridge.exposeInMainWorld('editorApproval', {
     return () => ipcRenderer.removeListener('agent:editor-approval-mode-changed', listener)
   },
 })
+
+contextBridge.exposeInMainWorld('editorFiles', editorFilesBridge(ipcRenderer))

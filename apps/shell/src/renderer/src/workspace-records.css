@@ -435,10 +435,38 @@
   color: var(--text-muted);
   font-variant-numeric: tabular-nums;
 }
-.ai-record-arrow {
+.ai-record-options {
+  display: grid;
+  place-items: center;
   flex: none;
-  margin-top: 2px;
+  width: 24px;
+  height: 24px;
+  margin: 5px 2px 0 0;
   color: var(--text-muted);
+}
+@media (hover: hover) {
+  .activity-record-row:not(:hover, :focus-within) .ai-record-options[aria-expanded='false'] {
+    opacity: 0;
+  }
+}
+.activity-record-row[data-menu-open='true'],
+.ai-record-options[aria-expanded='true'] {
+  background: var(--bg-hover);
+}
+.ai-record-undo {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12px;
+}
+.ai-record-undo button {
+  color: var(--accent);
+  font-weight: 600;
 }
 .ai-record-main {
   display: flex;

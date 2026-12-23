@@ -28,6 +28,10 @@ export function botOfficeTool(name: string, registeredOfficeTool: boolean): bool
     'office.edit',
     'office.save',
     'office.export',
+    'office.import',
+    'office.batch_convert',
+    'office.print_bundle',
+    'office.templates',
   ].includes(name)
 }
 

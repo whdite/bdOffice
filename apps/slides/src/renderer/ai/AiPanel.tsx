@@ -1,3 +1,5 @@
+import { createOfficeWorkflowSkill } from '@genoffice/agent-core/office-workflows'
+import { createFileNav, followFileCitation } from '@genoffice/ui/file-nav'
 import { createEditorSaveSkill } from '@genoffice/agent-core'
 import { useManagedChatActivation } from '@genoffice/ui'
 import type { ChatMessage } from '@genoffice/project-store'
@@ -509,6 +511,13 @@ export function AiPanel({
   const [attachments, setAttachments] = useState<AttachmentMeta[]>([])
   const [attachedSkills, setAttachedSkills] = useState<string[]>([])
   const [attachNotice, setAttachNotice] = useState<string | null>(null)
+  const fileNav = createFileNav((path, page) => {
+    void followFileCitation(
+      (file, options) => window.slidesApi.openSourcePath(file, options),
+      page === undefined ? { path } : { path, page },
+      lang.startsWith('zh'),
+    ).then(setAttachNotice)
+  })
   /** data-URL previews for image attachments, keyed by path */
   const [attachmentPreviews, setAttachmentPreviews] = useState<Record<string, string>>({})
   /** image paths with a read already issued — one readAttachmentImage per attach, even while pending */
@@ -1766,6 +1775,7 @@ export function AiPanel({
       runTimeoutError: () => tGlobal('aiErrStreamTimeout'),
       skill: composeSkills('slides+files', '', [
         createEditorSaveSkill(),
+        createOfficeWorkflowSkill('slides', availableAttachments),
         createSlidesSkill(access),
         createFilesSkill(availableAttachments, (path) => readAttachmentPathsRef.current.add(path)),
       ]),
@@ -2787,7 +2797,7 @@ export function AiPanel({
                 {entry.tools && entry.tools.length > 0 && <ToolChipList tools={entry.tools} />}
                 {entry.text && (
                   <div dir="auto">
-                    <Markdown text={entry.text} />
+                    <Markdown text={entry.text} nav={fileNav} />
                   </div>
                 )}
               </div>
@@ -2867,7 +2877,7 @@ export function AiPanel({
                 </span>
               ) : entry.role === 'assistant' ? (
                 <div dir="auto">
-                  <Markdown text={entry.text} />
+                  <Markdown text={entry.text} nav={fileNav} />
                 </div>
               ) : (
                 <span dir="auto">{entry.text}</span>

@@ -102,7 +102,11 @@ export interface AssistantTaskNotice {
   kind: 'attention_required' | 'result_ready' | 'task_blocked'
   deliveredAt: number
 }
+export type WorkRecordAction = 'read' | 'delete' | 'restore'
+
 export interface AssistantTaskFeed {
+  /** All unread rows on this page, even when the notice delivery batch is smaller. */
+  unreadTaskIds?: string[]
   tasks: AssistantTaskView[]
   notices: AssistantTaskNotice[]
   noticeSummary?: { unread: number; latest: number }
@@ -123,6 +127,7 @@ export interface AssistantTasksApi {
   feed(sessionId?: string, afterCursor?: number): Promise<AssistantTaskFeed>
   evidence(taskId: string): Promise<import('@genoffice/project-store').PortableResultRecord[]>
   control(input: AssistantTaskControl): Promise<AssistantTaskView>
+  updateRecord(id: string, action: WorkRecordAction, through: number): Promise<AssistantTaskFeed>
   acknowledge(id: string): Promise<void>
   acknowledgeThrough?(through: number, sessionId?: string): Promise<AssistantTaskFeed>
   answer(input: AssistantTaskAnswer): Promise<AssistantTaskView>
@@ -134,6 +139,7 @@ export const ASSISTANT_TASK_CHANNELS = {
   evidence: 'assistant-tasks:evidence',
   control: 'assistant-tasks:control',
   answer: 'assistant-tasks:answer',
+  updateRecord: 'assistant-tasks:update-record',
   acknowledge: 'assistant-tasks:acknowledge',
   acknowledgeThrough: 'assistant-tasks:acknowledge-through',
   openSession: 'assistant-tasks:open-session',

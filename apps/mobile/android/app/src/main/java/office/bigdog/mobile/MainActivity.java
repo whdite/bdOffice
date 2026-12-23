@@ -32,6 +32,29 @@ public class MainActivity extends Activity {
     private NativeRtc rtc;
     private NativeNetwork network;
     private NativeQr qr;
+    private static final int PICK_OFFICE = 7114, SAVE_OFFICE = 7115;
+    private ValueCallback<Uri[]> filePicker;
+    private byte[] savingFile;
+    private MobileDownload download;
+    private volatile File savingPath;
+    private android.net.ConnectivityManager.NetworkCallback networkWatch;
+
+    private void watchNetwork() {
+        // Android may leave a frozen socket looking connected after a default-route change.
+        networkWatch = new android.net.ConnectivityManager.NetworkCallback() {
+            private void signal() {
+                runOnUiThread(() -> {
+                    if (!isDestroyed() && web != null)
+                        web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-network-change'))", null);
+                });
+            }
+            @Override public void onAvailable(android.net.Network network) { signal(); }
+            @Override public void onLost(android.net.Network network) { signal(); }
+        };
+        try {
+            getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networkWatch);
+        } catch (RuntimeException unavailable) { networkWatch = null; }
+    }
     private static final String ORIGIN = "https://appassets.androidplatform.net";
     private static final String IDENTITY = "bigdog.mobile.identity.v1";
     private static final String VAULT = "bigdog.mobile.vault.v1";
@@ -52,6 +75,8 @@ public class MainActivity extends Activity {
         rtc = new NativeRtc(this, web);
         network = new NativeNetwork(this, web);
         qr = new NativeQr(this, web);
+        download = new MobileDownload(getCacheDir());
+        watchNetwork();
         web.addJavascriptInterface(new Bridge(), "BigDogNative");
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -70,7 +95,18 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) { return new WebResourceResponse("text/plain", "UTF-8", 404, "Not Found", java.util.Collections.emptyMap(), new ByteArrayInputStream(new byte[0])); }
             }
         });
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                                       FileChooserParams params) {
+                if (filePicker != null) filePicker.onReceiveValue(null);
+                filePicker = callback;
+                Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try { startActivityForResult(pick, PICK_OFFICE); }
+                catch (Exception e) { filePicker = null; callback.onReceiveValue(null); }
+                return true;
+            }
+        });
         web.loadUrl(ORIGIN + "/index.html");
         ((NotificationManager)getSystemService(NOTIFICATION_SERVICE)).createNotificationChannel(new NotificationChannel("tasks", "大狗任务", NotificationManager.IMPORTANCE_DEFAULT));
     }
@@ -78,8 +114,59 @@ public class MainActivity extends Activity {
         web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-back'))", null);
     }
     @Override protected void onActivityResult(int request, int result, android.content.Intent data) {
+        if (request == PICK_OFFICE) {
+            ValueCallback<Uri[]> callback = filePicker;
+            filePicker = null;
+            if (callback == null) return;
+            java.util.ArrayList<Uri> chosen = new java.util.ArrayList<>();
+            if (result == RESULT_OK && data != null) {
+                android.content.ClipData clip = data.getClipData();
+                for (int i=0; i<(clip == null ? 1 : Math.min(5,clip.getItemCount())); i++) {
+                    Uri uri = clip == null ? data.getData() : clip.getItemAt(i).getUri();
+                    if (uri != null && "content".equals(uri.getScheme())) chosen.add(uri);
+                }
+            }
+            callback.onReceiveValue(chosen.isEmpty() ? null : chosen.toArray(new Uri[0]));
+            return;
+        }
+        if (request == SAVE_OFFICE) {
+            final byte[] bytes = savingFile;
+            final File staged = savingPath;
+            savingFile = null;
+            if (result != RESULT_OK || data == null) {
+                clearDownload(staged); saveDone("cancelled"); return;
+            }
+            Uri target = data.getData();
+            if ((bytes == null && staged == null) || target == null || !"content".equals(target.getScheme())) {
+                clearDownload(staged);
+                saveDone("failed"); return;
+            }
+            new Thread(() -> {
+                try (OutputStream stream = getContentResolver().openOutputStream(target, "wt")) {
+                    if (stream == null) throw new IOException();
+                    if (staged == null) stream.write(bytes);
+                    else try (InputStream input = new FileInputStream(staged)) {
+                        byte[] buffer = new byte[64 * 1024];
+                        int count;
+                        while ((count = input.read(buffer)) != -1) stream.write(buffer, 0, count);
+                    }
+                } catch (Exception e) { saveDone("failed"); return; }
+                finally { clearDownload(staged); }
+                saveDone("saved");
+            }, "BigDog-document-save").start();
+            return;
+        }
         if (qr != null && qr.result(request, result, data)) return;
         super.onActivityResult(request, result, data);
+    }
+    private void clearDownload(File staged) {
+        if (staged != null) staged.delete();
+        savingPath = null;
+    }
+    private void saveDone(String state) {
+        runOnUiThread(() -> {
+            if (!isDestroyed()) web.evaluateJavascript("window.__bigdogSaveDone?.(" + JSONObject.quote(state) + ")", null);
+        });
     }
     static PendingIntent noticeIntent(Context context, boolean bot) {
         Intent intent=new Intent(context,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
@@ -95,7 +182,13 @@ public class MainActivity extends Activity {
     @Override protected void onNewIntent(android.content.Intent intent){super.onNewIntent(intent);setIntent(intent);rememberNotice(intent);if(web!=null)web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-foreground'))",null);}
     @Override protected void onResume(){super.onResume();if(web!=null){web.onResume();web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-foreground'))",null);}}
     @Override protected void onPause(){if(web!=null){web.evaluateJavascript("window.dispatchEvent(new Event('bigdog-background'))",null);web.onPause();}super.onPause();}
-    @Override protected void onDestroy() { rtc.closeAll(); network.close(); web.destroy(); super.onDestroy(); }
+    @Override protected void onDestroy() {
+        if (networkWatch != null) {
+            try { getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networkWatch); }
+            catch (RuntimeException ignored) {}
+        }
+        rtc.closeAll(); network.close(); web.destroy(); super.onDestroy();
+    }
     private synchronized KeyStore keys() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null);
         if (!store.containsAlias(IDENTITY)) {
@@ -133,6 +226,47 @@ public class MainActivity extends Activity {
                     getWindow().getInsetsController().setSystemBarsAppearance(dark ? 0 : mask, mask);
                 }
                 web.setBackgroundColor(dark ? Color.rgb(34, 39, 53) : Color.rgb(228, 236, 252));
+            });
+        }
+        @JavascriptInterface public int startDownload(String scope, String digest, int size) {
+            if (savingPath != null || savingFile != null) return -1;
+            return download.start(scope, digest, size);
+        }
+        @JavascriptInterface public boolean appendDownload(int offset, String encoded) {
+            return download.append(offset, encoded);
+        }
+        @JavascriptInterface public void cancelDownload() { download.discard(); }
+        @JavascriptInterface public void finishDownload(String name) {
+            if (name == null || name.isEmpty() || name.length() > 240 || name.contains("/") || name.contains("\\")) {
+                download.discard(); saveDone("failed"); return;
+            }
+            final File staged = download.verified();
+            if (staged == null) { saveDone("failed"); return; }
+            savingPath = staged;
+            runOnUiThread(() -> {
+                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, name);
+                try { startActivityForResult(save, SAVE_OFFICE); }
+                catch (Exception e) { clearDownload(staged); saveDone("failed"); }
+            });
+        }
+        @JavascriptInterface public void saveFile(String name, String encoded) {
+            if (name == null || name.isEmpty() || name.length() > 240 || name.contains("/") ||
+                name.contains("\\") || encoded == null || encoded.length() > 32 * 1024 * 1024) {
+                saveDone("failed"); return;
+            }
+            final byte[] bytes;
+            try { bytes = Base64.decode(encoded, Base64.DEFAULT); }
+            catch (Exception e) { saveDone("failed"); return; }
+            runOnUiThread(() -> {
+                if (savingFile != null || savingPath != null) { saveDone("failed"); return; }
+                savingFile = bytes;
+                Intent save = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+                        .putExtra(Intent.EXTRA_TITLE, name);
+                try { startActivityForResult(save, SAVE_OFFICE); }
+                catch (Exception e) { savingFile = null; saveDone("failed"); }
             });
         }
         @JavascriptInterface public void scanQr(String id, String mode) { qr.scan(id, mode); }

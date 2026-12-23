@@ -1,3 +1,4 @@
+import { EditorFileActions } from '@genoffice/ui/editor-actions'
 import { useManagedChatOpen } from '@genoffice/ui'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -1800,6 +1801,7 @@ export default function App() {
     <div
       className={`app${canvasMode === 'present' ? ` present${presentFull ? ' present-full' : ''}` : ''}`}
     >
+      <EditorFileActions kind="html" documentKey={path} dirty={dirty} onSave={()=>doSave('save')} />
       <Ribbon
         disabled={status !== 'ready'}
         dirty={dirty}

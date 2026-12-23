@@ -7,6 +7,7 @@ import { resetStaleEditorContext } from './context-reset'
  * (snapshots, edit journal, lazy streaming state) and the live Univer
  * spreadsheet instance. Extracted from App.tsx; they hold no React state.
  */
+import { ratioFromPercent } from './zoom-range'
 import {
   BaselineOffset,
   BooleanNumber,
@@ -542,8 +543,10 @@ export function loadWorkbookSkeleton(runtime: UniverRuntime | null, file: Workbo
             ),
             ...toUniverFreeze(sheet.freeze),
             // Excel restores the saved normal-view zoom on open; without it
-            // a sheet authored at 70% opens cropped to the 100% viewport.
-            ...(sheet.zoomScale === undefined ? {} : { zoomRatio: sheet.zoomScale / 100 }),
+            // a sheet authored at 70% opens cropped to the 100% viewport. The
+            // percent is Excel's: Univer draws it at the platform's base
+            // (zoom-range.ts), 100% included
+            zoomRatio: ratioFromPercent(sheet.zoomScale ?? 100),
             columnData: createColumnData(sheet, file.styles, columnCount),
             cellData: {},
           },
@@ -4524,6 +4527,7 @@ function applyMerges(
   let appliedAny = false
   try {
     for (const merge of merges) {
+      if (merge.endRow <= merge.startRow && merge.endColumn <= merge.startColumn) continue
       const key = `${merge.startRow}:${merge.startColumn}:${merge.endRow}:${merge.endColumn}`
       if (applied.has(key)) continue
       applied.add(key)
@@ -5436,6 +5440,20 @@ export function measureWrapRowsFromCells(
     wrapMeasureGate.pending.push({ worksheet, rows, keepTaller, fromCells })
     return
   }
+  const fallbackRows = fitRowsFromCells(runtime, worksheet, rows, fromCells, keepTaller)
+  measureWrapAutoFitRows(worksheet, fallbackRows, keepTaller)
+}
+
+/// The payload fit itself: measures with the font cache and writes the
+/// heights through the row auto-height mutation, neither of which needs the
+/// auto-height interceptor. Returns the rows it declined.
+function fitRowsFromCells(
+  runtime: UniverRuntime,
+  worksheet: UniverWorksheet,
+  rows: readonly number[],
+  fromCells: WrapMeasureFromCells,
+  keepTaller: boolean,
+): readonly number[] {
   const sheet = worksheet.getSheet()
   const current = readAutoHeights(worksheet, rows)
   const { heights, fallbackRows } = batchWrapRowHeights(
@@ -5460,7 +5478,36 @@ export function measureWrapRowsFromCells(
       journalSuppression.active = false
     }
   }
-  measureWrapAutoFitRows(worksheet, fallbackRows, keepTaller)
+  return fallbackRows
+}
+
+/// Print lays rows out at their stored heights, and a renderer that never
+/// reaches Rendered (the hidden headless-export window never draws its first
+/// frame) keeps every load-time wrap measure queued: the rows of wrapped text
+/// print one line high and the text is cut. Runs the measures fitted from
+/// chunk payloads now; the rows they decline, which need the interceptor,
+/// stay queued for the stage. A no-op once the gate is open.
+export function runPayloadWrapMeasuresNow(): void {
+  const runtime = wrapMeasureGate.runtime
+  if (wrapMeasureGate.ready || !runtime) return
+  const waiting: PendingWrapMeasure[] = []
+  for (const item of wrapMeasureGate.pending.splice(0)) {
+    if (!item.fromCells) {
+      waiting.push(item)
+      continue
+    }
+    const declined = fitRowsFromCells(
+      runtime,
+      item.worksheet,
+      item.rows,
+      item.fromCells,
+      item.keepTaller,
+    )
+    if (declined.length > 0) {
+      waiting.push({ worksheet: item.worksheet, rows: declined, keepTaller: item.keepTaller })
+    }
+  }
+  wrapMeasureGate.pending.push(...waiting)
 }
 
 function readAutoHeights(worksheet: UniverWorksheet, rows: readonly number[]): Map<number, number> {

@@ -3,6 +3,8 @@ export const strings = {
     aiPanelTitle: '大狗AI',
     mdThemeTitle: '文档主题',
     mdThemeDefault: '默认（跟随文档主题）',
+    mdThemeUserSection: '你的主题',
+    mdThemeOpenFolder: '打开主题文件夹…',
     renameNeedsSave: '先保存或放弃改动，再改文件后缀',
     diskChangedMsg: '这个文件已被其他程序修改。',
     diskConflictMsg: '这个文件在磁盘上已被修改，保存会覆盖那些改动。',
@@ -284,6 +286,8 @@ export const strings = {
     aiPanelTitle: 'BigDog AI',
     mdThemeTitle: 'Document theme',
     mdThemeDefault: 'Default (follow the document theme)',
+    mdThemeUserSection: 'Your themes',
+    mdThemeOpenFolder: 'Open themes folder…',
     renameNeedsSave: 'Save or discard your changes before changing the extension',
     diskChangedMsg: 'This file was changed by another program.',
     diskConflictMsg: 'This file changed on disk; saving will overwrite those changes.',
@@ -575,6 +579,8 @@ export const strings = {
     aiPanelTitle: 'BigDog AI',
     mdThemeTitle: 'Chủ đề tài liệu',
     mdThemeDefault: 'Mặc định (theo chủ đề tài liệu)',
+    mdThemeUserSection: 'Chủ đề của bạn',
+    mdThemeOpenFolder: 'Mở thư mục chủ đề…',
     renameNeedsSave: 'Hãy lưu hoặc hủy thay đổi trước khi đổi phần mở rộng',
     diskChangedMsg: 'Tệp này đã bị một chương trình khác thay đổi.',
     diskConflictMsg: 'Tệp này đã thay đổi trên đĩa; lưu sẽ ghi đè các thay đổi đó.',
@@ -865,6 +871,8 @@ export const strings = {
     aiPanelTitle: 'BigDog AI',
     mdThemeTitle: 'Belge teması',
     mdThemeDefault: 'Varsayılan (belge temasını izle)',
+    mdThemeUserSection: 'Temalarınız',
+    mdThemeOpenFolder: 'Temalar klasörünü aç…',
     renameNeedsSave: 'Uzantıyı değiştirmeden önce değişikliklerinizi kaydedin veya atın',
     diskChangedMsg: 'Bu dosya başka bir program tarafından değiştirildi.',
     diskConflictMsg: 'Bu dosya diskte değişti; kaydetmek bu değişikliklerin üzerine yazacak.',
@@ -1158,6 +1166,8 @@ export const strings = {
     aiPanelTitle: 'BigDog AI',
     mdThemeTitle: 'Dokumentumtéma',
     mdThemeDefault: 'Alapértelmezett (a dokumentumtéma szerint)',
+    mdThemeUserSection: 'Saját témák',
+    mdThemeOpenFolder: 'Témák mappájának megnyitása…',
     renameNeedsSave:
       'Mentsd el vagy dobd el a módosításokat, mielőtt megváltoztatod a kiterjesztést',
     diskChangedMsg: 'A fájlt egy másik program módosította.',
@@ -1454,6 +1464,8 @@ export const strings = {
   ja: {
     mdThemeTitle: 'ドキュメントテーマ',
     mdThemeDefault: 'デフォルト（ドキュメントテーマに従う）',
+    mdThemeUserSection: '自分のテーマ',
+    mdThemeOpenFolder: 'テーマフォルダーを開く…',
     renameNeedsSave: '拡張子を変更する前に変更を保存または破棄してください',
     diskChangedMsg: 'このファイルは他のプログラムによって変更されました。',
     diskConflictMsg:
@@ -1745,6 +1757,8 @@ export const strings = {
   ko: {
     mdThemeTitle: '문서 테마',
     mdThemeDefault: '기본값(문서 테마 따르기)',
+    mdThemeUserSection: '내 테마',
+    mdThemeOpenFolder: '테마 폴더 열기…',
     renameNeedsSave: '확장자를 바꾸기 전에 변경 사항을 저장하거나 버리세요',
     diskChangedMsg: '이 파일이 다른 프로그램에서 변경되었습니다.',
     diskConflictMsg: '이 파일이 디스크에서 변경되었습니다. 저장하면 해당 변경 사항을 덮어씁니다.',
@@ -2036,6 +2050,8 @@ export const strings = {
   fr: {
     mdThemeTitle: 'Thème du document',
     mdThemeDefault: 'Par défaut (suivre le thème du document)',
+    mdThemeUserSection: 'Vos thèmes',
+    mdThemeOpenFolder: 'Ouvrir le dossier des thèmes…',
     renameNeedsSave: "Enregistrez ou annulez vos modifications avant de changer l'extension",
     diskChangedMsg: 'Ce fichier a été modifié par un autre programme.',
     diskConflictMsg:
@@ -2333,6 +2349,8 @@ export const strings = {
   de: {
     mdThemeTitle: 'Dokumentthema',
     mdThemeDefault: 'Standard (dem Dokumentthema folgen)',
+    mdThemeUserSection: 'Eigene Designs',
+    mdThemeOpenFolder: 'Designordner öffnen…',
     renameNeedsSave:
       'Speichern oder verwerfen Sie Ihre Änderungen, bevor Sie die Erweiterung ändern',
     diskChangedMsg: 'Diese Datei wurde von einem anderen Programm geändert.',
@@ -2630,6 +2648,8 @@ export const strings = {
   es: {
     mdThemeTitle: 'Tema del documento',
     mdThemeDefault: 'Predeterminado (seguir el tema del documento)',
+    mdThemeUserSection: 'Tus temas',
+    mdThemeOpenFolder: 'Abrir la carpeta de temas…',
     renameNeedsSave: 'Guarda o descarta los cambios antes de cambiar la extensión',
     diskChangedMsg: 'Otro programa modificó este archivo.',
     diskConflictMsg: 'Este archivo cambió en el disco; guardar sobrescribirá esos cambios.',
@@ -2926,6 +2946,8 @@ export const strings = {
   th: {
     mdThemeTitle: 'ธีมเอกสาร',
     mdThemeDefault: 'ค่าเริ่มต้น (ตามธีมเอกสาร)',
+    mdThemeUserSection: 'ธีมของคุณ',
+    mdThemeOpenFolder: 'เปิดโฟลเดอร์ธีม…',
     renameNeedsSave: 'บันทึกหรือยกเลิกการเปลี่ยนแปลงก่อนเปลี่ยนนามสกุลไฟล์',
     diskChangedMsg: 'ไฟล์นี้ถูกแก้ไขโดยโปรแกรมอื่น',
     diskConflictMsg: 'ไฟล์นี้ถูกแก้ไขในดิสก์ การบันทึกจะเขียนทับการเปลี่ยนแปลงเหล่านั้น',
@@ -3214,6 +3236,8 @@ export const strings = {
   id: {
     mdThemeTitle: 'Tema dokumen',
     mdThemeDefault: 'Bawaan (ikuti tema dokumen)',
+    mdThemeUserSection: 'Tema Anda',
+    mdThemeOpenFolder: 'Buka folder tema…',
     renameNeedsSave: 'Simpan atau batalkan perubahan Anda sebelum mengubah ekstensi',
     diskChangedMsg: 'File ini diubah oleh program lain.',
     diskConflictMsg: 'File ini berubah di disk; menyimpan akan menimpa perubahan tersebut.',
@@ -3505,6 +3529,8 @@ export const strings = {
   ru: {
     mdThemeTitle: 'Тема документа',
     mdThemeDefault: 'По умолчанию (как тема документа)',
+    mdThemeUserSection: 'Ваши темы',
+    mdThemeOpenFolder: 'Открыть папку тем…',
     renameNeedsSave: 'Сохраните или отмените изменения перед сменой расширения',
     diskChangedMsg: 'Этот файл изменён другой программой.',
     diskConflictMsg: 'Этот файл изменён на диске; сохранение перезапишет эти изменения.',
@@ -3797,6 +3823,8 @@ export const strings = {
   ar: {
     mdThemeTitle: 'سمة المستند',
     mdThemeDefault: 'الافتراضي (اتباع سمة المستند)',
+    mdThemeUserSection: 'سماتك',
+    mdThemeOpenFolder: 'فتح مجلد السمات…',
     renameNeedsSave: 'احفظ تغييراتك أو تجاهلها قبل تغيير الامتداد',
     diskChangedMsg: 'تم تغيير هذا الملف بواسطة برنامج آخر.',
     diskConflictMsg: 'تغيّر هذا الملف على القرص؛ سيؤدي الحفظ إلى استبدال تلك التغييرات.',
@@ -4085,6 +4113,8 @@ export const strings = {
   pt: {
     mdThemeTitle: 'Tema do documento',
     mdThemeDefault: 'Padrão (seguir o tema do documento)',
+    mdThemeUserSection: 'Seus temas',
+    mdThemeOpenFolder: 'Abrir a pasta de temas…',
     renameNeedsSave: 'Salve ou descarte as alterações antes de mudar a extensão',
     diskChangedMsg: 'Este arquivo foi alterado por outro programa.',
     diskConflictMsg: 'Este arquivo mudou no disco; salvar substituirá essas alterações.',
@@ -4379,6 +4409,8 @@ export const strings = {
   it: {
     mdThemeTitle: 'Tema del documento',
     mdThemeDefault: 'Predefinito (segui il tema del documento)',
+    mdThemeUserSection: 'I tuoi temi',
+    mdThemeOpenFolder: 'Apri la cartella dei temi…',
     renameNeedsSave: "Salva o annulla le modifiche prima di cambiare l'estensione",
     diskChangedMsg: 'Questo file è stato modificato da un altro programma.',
     diskConflictMsg:
@@ -4674,6 +4706,8 @@ export const strings = {
   pl: {
     mdThemeTitle: 'Motyw dokumentu',
     mdThemeDefault: 'Domyślnie (zgodnie z motywem dokumentu)',
+    mdThemeUserSection: 'Twoje motywy',
+    mdThemeOpenFolder: 'Otwórz folder motywów…',
     renameNeedsSave: 'Zapisz lub odrzuć zmiany przed zmianą rozszerzenia',
     diskChangedMsg: 'Ten plik został zmieniony przez inny program.',
     diskConflictMsg: 'Ten plik zmienił się na dysku; zapisanie nadpisze te zmiany.',
@@ -4967,6 +5001,8 @@ export const strings = {
     aiPanelTitle: 'BigDog AI',
     mdThemeTitle: 'Motiv dokumentu',
     mdThemeDefault: 'Výchozí (podle motivu dokumentu)',
+    mdThemeUserSection: 'Vaše motivy',
+    mdThemeOpenFolder: 'Otevřít složku motivů…',
     renameNeedsSave: 'Před změnou přípony uložte nebo zrušte změny',
     diskChangedMsg: 'Tento soubor změnil jiný program.',
     diskConflictMsg: 'Tento soubor se na disku změnil; uložení tyto změny přepíše.',
@@ -5256,6 +5292,8 @@ export const strings = {
   nl: {
     mdThemeTitle: 'Documentthema',
     mdThemeDefault: 'Standaard (documentthema volgen)',
+    mdThemeUserSection: 'Je thema’s',
+    mdThemeOpenFolder: 'Themamap openen…',
     renameNeedsSave: 'Sla uw wijzigingen op of verwerp ze voordat u de extensie wijzigt',
     diskChangedMsg: 'Dit bestand is door een ander programma gewijzigd.',
     diskConflictMsg: 'Dit bestand is op schijf gewijzigd; opslaan overschrijft die wijzigingen.',
@@ -5549,6 +5587,8 @@ export const strings = {
   ms: {
     mdThemeTitle: 'Tema dokumen',
     mdThemeDefault: 'Lalai (ikut tema dokumen)',
+    mdThemeUserSection: 'Tema anda',
+    mdThemeOpenFolder: 'Buka folder tema…',
     renameNeedsSave: 'Simpan atau buang perubahan anda sebelum menukar sambungan',
     diskChangedMsg: 'Fail ini telah diubah oleh program lain.',
     diskConflictMsg: 'Fail ini berubah pada cakera; menyimpan akan menulis ganti perubahan itu.',
@@ -5840,6 +5880,8 @@ export const strings = {
   he: {
     mdThemeTitle: 'ערכת נושא של המסמך',
     mdThemeDefault: 'ברירת מחדל (בהתאם לערכת המסמך)',
+    mdThemeUserSection: 'ערכות הנושא שלך',
+    mdThemeOpenFolder: 'פתיחת תיקיית ערכות הנושא…',
     renameNeedsSave: 'שמור או בטל את השינויים לפני שינוי הסיומת',
     diskChangedMsg: 'קובץ זה שונה על ידי תוכנית אחרת.',
     diskConflictMsg: 'קובץ זה השתנה בדיסק; שמירה תדרוס את השינויים האלה.',
@@ -6125,6 +6167,8 @@ export const strings = {
   hi: {
     mdThemeTitle: 'दस्तावेज़ थीम',
     mdThemeDefault: 'डिफ़ॉल्ट (दस्तावेज़ थीम का पालन करें)',
+    mdThemeUserSection: 'आपकी थीम',
+    mdThemeOpenFolder: 'थीम फ़ोल्डर खोलें…',
     renameNeedsSave: 'एक्सटेंशन बदलने से पहले अपने बदलाव सहेजें या छोड़ें',
     diskChangedMsg: 'यह फ़ाइल किसी अन्य प्रोग्राम द्वारा बदली गई।',
     diskConflictMsg: 'यह फ़ाइल डिस्क पर बदल गई है; सहेजने से वे बदलाव मिट जाएँगे।',
@@ -6417,6 +6461,8 @@ export const strings = {
     aiPanelTitle: '大狗AI',
     mdThemeTitle: '文件主題',
     mdThemeDefault: '預設（跟隨文件主題）',
+    mdThemeUserSection: '你的主題',
+    mdThemeOpenFolder: '開啟主題資料夾…',
     renameNeedsSave: '先儲存或捨棄變更，再更改副檔名',
     diskChangedMsg: '這個檔案已被其他程式修改。',
     diskConflictMsg: '這個檔案在磁碟上已被修改，儲存會覆寫那些變更。',

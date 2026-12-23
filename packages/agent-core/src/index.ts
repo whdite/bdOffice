@@ -150,3 +150,5 @@ export { createEditorSaveSkill, withEditorSaveSkill, type EditorSaveBridge } fro
 
 export { skillDisplayTitle, skillDisplayDescription } from './skill-presentation'
 export type { InstalledSkillEntry, SkillPresentationEntry } from './skill-presentation'
+
+export * from './office-workflows'

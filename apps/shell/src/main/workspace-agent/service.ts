@@ -1,3 +1,12 @@
+import {
+  officeWorkflow,
+  officeWorkflows,
+  workflowDefinition,
+  workflowError,
+  workflowExecution,
+  workflowFailure,
+} from '@genoffice/agent-core/office-workflows'
+import { runOfficeWorkflow, type WorkflowHost } from '@genoffice/pipelines/office/workflow'
 import { sessionPhaseForTask, type AgentSessionPhase } from '@genoffice/agent-core'
 import { botToolsFor, botExtraOfficeTool, botOfficeTool, isBotReadTool, isBotTool } from '../experimental-bot/tools'
 import { BotTurnReceipts, botWriteGuard, botBoardRequest, botSourceAllowsOfficeWrite } from '../experimental-bot/turn-receipts'
@@ -3987,6 +3996,7 @@ export interface WorkspaceAgentRuntimeOptions {
   documentContext?: DocumentContextService
   /** Supplied only by the trusted local Shell, not inferred from model or imported Session data. */
   resolveUserPath?(requested: string, cwd: string): Promise<string>
+  workflowHost?(): Omit<WorkflowHost, 'resolve'>
   defaultOutputDirectory?(): string
   knowledge?: {
     list(): unknown
@@ -4431,6 +4441,7 @@ function sourceFactSchema(location: 'cell' | 'blockId' | 'page') {
 }
 
 export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
+  ...officeWorkflows.map((t) => workflowDefinition(t)),
   toolDef(
     'office.export',
     'Convert or export a saved, closed file to a NEW outputPath. For a legacy or delimited input whose workspace.file_info has targetFormat, use that native format (docx/xlsx/pptx) to create an editable copy without changing the original (DOC, XLS, XLSB, CSV, TSV, ODF, HWP, PPT). Native document exports use the existing layout engines. Only when explicitly requested on Windows with local WPS Office: docx/markdown/html to wps, xlsx to et, pptx to dps, pdf to wps/et/dps. For ordinary WPS compatibility prefer docx/xlsx/pptx. Never rename a file extension to convert it or use shell commands. Save and close modified source documents first.',
@@ -5071,6 +5082,7 @@ export const P0_WORKSPACE_TOOL_NAMES = P0_WORKSPACE_TOOL_DEFS.map((definition) =
 export const P1_WORKSPACE_TOOL_NAMES = P1_WORKSPACE_TOOL_DEFS.map((definition) => definition.name)
 
 function workspaceToolInputError(name: string, input: Record<string, unknown>): string | null {
+  if (officeWorkflow(name)) return workflowError(name, input)
   const definition = WORKSPACE_TOOL_DEFS.find((tool) => tool.name === name)
   if (!definition) return null
   const invalid = validateToolInput(definition.inputSchema, input)
@@ -8215,6 +8227,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         .filter((definition) => !WORKSPACE_TOOL_DEFS.some((item) => item.name === definition.name)),
     ].filter(
       (tool) =>
+        (!officeWorkflow(tool.name) || !!this.options.workflowHost) &&
         (record.purpose !== 'bot' ||
           botTools.some((def) => def.name === tool.name) ||
           botOfficeTool(tool.name, !!workspaceToolDescriptor(WORKSPACE_TOOL_CATALOG, tool.name))),
@@ -8294,6 +8307,19 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         )
         if (!edits.length) return false
         for (const edit of edits) {
+          if (edit.operation === 'created' && edit.tools.every((name) => !!officeWorkflow(name))) {
+            const path = await runtime.workspace.resolvePath(edit.path)
+            if (
+              !edit.savedDiskHash ||
+              this.options.isFileDirty?.(path) ||
+              runtime.documents
+                .list()
+                .some((d) => pathIdentity(d.path) === pathIdentity(path) && d.dirty) ||
+              edit.savedDiskHash !== bytesFingerprint(await readFile(path))
+            )
+              return false
+            continue
+          }
           if (!edit.savedDiskHash || !edit.savedModelHash) return false
           const session = await runtime.documents.open(edit.path)
           const disk = await readFile(await runtime.workspace.resolvePath(edit.path))
@@ -8862,6 +8888,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
   }
 
   /** Capture history and cursor in one synchronous read, including uncommitted stream text. */
+  // A mobile heartbeat needs neither the event payloads nor a rebuilt transcript.
+  async getSessionDisplayCursor(sessionId: string): Promise<number> {
+    return (await this.runtimeFor(sessionId, true)).eventLog.lastSequence
+  }
   async getSessionDisplaySnapshot(sessionId: string): Promise<{
     messages: Array<{ role: string; text?: string }>
     cursor: number
@@ -9704,6 +9734,72 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     return () => runtime.listeners.delete(listener)
   }
 
+  private async executeOfficeWorkflow(
+    runtime: RuntimeSession,
+    call: AgentToolCall,
+    signal?: AbortSignal,
+  ): Promise<ToolExecution> {
+    const host = this.options.workflowHost?.()
+    if (!host)
+      return workflowExecution(
+        workflowFailure(Error('File workflows unavailable in this workspace.')),
+      )
+    const scoped = runtime.record.purpose === 'bot' || !this.options.resolveUserPath
+    const dirty = host.dirty
+    const workspace = runtime.workspace
+    const copies: NonNullable<ToolExecution['savedCopies']> = []
+    const reply = await runOfficeWorkflow(
+      {
+        ...host,
+        // Bot files and templates must stay below the bot's own workspace.
+        ...(scoped
+          ? {
+              library: join(workspace.root, '.office-templates'),
+              extraTemplates: undefined,
+              defaultFolder: () => workspace.root,
+              allowed: (p: string) => isWithinWorkspace(workspace.root, p) && host.allowed(p),
+            }
+          : {}),
+        dirty: async (p) =>
+          runtime.documents
+            .list()
+            .some((d) => pathIdentity(d.path) === pathIdentity(p) && d.dirty) || (await dirty(p)),
+        resolve: (p) => workspace.resolvePath(p),
+        witness: (path, data) => {
+          host.witness?.(path, data)
+          copies.push({ path, sha256: bytesFingerprint(data) })
+        },
+        display: (p) => workspace.displayPath(p),
+      },
+      call.name,
+      call.input,
+      signal,
+    )
+    const execution = workflowExecution(reply)
+    if (copies.length) execution.savedCopies = copies
+    for (const row of reply.rows) {
+      if (!row.path || !row.sha256 || row.templateId) continue
+      const path = row.path
+      const type = fileTypeFor(path)
+      const checkpoints = runtime.activeAgentRun?.checkpoints
+      if (checkpoints && !checkpoints.has(path)) {
+        checkpoints.set(path, {
+          path,
+          type,
+          operation: 'created',
+          live: false,
+          mutationCount: 1,
+          tools: [call.name],
+          summaries: [row.note],
+          undoable: true,
+          savedDiskHash: row.sha256,
+        })
+      }
+      this.emit(runtime, { type: 'document.created', file: { path, type, operation: 'created' } })
+    }
+    return execution
+  }
+
   private async executeTool(
     runtime: RuntimeSession,
     call: AgentToolCall,
@@ -9714,6 +9810,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     try {
       const invalid = workspaceToolInputError(call.name, input)
       if (invalid) throw new Error(invalid)
+      if (officeWorkflow(call.name)) return this.executeOfficeWorkflow(runtime, call, signal)
       switch (call.name) {
         case 'pptx.search_resources': {
           const resources = await searchSlideResources(

@@ -193,6 +193,55 @@ export function unshiftRunRect(r: DOMRect, text: Node, zoomFactor: number): DOMR
 }
 const RUN_SHIFT_STOP = 'p, h1, h2, h3, h4, h5, h6, li, td, th, .doc-li, .doc-textbox-para'
 
+/** Layout coordinates of the first line after a manual break, net of injected page gaps. */
+export function measureLineAfterBreak(
+  block: Element,
+  br: Element,
+  range: Range,
+  blockTop: number,
+  zoom: number,
+  gapAbove: (y: number) => number,
+): number | undefined {
+  const walker = block.ownerDocument.createTreeWalker(block, NodeFilter.SHOW_TEXT)
+  walker.currentNode = br
+  const firstRect = () => Array.from(range.getClientRects?.() ?? []).find(r => r.width > 0 && r.height > 0)
+  const relative = (top: number) => (top - blockTop - gapAbove(top)) / zoom
+  for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+    const run = text.parentElement
+    if (!run || !text.textContent?.trim() || run.closest('.page-gap')) continue
+    range.selectNodeContents(text)
+    const ink = firstRect()
+    if (!ink) continue
+    // Exact-line runs can have a zero line box. Word uses the paragraph pitch in that case.
+    const runHeight = parseFloat(getComputedStyle(run).lineHeight)
+    const lineHeight = runHeight > 0 ? runHeight : parseFloat(getComputedStyle(block).lineHeight)
+    const leading = Number.isFinite(lineHeight) ? Math.max(0, lineHeight - ink.height / zoom) / 2 : 0
+    return Math.max(0, relative(ink.top) - leading)
+  }
+  // No text after the break, e.g. an inline picture or an empty paragraph.
+  range.setStartAfter(br)
+  range.setEnd(block, block.childNodes.length)
+  const rect = firstRect()
+  return rect ? Math.max(0, relative(rect.top)) : undefined
+}
+
+/**
+ * An upright inline picture on an exact line rests on the baseline with no flow
+ * height and is cut at the line top (styles.css .doc-lh-exact, the node view
+ * sets --doc-pic-h): only its part inside the line belongs to the flow, the
+ * rest reaches up over the line above.
+ */
+export function exactLinePictureRect(r: DOMRect, im: Element, zoomFactor: number): DOMRect {
+  if (!(im.parentElement as HTMLElement | null)?.style.getPropertyValue('--doc-pic-h')) return r
+  const clip = getComputedStyle(im).getPropertyValue('clip-path')
+  if (!clip || clip === 'none') return r
+  const block = im.closest(RUN_SHIFT_STOP)
+  const lh = block ? parseFloat(getComputedStyle(block).lineHeight) : NaN
+  if (!(lh > 0)) return r
+  const h = Math.min(r.height, 0.8 * lh * zoomFactor)
+  return new DOMRect(r.x, r.bottom - h, r.width, h)
+}
+
 function inFlowRects(el: HTMLElement, range: Range, zoomFactor: number): DOMRect[] {
   const out: DOMRect[] = []
   if (typeof range.getClientRects !== 'function') return out
@@ -212,7 +261,7 @@ function inFlowRects(el: HTMLElement, range: Range, zoomFactor: number): DOMRect
       if ((cs.float && cs.float !== 'none') || cs.position === 'absolute') flow = false
     }
     const r = im.getBoundingClientRect()
-    if (flow && r.height > 0 && r.width > 0) out.push(r)
+    if (flow && r.height > 0 && r.width > 0) out.push(exactLinePictureRect(r, im, zoomFactor))
   }
   return out
 }
@@ -553,14 +602,8 @@ export function measureBlocks(
     // DOM holds (the shadow comparison keeps the two in step)
     const planned = plan && plan.breakCount === breakEls.length ? plan : undefined
     const gapAbove = (y: number) => gapRects.reduce((s, g) => (g.top <= y ? s + g.height : s), 0)
-    // Y of the line starting after a break: its ink top, element-relative and
-    // net of inline gaps a previous pass already inserted there
-    const lineAfter = (r: Range, b: Element): number | undefined => {
-      r.setStartAfter(b)
-      r.setEnd(el, el.childNodes.length)
-      const first = Array.from(r.getClientRects?.() ?? []).find((c) => c.height > 0 && c.width > 0)
-      return first ? (first.top - rect.top - gapAbove(first.top)) / zoomFactor : undefined
-    }
+    const lineAfter = (r: Range, b: Element) =>
+      measureLineAfterBreak(el, b, r, rect.top, zoomFactor, gapAbove)
     // break-only paragraph: marked for dedicated placement — Word pushes it into a
     // deliberate blank page when its line doesn't fit at the page bottom. Word
     // renders a single break line; the DOM lays out one line box per break (the

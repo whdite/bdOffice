@@ -1,3 +1,4 @@
+import { createOfficeWorkflowSkill } from '@genoffice/agent-core/office-workflows'
 import { createEditorSaveSkill } from '@genoffice/agent-core'
 import { useManagedChatActivation, managedChatRows } from '@genoffice/ui'
 import { createChatPersistence, restoreChatContext } from '@genoffice/project-store/browser'
@@ -315,6 +316,7 @@ export function AiPanel({
       runTimeoutError: () => tGlobal('aiTimeoutError'),
       skill: composeSkills('markdown+search', '', [
         createEditorSaveSkill(),
+        createOfficeWorkflowSkill('markdown'),
         createMarkdownSkill(
           () => depsRef.current.getEditor(),
           {
@@ -708,8 +710,8 @@ export function AiPanel({
     },
   }
   // [name](filenav:///abs/path) citations open the cited file in its own app
-  const fileNav = createFileNav((path) => {
-    void window.markdownApi.openSourcePath(path)
+  const fileNav = createFileNav((path, page) => {
+    void window.markdownApi.openSourcePath(path, page !== undefined ? { page } : undefined)
   })
 
   /** submit every still-anchored queued edit as one batch run */

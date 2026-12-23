@@ -39,7 +39,10 @@ final class NativeNetwork {
             builder.method(verb,verb.equals("GET")?null:RequestBody.create(body,MediaType.get("application/json")));
             String cert=call.optString("lanCertificate","");
             OkHttpClient route=cert.isEmpty()?client:lan.client(client,url,cert);
-            route.newCall(builder.build()).enqueue(new Callback(){
+            Call request = route.newCall(builder.build());
+            int timeout = Math.max(1000, Math.min(180000, call.optInt("timeout", 180000)));
+            request.timeout().timeout(timeout, TimeUnit.MILLISECONDS);
+            request.enqueue(new Callback(){
                 public void onFailure(Call call,IOException error){emit(key,"error","NETWORK_ERROR");}
                 public void onResponse(Call call,Response response){try(response){ResponseBody responseBody=response.body();if(responseBody==null||responseBody.contentLength()>4*1024*1024)throw new IOException();java.io.ByteArrayOutputStream output=new java.io.ByteArrayOutputStream();byte[] buffer=new byte[8192];java.io.InputStream input=responseBody.byteStream();int length;while((length=input.read(buffer))!=-1){if(output.size()+length>4*1024*1024)throw new IOException();output.write(buffer,0,length);}emit(key,"http",new JSONObject().put("status",response.code()).put("body",new String(output.toByteArray(),java.nio.charset.StandardCharsets.UTF_8)));}catch(Exception e){emit(key,"error","INVALID_RESPONSE");}}
             });

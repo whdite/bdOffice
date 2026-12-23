@@ -1,6 +1,8 @@
 # AI BigDog Android
 
-The [Windows 1.3.1 release](https://github.com/whdite/bdOffice/releases/tag/v1.3.1) includes the same signed Android 0.2.0 companion shipped with 1.3.0. If you already have 0.2.0, update the desktop only. The companion supports task decisions, file attachments, document previews and saving original files.
+The latest [published Android package](https://github.com/whdite/bdOffice/releases/tag/v1.3.6) is 1.3.6. The updates below are in the development branch.
+
+This companion runs office tasks on the paired desktop. It supports reading older messages, filtering active or unread conversations, marking one task notification as read and saving verified files. Open Settings to check the connection or enable battery-saving sync. When a transfer is interrupted, select the same file on the same computer and retry before the temporary data expires.
 
 Build, pairing and runtime instructions are in [docs/MOBILE.md](../../docs/MOBILE.md). The interface uses uni-app; the native Android container provides RTC, keystore, network, PDF and QR capabilities.
 

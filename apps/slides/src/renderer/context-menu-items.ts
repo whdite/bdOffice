@@ -1,3 +1,5 @@
+import { menuSelection, selectionBounds } from './table-selection'
+import { flushActiveEdit } from './flush-active-edit'
 /**
  * Context-menu item builder extracted from App.tsx. Builds the
  * thumbnail/section/canvas/element menus from the latest App state (ActionCtx);
@@ -21,7 +23,7 @@ import * as tableActions from './table-actions'
 import { TABLE_SHADING_COLORS } from './components/table-shading-colors'
 import { saveDefaultShapeStyle, shapeStyleOf } from './default-shape'
 import { layoutLabel } from './layout-names'
-import { t } from './i18n/locale'
+import { getLang, t } from './i18n/locale'
 import { groupSections, setAllCollapsed } from './section-groups'
 
 export function buildCtxItems(ctx: ActionCtx): Array<CtxItem | null> {
@@ -228,6 +230,9 @@ export function buildCtxItems(ctx: ActionCtx): Array<CtxItem | null> {
     }
     const native = (op: 'cut' | 'copy' | 'paste') =>
       onSel(() => void window.slidesApi.nativeClipboard(op))
+    // Keep the edited cell as the target even when the last canvas pick was elsewhere.
+    const onCell = (action: (c: ActionCtx) => unknown) =>
+      onSel(() => void flushActiveEdit(ctx).then(() => action(ctx)))
     const editedId = ctx.editing?.sourceId ?? ctx.editingCell?.sourceId
     return [
       { label: t('appCtxCut'), hint: '⌘X', disabled: ctxMenu.collapsed, onClick: native('cut') },
@@ -239,6 +244,7 @@ export function buildCtxItems(ctx: ActionCtx): Array<CtxItem | null> {
         onClick: native('paste'),
       },
       null,
+      ...(ctx.editingCell ? tableStructureItems(onCell) : []),
       { label: t('ribbonBold'), hint: '⌘B', onClick: onSel(() => styleActions.onFormat('bold')) },
       {
         label: t('ribbonItalic'),
@@ -303,40 +309,12 @@ export function buildCtxItems(ctx: ActionCtx): Array<CtxItem | null> {
   const canUngroup = single && node?.type === 'group'
   const canRegroup =
     !!slide && !!arrangeActions.regroupCandidates(ctx.ungroupedSets, slide, selectedIds)
+  const selected = cell
+    ? selectionBounds(menuSelection(ctxMenu.targetId, cell, ctx.tablePick))
+    : undefined
   const tableItems: Array<CtxItem | null> = cell
     ? [
-        {
-          label: t('appCtxInsertRowAbove'),
-          onClick: () =>
-            void tableActions.tableStructureOp(ctx, ctxMenu.targetId, 'insert-row', cell.row, true),
-        },
-        {
-          label: t('appCtxInsertRowBelow'),
-          onClick: () =>
-            void tableActions.tableStructureOp(ctx, ctxMenu.targetId, 'insert-row', cell.row),
-        },
-        {
-          label: t('appCtxInsertColLeft'),
-          onClick: () =>
-            void tableActions.tableStructureOp(ctx, ctxMenu.targetId, 'insert-col', cell.col, true),
-        },
-        {
-          label: t('appCtxInsertColRight'),
-          onClick: () =>
-            void tableActions.tableStructureOp(ctx, ctxMenu.targetId, 'insert-col', cell.col),
-        },
-        {
-          label: t('appCtxDeleteRow'),
-          danger: true,
-          onClick: () =>
-            void tableActions.tableStructureOp(ctx, ctxMenu.targetId, 'delete-row', cell.row),
-        },
-        {
-          label: t('appCtxDeleteCol'),
-          danger: true,
-          onClick: () =>
-            void tableActions.tableStructureOp(ctx, ctxMenu.targetId, 'delete-col', cell.col),
-        },
+        ...tableStructureItems((action) => () => void action(ctx), selected),
         null,
         {
           label: t('appCtxMergeRight'),
@@ -454,12 +432,16 @@ export function buildCtxItems(ctx: ActionCtx): Array<CtxItem | null> {
       disabled: !ctx.hasClipboard,
       onClick: () => void clipboardActions.pasteClipboard(ctx),
     },
-    {
-      label: t('appCtxDelete'),
-      hint: '⌫',
-      danger: true,
-      onClick: () => void clipboardActions.deleteSelected(ctx),
-    },
+    ...(cell
+      ? []
+      : [
+          {
+            label: t('appCtxDelete'),
+            hint: '⌫',
+            danger: true,
+            onClick: () => void clipboardActions.deleteSelected(ctx),
+          },
+        ]),
     null,
     ...(node && isEditableText(node)
       ? [{ label: t('appCtxEditText'), onClick: () => ctx.startEdit(ctxMenu.targetId) } as CtxItem]
@@ -700,4 +682,50 @@ function nodeTypeName(node: { type: string } | undefined): string {
     default:
       return t('paneFormatShape')
   }
+}
+
+function tableStructureItems(
+  onTarget: (action: (ctx: ActionCtx) => unknown) => () => void,
+  selected?: { rows: number; cols: number },
+): CtxItem[] {
+  const labelCount = (label: string, count = 1) => (count > 1 ? `${label} (${count})` : label)
+  const insert = (label: Parameters<typeof t>[0], side: 'left' | 'right' | 'above' | 'below') => ({
+    label: labelCount(
+      t(label),
+      side === 'left' || side === 'right' ? selected?.cols : selected?.rows,
+    ),
+    onClick: onTarget((c) => tableActions.insertAtTarget(c, side)),
+  })
+  return [
+    {
+      label: t('ribbonInsert'),
+      sub: [
+        insert('appCtxInsertColLeft', 'left'),
+        insert('appCtxInsertColRight', 'right'),
+        insert('appCtxInsertRowAbove', 'above'),
+        insert('appCtxInsertRowBelow', 'below'),
+      ],
+    },
+    {
+      label: t('appCtxDelete'),
+      sub: [
+        {
+          label: labelCount(t('appCtxDeleteCol'), selected?.cols),
+          danger: true,
+          onClick: onTarget((c) => tableActions.deleteAtTarget(c, 'col')),
+        },
+        {
+          label: labelCount(t('appCtxDeleteRow'), selected?.rows),
+          danger: true,
+          onClick: onTarget((c) => tableActions.deleteAtTarget(c, 'row')),
+        },
+        null,
+        {
+          label: [t('appCtxDelete'), t('ribbonGroupTable')].join(getLang() === 'zh' ? '' : ' '),
+          danger: true,
+          onClick: onTarget((c) => tableActions.deleteTableAtTarget(c)),
+        },
+      ],
+    },
+  ]
 }

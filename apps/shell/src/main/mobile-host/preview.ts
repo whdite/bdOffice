@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join, delimiter } from 'node:path'
 import { exportViaApp } from '@genoffice/cli/app-export'
+import { convertOfficeImport } from '@genoffice/file-parse'
 import { fileCapability } from '@genoffice/file-parse/file-types'
 import { inspectImageFile } from '@genoffice/file-parse/image-file'
 import type { LocalImageDecoder } from '../local-file-reader'
@@ -41,7 +42,13 @@ export function createMobilePreview(
         const input = join(directory, name),
           output = join(directory, 'preview.pdf')
         await writeFile(input, bytes)
-        await exportViaApp(input, 'pdf', output, {
+        let source = input
+        if (cap.importAdapter && cap.importAdapter !== 'delimited') {
+          const imported = await convertOfficeImport(input)
+          source = join(directory, 'working-copy.' + imported.format)
+          await writeFile(source, imported.bytes, { flag: 'wx' })
+        }
+        await exportViaApp(source, 'pdf', output, {
           timeoutMs: 120_000,
           env: {
             ...process.env,

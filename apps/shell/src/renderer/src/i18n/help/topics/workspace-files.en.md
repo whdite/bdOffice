@@ -8,6 +8,7 @@ Use the Home direct command bar or **AI BigDog** in the sidebar to work across m
 - **Live streaming Markdown**: assistant answers stream directly in full Markdown without mid-reply truncation. Reasoning and tool calls stay neatly grouped in an expandable activity capsule, alongside in-conversation BigDog event stickers.
 - **Sticky approval dock**: pending write or command approvals stay pinned directly above the composer so you can click **Deny**, **Allow once** or **Allow round** immediately, with optional expandable technical details.
 - **Work records & receipts**: open **Work records** from the header status or sidebar tab to search tasks, filter unread items, inspect session outputs, compare changes and undo supported runs.
+- **Manage one record**　Right-click a record or select **…** to mark it as read or delete it. You have six seconds to undo a deletion. The original chat, files and task progress are preserved. A new result or request for a reply brings the task back.
 
 ## Drag targets decide the action
 

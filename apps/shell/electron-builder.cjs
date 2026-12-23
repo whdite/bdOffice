@@ -609,7 +609,12 @@ const config = {
   directories: {
     output: process.env.BUILD_DIR || 'release',
   },
-  files: ['out/**'],
+  files: [
+    'out/**',
+    '!**/node_modules/**/*.map',
+    '!**/node_modules/**/*.d.{ts,cts,mts}',
+    '!**/node_modules/**/*.tsbuildinfo',
+  ],
   // libloading resolves native DLLs through the SDK's physical module location.
   // Keep the SDK, platform metadata and its generated bridge together outside ASAR.
   asarUnpack: ['**/*.node', '**/node_modules/@trycua/**', '**/node_modules/@ubjs/**'],

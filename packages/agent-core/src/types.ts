@@ -120,6 +120,8 @@ export interface ToolExecution {
   mutated?: boolean
   /** Host receipt for the persisted bytes. Verified read-back is recorded after artifact checks. */
   savedFile?: { path: string; sha256: string; readBackVerified?: boolean }
+  /** Candidate output locations only. The journal matches each against the main-process writer. */
+  savedCopies?: Array<{ path: string; sha256: string }>
   /** The Word writer observed no intervening user transaction while drafting. */
   exclusiveWordDraft?: boolean
   wordPart?: WordPartEvidence

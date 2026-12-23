@@ -1,3 +1,4 @@
+import { menuSelection, selectionBounds, tableSelection } from './table-selection'
 /**
  * Table editing actions extracted from App.tsx: row/column
  * structure, merge/split, resize, cell text commit and Tab navigation.
@@ -14,6 +15,7 @@ export async function tableStructureOp(
   kind: 'insert-row' | 'delete-row' | 'insert-col' | 'delete-col',
   index: number,
   before?: boolean,
+  count = 1,
 ): Promise<void> {
   const r = await window.slidesApi.tableStructure({
     slideIndex: ctx.current,
@@ -21,11 +23,13 @@ export async function tableStructureOp(
     kind,
     index,
     ...(before ? { before: true } : {}),
+    ...(count > 1 ? { count } : {}),
   })
   if (r) {
     ctx.applySlide(ctx.current, r.slide)
     ctx.setSelectedIds([r.sourceId])
     ctx.setEditingCell(null)
+    ctx.setTablePick?.(null)
   } else {
     ctx.setStatus(
       kind.startsWith('delete')
@@ -148,4 +152,63 @@ export async function navigateCell(
     }
   }
   // Shift+Tab on the first cell: stay in place
+}
+
+// The overlay commits asynchronously. Use the target captured at the menu event.
+export function tableTarget(ctx: ActionCtx) {
+  const menu = ctx.ctxMenu
+  if (menu?.kind === 'element' && menu.cell)
+    return menuSelection(menu.targetId, menu.cell, ctx.tablePick)
+  if (ctx.editingCell) return tableSelection(ctx.editingCell.sourceId, ctx.editingCell)
+  return ctx.tablePick ?? null
+}
+
+export function insertAtTarget(ctx: ActionCtx, side: 'left' | 'right' | 'above' | 'below') {
+  const target = tableTarget(ctx)
+  if (!target) return
+  const { top, bottom, left, right, rows, cols } = selectionBounds(target)
+  return side === 'above' || side === 'below'
+    ? tableStructureOp(
+        ctx,
+        target.sourceId,
+        'insert-row',
+        side === 'above' ? top : bottom,
+        side === 'above',
+        rows,
+      )
+    : tableStructureOp(
+        ctx,
+        target.sourceId,
+        'insert-col',
+        side === 'left' ? left : right,
+        side === 'left',
+        cols,
+      )
+}
+
+export function deleteAtTarget(ctx: ActionCtx, axis: 'row' | 'col') {
+  const target = tableTarget(ctx)
+  if (!target) return
+  const { top, left, rows, cols } = selectionBounds(target)
+  return axis === 'row'
+    ? tableStructureOp(ctx, target.sourceId, 'delete-row', top, false, rows)
+    : tableStructureOp(ctx, target.sourceId, 'delete-col', left, false, cols)
+}
+
+export async function deleteTableAtTarget(ctx: ActionCtx) {
+  const target = tableTarget(ctx)
+  if (
+    !target ||
+    !ctx.slide?.nodes.some((n) => n.type === 'table' && n.sourceId === target.sourceId)
+  )
+    return
+  const changed = await window.slidesApi.deleteElement({
+    slideIndex: ctx.current,
+    sourceId: target.sourceId,
+  })
+  if (!changed) return
+  ctx.applySlide(ctx.current, changed)
+  ctx.setTablePick?.(null)
+  ctx.setEditingCell(null)
+  ctx.setSelectedIds([])
 }

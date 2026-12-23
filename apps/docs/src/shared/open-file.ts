@@ -17,7 +17,7 @@ export function isOpenableDocPath(path: string): boolean {
 }
 
 /** Which import filter converts a non-native openable document. */
-export type DocImportKind = 'odf' | 'word97' | 'hwp'
+export type DocImportKind = 'odf' | 'word97' | 'hwp' | 'wps'
 
 /**
  * The import filter an openable document needs: legacy Word 97-2003
@@ -26,6 +26,7 @@ export type DocImportKind = 'odf' | 'word97' | 'hwp'
  */
 export function docImportKindForPath(path: string): DocImportKind | null {
   const capability = fileCapability(path.trim())
+  if (capability.importAdapter === 'wps-office' && capability.open === 'docs') return 'wps'
   if (capability.importAdapter === 'odf-word') return 'odf'
   if (capability.importAdapter === 'word97') return 'word97'
   if (capability.importAdapter === 'hwp') return 'hwp'

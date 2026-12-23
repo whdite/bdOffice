@@ -4766,3 +4766,13 @@ button.kb-ask-card-name:hover {
   .recent-table:has(.cloud-row-upload) :is(.recent-columns,.recent-item){grid-template-columns:18px 24px minmax(0,1fr) 95px 24px 55px;gap:6px}
   .recent-table:has(.cloud-row-upload) :is(.recent-path,.recent-size,.col-path,.col-size){display:none}
 }
+
+.workspace-chat-markdown .ai-md-math-display { display: block; max-width: 100%; overflow-x: auto; }
+.workspace-chat-markdown .katex { font-size: 1.05em; white-space: nowrap; }
+.workspace-chat-markdown .workspace-file-citation {
+  appearance: none; border: none; padding: 0; background: none; font: inherit;
+  color: var(--accent, #2967bb); text-decoration: underline; text-underline-offset: .2em;
+  cursor: pointer; overflow-wrap: anywhere; max-width: 100%; text-align: start;
+}
+.workspace-file-citation:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.workspace-file-notice { font-size: .9em; opacity: .8; }

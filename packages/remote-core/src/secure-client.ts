@@ -152,16 +152,16 @@ export class SecureMobileConnection {
     })
     const transport = this.transport,
       noise = this.noise
+    const operation = path.endsWith('/rpc')
+      ? (data as { method?: string } | undefined)?.method
+      : undefined
     const result = new Promise((resolve, reject) => {
       const timer = setTimeout(
         () => {
           this.pending.delete(message.id)
           reject(new Error('RPC_TIMEOUT'))
         },
-        path.endsWith('/rpc') &&
-          (data as { method?: string } | undefined)?.method === 'artifacts.preview'
-          ? 180_000
-          : 30_000,
+        operation === 'artifacts.preview' ? 180_000 : operation === 'capabilities' ? 8_000 : 30_000,
       )
       this.pending.set(message.id, { resolve, reject, timer })
     })

@@ -1,3 +1,4 @@
+import { createOfficeWorkflowSkill } from '@genoffice/agent-core/office-workflows'
 import { createEditorSaveSkill } from '@genoffice/agent-core'
 import { useManagedChatActivation, managedChatRows } from '@genoffice/ui'
 import { createChatPersistence, restoreChatContext } from '@genoffice/project-store/browser'
@@ -866,6 +867,7 @@ export function AiPanel({
       systemSuffix: aiLangDirective,
       skill: composeSkills('docs+files+skills', '', [
         createEditorSaveSkill(),
+        createOfficeWorkflowSkill('docs', availableAttachments),
         // the reader's starred files; empty while the user stars nothing —
         // buildContext then returns '' and the skill stays out of the way.
         // Mounted only when the bridge carries the kb channel at all: a test
@@ -1105,8 +1107,8 @@ export function AiPanel({
     },
   }
   // [name](filenav:///abs/path) citations open the cited file in its own app
-  const fileNav = createFileNav((path) => {
-    void window.desktop.openSourcePath(path)
+  const fileNav = createFileNav((path, page) => {
+    void window.desktop.openSourcePath(path, page !== undefined ? { page } : undefined)
   })
 
   // follow the stream, but stop yanking once the user scrolls up to read;

@@ -1,6 +1,9 @@
-import { useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { placeFolderMenu, type FolderMenuAnchor } from './folder-menu-position'
 import {
-  ArrowUpRight16Regular,
+  MoreHorizontal16Regular,
+  Delete16Regular,
   Chat16Regular,
   CheckmarkCircle16Regular,
   Checkmark16Regular,
@@ -13,7 +16,7 @@ import {
   Search16Regular,
   Warning16Regular,
 } from '@fluentui/react-icons'
-import { officeTaskCopy, PortableOfficeResults } from '@genoffice/ui'
+import { officeTaskCopy, PortableOfficeResults, useDismissablePopover } from '@genoffice/ui'
 import type { PortableResultRecord } from '@genoffice/project-store'
 import type { AssistantTaskView } from '../../shared/assistant-task-api'
 
@@ -41,7 +44,9 @@ export function RecordList({
   working,
   results,
   onOpen,
+  throughCursor,
   onRead,
+  onDelete,
   onAllRead,
   onResults,
 }: {
@@ -53,7 +58,9 @@ export function RecordList({
   working: boolean
   results: { taskId: string; records: PortableResultRecord[] } | null
   onOpen: (task: AssistantTaskView) => void
-  onRead: (task: AssistantTaskView) => void
+  throughCursor: number
+  onRead: (task: AssistantTaskView, through: number) => void
+  onDelete: (task: AssistantTaskView, through: number) => void
   onAllRead: () => void
   onResults: (task: AssistantTaskView) => void
 }) {
@@ -96,6 +103,46 @@ export function RecordList({
     )
     .map((task) => ({ task, group: bucket(task) }))
     .sort((a, b) => a.group - b.group || b.task.updatedAt - a.task.updatedAt)
+  const shown = rows.slice(0, limit)
+  const [menu, setMenu] = useState<{
+    id: string
+    through: number
+    anchor: FolderMenuAnchor
+    opener: HTMLButtonElement
+  } | null>(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+  // Polls can reorder or replace every row. Resolve the original id, never the row index.
+  const selected = menu && shown.find(({ task }) => task.id === menu.id)?.task
+  useEffect(() => {
+    if (menu && !selected) setMenu(null)
+  }, [menu, selected])
+  useDismissablePopover(!!selected, () => setMenu(null), {
+    inside: () => [menuRef.current, menu?.opener],
+  })
+  useLayoutEffect(() => {
+    const popup = menuRef.current
+    if (!menu || !popup) return
+    const pos = placeFolderMenu(menu.anchor, popup.getBoundingClientRect(), {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    })
+    popup.style.left = pos.left + 'px'
+    popup.style.top = pos.top + 'px'
+    popup.querySelector<HTMLButtonElement>('button:enabled')?.focus({ preventScroll: true })
+    const close = () => setMenu(null)
+    window.addEventListener('resize', close)
+    return () => window.removeEventListener('resize', close)
+  }, [menu])
+  const openMenu = (id: string, opener: HTMLButtonElement, point?: FolderMenuAnchor) => {
+    if (working) return
+    const bounds = opener.getBoundingClientRect()
+    setMenu({
+      id,
+      through: throughCursor,
+      opener,
+      anchor: point ?? { x: bounds.right, y: bounds.bottom, above: bounds.top, align: 'end' },
+    })
+  }
   const clear = () => {
     setQuery('')
     setOnlyUnread(false)
@@ -163,7 +210,7 @@ export function RecordList({
           </div>
         )}
       </div>
-      <div className="ai-record-scroll">
+      <div className="ai-record-scroll" onScroll={() => menu && setMenu(null)}>
         {!rows.length && (
           <div className="ai-record-empty">
             <History20Regular aria-hidden="true" />
@@ -179,7 +226,7 @@ export function RecordList({
             )}
           </div>
         )}
-        {rows.slice(0, limit).map(({ task, group }, index) => {
+        {shown.map(({ task, group }, index) => {
           const isUnread = unread.has(task.id)
           const label =
             task.confirmation?.kind === 'clarification'
@@ -215,6 +262,29 @@ export function RecordList({
                 data-task-state={task.state}
                 data-kind={kind}
                 data-unread={isUnread}
+                data-menu-open={menu?.id === task.id || undefined}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const opener =
+                    e.currentTarget.querySelector<HTMLButtonElement>('.ai-record-options')
+                  if (opener)
+                    openMenu(
+                      task.id,
+                      opener,
+                      e.clientX || e.clientY
+                        ? { x: e.clientX, y: e.clientY, above: e.clientY }
+                        : undefined,
+                    )
+                }}
+                onKeyDown={(e) => {
+                  if (e.key !== 'ContextMenu' && !(e.shiftKey && e.key === 'F10')) return
+                  e.preventDefault()
+                  e.stopPropagation()
+                  const opener =
+                    e.currentTarget.querySelector<HTMLButtonElement>('.ai-record-options')
+                  if (opener) openMenu(task.id, opener)
+                }}
               >
                 <div className="ai-record-main">
                   <button
@@ -236,22 +306,34 @@ export function RecordList({
                         </time>
                       </span>
                     </span>
-                    {!isUnread && (
-                      <ArrowUpRight16Regular className="ai-record-arrow" aria-hidden="true" />
-                    )}
                   </button>
                   {isUnread && (
                     <button
                       type="button"
                       className="ai-record-mark"
                       disabled={working}
-                      onClick={() => onRead(task)}
+                      onClick={() => onRead(task, throughCursor)}
                       title={t('标为已读', 'Mark as read')}
                       aria-label={t('标为已读', 'Mark as read') + ' · ' + task.title}
                     >
                       <Checkmark16Regular aria-hidden="true" />
                     </button>
                   )}
+                  <button
+                    type="button"
+                    className="ai-record-options"
+                    title={t('更多操作', 'More actions')}
+                    aria-label={t('更多操作', 'More actions') + ' · ' + task.title}
+                    aria-haspopup="menu"
+                    aria-expanded={menu?.id === task.id}
+                    disabled={working}
+                    onClick={(e) => {
+                      if (menu?.id === task.id) setMenu(null)
+                      else openMenu(task.id, e.currentTarget)
+                    }}
+                  >
+                    <MoreHorizontal16Regular aria-hidden="true" />
+                  </button>
                 </div>
                 {reason && <p className="ai-record-reason">{reason}</p>}
                 {task.evidenceIds.length > 0 && (
@@ -273,6 +355,67 @@ export function RecordList({
           </button>
         )}
       </div>
+      {menu &&
+        selected &&
+        createPortal(
+          <div
+            role="menu"
+            ref={menuRef}
+            className="ai-session-menu ai-record-menu"
+            aria-label={t('工作记录操作', 'Work record actions') + ' · ' + selected.title}
+            onContextMenu={(e) => e.preventDefault()}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' || e.key === 'Tab') {
+                if (e.key === 'Escape') e.preventDefault()
+                e.stopPropagation()
+                setMenu(null)
+                menu.opener.focus({ preventScroll: true })
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                e.stopPropagation()
+                const items = Array.from(
+                  e.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled'),
+                )
+                const index = items.indexOf(document.activeElement as HTMLButtonElement)
+                items[
+                  (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+                ]?.focus()
+              }
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              disabled={working || !unread.has(selected.id)}
+              onClick={() => {
+                setMenu(null)
+                menu.opener.focus({ preventScroll: true })
+                onRead(selected, menu.through)
+              }}
+            >
+              <CheckmarkCircle16Regular aria-hidden="true" />
+              {t('标为已读', 'Mark as read')}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="danger"
+              disabled={working}
+              title={t(
+                '仅从工作记录中移除，保留对话和文件',
+                'Remove from work records, keeping the conversation and files',
+              )}
+              onClick={() => {
+                setMenu(null)
+                onDelete(selected, menu.through)
+              }}
+            >
+              <Delete16Regular aria-hidden="true" />
+              {t('删除记录', 'Delete record')}
+            </button>
+          </div>,
+          document.body,
+        )}
     </>
   )
 }

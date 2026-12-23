@@ -336,9 +336,13 @@ const homeApi: HomeApi = {
   async aiGskStatus() {
     return ipcRenderer.invoke('ai:gsk-status')
   },
-  async openPath(path) {
+  async openPath(path, opts) {
     if (typeof path !== 'string' || !path) throw new Error('Invalid path.')
-    await ipcRenderer.invoke(HOME_CHANNELS.openPath, path)
+    const cleanOpts =
+      opts && typeof opts.page === 'number' && Number.isSafeInteger(opts.page) && opts.page >= 1
+        ? { page: opts.page }
+        : undefined
+    return ipcRenderer.invoke(HOME_CHANNELS.openPath, path, cleanOpts)
   },
   async browse() {
     await ipcRenderer.invoke(HOME_CHANNELS.browse)
@@ -366,6 +370,10 @@ const homeApi: HomeApi = {
   },
   async unstarPaths(paths) {
     await ipcRenderer.invoke(HOME_CHANNELS.unstarPaths, paths)
+  },
+  async starFolderFiles(dir) {
+    const count: unknown = await ipcRenderer.invoke(HOME_CHANNELS.starFolderFiles, dir)
+    return typeof count === 'number' ? count : 0
   },
   async revealPath(path) {
     if (typeof path !== 'string' || !path) throw new Error('Invalid path.')
@@ -583,6 +591,13 @@ const homeApi: HomeApi = {
   async setTabSleepEnabled(on) {
     if (typeof on !== 'boolean') throw new Error('Invalid tab sleep setting.')
     await ipcRenderer.invoke(HOME_CHANNELS.setTabSleepEnabled, on)
+  },
+  async getStayOnHome() {
+    return (await ipcRenderer.invoke(HOME_CHANNELS.getStayOnHome)) === true
+  },
+  async setStayOnHome(on) {
+    if (typeof on !== 'boolean') throw new Error('Invalid stay-on-Home setting.')
+    await ipcRenderer.invoke(HOME_CHANNELS.setStayOnHome, on)
   },
   async getRestoreLastSession() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getRestoreLastSession)
@@ -946,6 +961,8 @@ const assistantTasksApi: AssistantTasksApi = {
   evidence: (id) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.evidence, id),
   control: (input) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.control, input),
   answer: (input) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.answer, input),
+  updateRecord: (id, action, through) =>
+    ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.updateRecord, id, action, through),
   acknowledge: (id) => ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.acknowledge, id),
   acknowledgeThrough: (through, sessionId) =>
     ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.acknowledgeThrough, through, sessionId),
@@ -954,6 +971,7 @@ const assistantTasksApi: AssistantTasksApi = {
     ipcRenderer.invoke(ASSISTANT_TASK_CHANNELS.openArtifact, sessionId, artifactId),
 }
 contextBridge.exposeInMainWorld('aiOfficeTasks', assistantTasksApi)
+
 const retainWorkspaceSession = sharedSubscriptions(
   id => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.subscribe, id),
   id => ipcRenderer.invoke(WORKSPACE_AGENT_CHANNELS.unsubscribe, id),

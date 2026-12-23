@@ -1,3 +1,4 @@
+import { createOfficeWorkflowSkill } from '@genoffice/agent-core/office-workflows'
 import { settleRunSave } from './run-save'
 import { createEditorSaveSkill } from '@genoffice/agent-core'
 import { useManagedChatActivation, managedChatRows } from '@genoffice/ui'
@@ -740,6 +741,7 @@ export const AiPanel = memo(function AiPanel({
       transport: transportRef.current,
       skill: composeSkills('html+search', '', [
         createEditorSaveSkill(),
+        createOfficeWorkflowSkill('html', availableAttachments),
         createDocumentSkill(
           {
             getText: () => depsRef.current.access.getText(),
@@ -1170,8 +1172,8 @@ export const AiPanel = memo(function AiPanel({
     },
   }
   // [name](filenav:///abs/path) citations open the cited file in its own app
-  const fileNav = createFileNav((path) => {
-    void window.htmlApi.openSourcePath(path)
+  const fileNav = createFileNav((path, page) => {
+    void window.htmlApi.openSourcePath(path, page !== undefined ? { page } : undefined)
   })
 
   const draftNonceRef = useRef(0)

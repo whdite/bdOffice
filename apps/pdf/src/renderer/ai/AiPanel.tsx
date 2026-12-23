@@ -1,4 +1,5 @@
-import { withEditorSaveSkill } from '@genoffice/agent-core'
+import { createOfficeWorkflowSkill } from '@genoffice/agent-core/office-workflows'
+import { composeSkills, withEditorSaveSkill } from '@genoffice/agent-core'
 import { useManagedChatActivation, managedChatRows } from '@genoffice/ui'
 import { createChatPersistence, restoreChatContext } from '@genoffice/project-store/browser'
 import { EditorToolApproval } from '@genoffice/ui'
@@ -399,7 +400,9 @@ export function AiPanel({
       transport: createElectronTransport(() => settingsRef.current!),
       editorHarness: 'pdf',
       textUpdateIntervalMs: 32,
-      skill: withEditorSaveSkill(createPdfSkill(deps)),
+      skill: withEditorSaveSkill(
+        composeSkills('pdf', '', [createPdfSkill(deps), createOfficeWorkflowSkill('pdf')]),
+      ),
       systemSuffix: () => aiLangDirective(langRef.current),
       runTimeoutError: () => tGlobal('aiTimeoutError'),
       events: {
@@ -742,8 +745,8 @@ export function AiPanel({
     },
   }
   // [name](filenav:///abs/path) citations open the cited file in its own app
-  const fileNav = createFileNav((path) => {
-    void window.pdfApi.openSourcePath(path)
+  const fileNav = createFileNav((path, page) => {
+    void window.pdfApi.openSourcePath(path, page !== undefined ? { page } : undefined)
   })
 
   return (

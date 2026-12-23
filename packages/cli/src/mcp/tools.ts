@@ -1,4 +1,6 @@
 import { z } from 'zod'
+import { officeWorkflows } from '@genoffice/agent-core/office-workflows'
+import { workflowShape } from '@genoffice/pipelines/office/mcp'
 import type { CommandRegistry, OptionDef } from '../registry'
 import type { McpMode } from './run'
 import { READ_UNITS } from '../length-units'
@@ -91,6 +93,13 @@ const GUI_OPEN =
   'A file open in a BigDogOffice tab is refused without force (the editor would overwrite the edit on its next save).'
 
 export const TOOLS: ToolSpec[] = [
+  ...officeWorkflows.map((spec): ToolSpec => ({
+    name: spec.name.replace('.', '_'),
+    command: 'workflow',
+    verb: spec.name,
+    description: spec.description,
+    localOnly: true,
+  })),
   {
     name: 'info',
     command: 'info',
@@ -303,9 +312,9 @@ export const TOOLS: ToolSpec[] = [
     verb: 'read',
     readOnly: true,
     description:
-      'Cells of one worksheet as raw values (0.25, date serials) with formulas keyed by A1 address, plus sheet features (panes, filter, charts, tables). Defaults to the active sheet and up to 500x100 cells; the result says when it truncated. stats for counts and the sheet list, formats for styling, column widths and row heights, where to list only cells of one kind.',
+      'Cells of one worksheet as raw values (0.25, date serials) with formulas keyed by A1 address, plus sheet features (panes, filter, charts, tables). Defaults to the active sheet and up to 500x100 cells; the result says when it truncated. stats for counts and the sheet list, formats for styling, column widths and row heights, where to list only cells of one kind. notes lists cell notes and threaded comments (sheet, A1 address, author, text; threads add id, parentId, date, done).',
     positionals: [{ key: 'file', description: 'path of the .xlsx' }],
-    options: ['sheet', 'range', 'cols', 'max-rows', 'where', 'stats', 'formats'],
+    options: ['sheet', 'range', 'cols', 'max-rows', 'where', 'stats', 'formats', 'notes'],
   },
   {
     name: 'sheet_apply',
@@ -437,9 +446,16 @@ export const TOOLS: ToolSpec[] = [
     verb: 'read',
     readOnly: true,
     description:
-      'Structure of a .pptx: slides s_<n> with their elements e_* (kind, text preview, EMU geometry), tables and with full the whole text and speaker notes. The ids are what slides_apply ops target; ids of edited or created elements change, so read again before a second batch. layouts lists the master layouts for addSlideWithLayout.',
+      'Structure of a .pptx: slides s_<n> with their elements e_* (kind, text preview, EMU geometry), tables and with full the whole text and speaker notes. The ids are what slides_apply ops target; ids of edited or created elements change, so read again before a second batch. layouts lists the master layouts for addSlideWithLayout. comments lists review comments (slide, slideId, authorId, idx for deleteComment, author, date, text); each page carries commentCount.',
     positionals: [{ key: 'file', description: 'path of the .pptx' }],
-    options: ['slide', 'full', 'layouts', 'max-chars', { key: 'units', choices: READ_UNITS }],
+    options: [
+      'slide',
+      'full',
+      'layouts',
+      'max-chars',
+      'comments',
+      { key: 'units', choices: READ_UNITS },
+    ],
   },
   {
     name: 'slides_apply',
@@ -665,12 +681,20 @@ export function toolShape(
   tool: ResolvedTool,
   mode: McpMode = 'stdio',
   typed?: TypedSchemas,
+  compact = false,
 ): ZodShape {
   const remote = mode === 'http'
+  if (tool.command === 'workflow') return workflowShape(tool.verb!)
   const shape: ZodShape = {}
   for (const p of tool.positionals ?? []) {
     const note = remote && PATH_KEYS.has(p.key) ? REMOTE_PATH_NOTE : ''
-    const s = z.string().describe(p.description + note)
+    // The compact local catalog keeps format requirements in each tool's
+    // description and avoids repeating a generic file-path label dozens of times.
+    const redundantPathLabel =
+      !note &&
+      p.key === 'file' &&
+      (/^path of the (?:document|\.(?:docx|xlsx|pptx|pdf))$/.test(p.description) || compact)
+    const s = redundantPathLabel ? z.string() : z.string().describe(p.description + note)
     shape[p.key] = p.optional ? s.optional() : s
   }
   for (const p of tool.params) {
@@ -688,7 +712,17 @@ export function toolShape(
       : typedSchema
         ? inlineJsonSchema(typedSchema)
         : kindSchema(p.kind)
-    const s = base.describe(description)
+    // The verb already identifies the document. Keep semantic arguments and
+    // remote path guidance, omit repeated local flags from the schema budget.
+    const terse =
+      !remote &&
+      (['out', 'force', 'dry-run', 'max-chars', 'full'].includes(p.option) ||
+        ((compact || (!p.required && (p.kind !== 'string' || p.description.length < 90))) &&
+          (p.kind === 'boolean' ||
+            p.kind === 'integer' ||
+            p.kind === 'number' ||
+            (p.kind === 'string' && !p.required))))
+    const s = terse ? base : base.describe(description)
     shape[p.key] = required ? s : s.optional()
   }
   return shape
@@ -739,6 +773,8 @@ export function buildArgv(tool: ResolvedTool, args: Record<string, unknown>): Bu
     }
     argv.push(String(v))
   }
+  if (tool.command === 'workflow')
+    return { argv, inline: [{ option: 'ops', ext: '.json', text: JSON.stringify(args) }] }
   const inline: InlineFile[] = []
   for (const p of tool.params) {
     const v = args[p.key]
@@ -759,7 +795,9 @@ export function buildArgv(tool: ResolvedTool, args: Record<string, unknown>): Bu
       })
       continue
     }
-    argv.push(`--${p.option}`, String(v))
+    const value = String(v)
+    if (value.startsWith('--')) argv.push(`--${p.option}=${value}`)
+    else argv.push(`--${p.option}`, value)
   }
   return { argv, inline }
 }

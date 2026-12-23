@@ -1,3 +1,4 @@
+import { EditorFileMenu } from '@genoffice/ui/editor-actions'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { wrapBigCaptions } from './ribbon-caption-wrap'
 import { fitRibbon, styleCardRoom } from './ribbon-fit'
@@ -1953,6 +1954,7 @@ function RibbonInner({
                 </RbMenuCommand>
                 <div className="file-menu-sep" />
                 {convertItems}
+                <EditorFileMenu kind="docs" zh={lang.startsWith('zh')} close={()=>setDropdown(null)} />
               </div>
             )}
           </div>

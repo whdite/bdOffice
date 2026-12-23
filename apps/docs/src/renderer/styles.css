@@ -6749,6 +6749,54 @@ th[data-rev-fmt] {
   content-visibility: hidden;
 }
 
+.pv-export-veil {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  visibility: visible;
+  background: var(--docs-pv-canvas) top left / 100% 100% no-repeat;
+  -webkit-app-region: no-drag;
+}
+
+.pv-export-shade {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.pv-export-pictured .pv-export-shade {
+  background: var(--docs-overlay);
+  backdrop-filter: blur(4px);
+}
+
+.pv-export-dialog {
+  width: 360px;
+  color: var(--text);
+}
+
+.pv-export-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.pv-export-bar > div {
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+  transition: width 0.2s ease-out;
+}
+
+.pv-export-count {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
 .pv-page.pv-print-skip {
   content-visibility: hidden;
 }
@@ -8988,6 +9036,30 @@ body.docs-run-pic-dragging .doc-run-pic-frame {
    the box at the rule (--doc-lh-cap) so a taller run never grows the line */
 .doc-lh-fixed span {
   line-height: min(calc(var(--doc-line-factor, 1.2) * 1em), var(--doc-lh-cap, 9999px));
+}
+
+/* an exact line is the rule's height whatever sits on it (Word): a capped run
+   box still sits on the run's own baseline-relative centre, so a larger run's
+   box rose above the strut and grew the line (genoffice issue 2798). A zero box
+   keeps the run's glyphs where they were and leaves the line to the strut.
+   Text runs only (doc-style-css EXACT_RUN): a run laid out as a box of its own
+   (horizontal in vertical, two lines in one, fitted text) and the stacked rows
+   of combined or enclosed characters keep their line boxes */
+.doc-lh-exact span[data-doc-style]:not([data-ea-vert], [style*='inline-block']) {
+  line-height: 0;
+}
+
+/* an inline picture on an exact line takes no flow height: it keeps its size,
+   rests on the baseline and is cut at the line top like Word (baseline at
+   0.8 x the rule, --doc-lead-exact). The node view sets --doc-pic-h only on an
+   upright picture on the baseline (no turn, raise or lowering); any other
+   keeps its line box */
+.doc-lh-exact .doc-inline-pic[style*='--doc-pic-h'] {
+  margin-top: calc(-1 * var(--doc-pic-h));
+}
+
+.doc-lh-exact .doc-inline-pic[style*='--doc-pic-h'] > img {
+  clip-path: inset(max(0px, calc(100% - 0.8 * var(--doc-lh-cap, 9999px))) 0 0 0);
 }
 
 /* exact / atLeast paragraphs fix every line, the rule line included; typed-grid
@@ -14200,6 +14272,12 @@ body.docs-crop-active
   }
 
   /* mixed-paper grouped export: pages outside the current group don't print */
+  .pv-page.pv-print-turn {
+    transform-origin: 0 0;
+    transform: translateY(calc(var(--page-w) * var(--pv-turn-scale, 1))) rotate(-90deg)
+      scale(var(--pv-turn-scale, 1));
+  }
+
   .pv-page.pv-print-skip {
     display: none !important;
   }
@@ -20905,3 +20983,35 @@ span[data-ea-brackets='curly']::after {
 .modal-customize-keyboard .ck-reset {
   margin-inline-end: auto;
 }
+
+/* non-breaking space mark (genspark-ai/genoffice#2809): Word's ° over the
+   character (formatting-marks.ts decorates it only while marks are on), out of
+   flow so the space keeps its width */
+.show-marks .doc-page .doc-fmt-nbsp {
+  position: relative;
+}
+
+.show-marks .doc-page .doc-fmt-nbsp::after {
+  content: '\00B0';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--docs-paper-mark, #737b87);
+  opacity: 0.55;
+  font-size: 0.85em;
+  pointer-events: none;
+  user-select: none;
+}
+
+
+.doc-page :is(td, th).col-resize-zone { cursor: col-resize; }
+.doc-page :is(td, th).row-resize-zone { cursor: row-resize; }
+.table-resize-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483646;
+  cursor: col-resize;
+}
+.table-resize-cover-row { cursor: row-resize; }
+@media print { .pv-export-veil, .table-resize-cover { display: none !important; } }

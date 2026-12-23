@@ -14,6 +14,18 @@
 !include "windows-associations.nsh"
 !include "FileAssociation.nsh"
 
+; Broadcast Environment changes with SMTO_ABORTIFHUNG (matching
+; packages/cli/src/install.ts) so hung top-level windows elsewhere on the
+; desktop cannot stall install or uninstall for minutes (NSIS's built-in
+; SendMessage /TIMEOUT uses SMTO_NORMAL, which waits out the full timeout
+; sequentially for every unresponsive window).
+!ifndef SMTO_ABORTIFHUNG
+  !define SMTO_ABORTIFHUNG 0x0002
+!endif
+!macro GenOfficeBroadcastEnvironmentChange
+  System::Call 'user32::SendMessageTimeoutW(p ${HWND_BROADCAST}, i ${WM_WININICHANGE}, p 0, w "Environment", i ${SMTO_ABORTIFHUNG}, i 5000, p 0)'
+!macroend
+
 !macro BigDogKillHelper NAME
   ${nsProcess::FindProcess} "${NAME}" $R0
   ${if} $R0 == 0
@@ -229,7 +241,7 @@ Function un.GenOfficeRemoveFromUserPath
   StrCpy $1 $1 -1
   StrCpy $1 $1 "" 1
   WriteRegExpandStr HKCU "Environment" "Path" $1
-  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  !insertmacro GenOfficeBroadcastEnvironmentChange
 done:
   Pop $2
   Pop $1

@@ -1,3 +1,4 @@
+import { containsCell, type TableCellAddress, type TableSelection } from './table-selection'
 /**
  * 3.1/3.2 Konva canvas — renders one RenderSlide + selection/transform + text-edit triggering.
  */
@@ -398,7 +399,8 @@ interface Props {
   ref?: React.Ref<SlideCanvasHandle>
   slide: RenderSlide
   selectedIds: string[]
-  onSelect: (sourceId: string | null, additive?: boolean) => void
+  onSelect: (sourceId: string | null, additive?: boolean, cell?: TableCellAddress, extend?: boolean) => void
+  tablePick?: TableSelection | null
   /** caret = viewport coordinates of the double-click (editor places the caret/selects the word there; defaults to caret at end) */
   onEditText: (sourceId: string, caret?: EditCaret) => void
   /** preview=true: live preview commit during drag (not added to undo history, see EditTransformOp.preview);
@@ -839,6 +841,7 @@ export function SlideCanvas({
   slide,
   selectedIds,
   onSelect,
+  tablePick,
   onEditText,
   onTransform,
   onEditTableCell,
@@ -1488,6 +1491,17 @@ export function SlideCanvas({
             selHairline={hairline}
           />
         ))}
+        {tablePick && !editingText && selectedIds.includes(tablePick.sourceId) && (() => {
+          const table = slide.nodes.find(item => item.sourceId === tablePick.sourceId)
+          if (table?.type !== 'table') return null
+          return table.cells.filter(cell => containsCell(tablePick, cell)).map(cell => {
+            const b = tableCellOverlayBox(table.box, cell)
+            return <Rect key={`range-${cell.row}-${cell.col}`} x={b.x+b.w/2} y={b.y+b.h/2}
+              width={b.w} height={b.h} offsetX={b.w/2} offsetY={b.h/2}
+              rotation={b.rotationDeg} fill="rgba(36,111,223,0.14)" stroke="#246fdf" strokeWidth={1/zoom}
+              listening={false} />
+          })
+        })()}
         {guides.map((g, i) =>
           g.axis === 'v' ? (
             <Line
@@ -2027,7 +2041,7 @@ function bgFill(slide: RenderSlide, images: Map<string, HTMLImageElement>) {
 
 interface NodeProps {
   node: RenderNode
-  onSelect: (id: string | null, additive?: boolean) => void
+  onSelect: Props['onSelect']
   onEditText: (id: string, caret?: EditCaret) => void
   onTransform: Props['onTransform']
   onEditTableCell: Props['onEditTableCell']
@@ -2216,7 +2230,9 @@ function NodeView({
       // guard keeps an existing multi-selection.
       if (e.evt.button !== 0) return
       const additive = isToggleModifier(e.evt)
-      onSelect(node.sourceId, additive)
+      const selectedCell = node.type === 'table' ? tableCellHit(e) : null
+      if (selectedCell) onSelect(node.sourceId, additive, selectedCell, e.evt.shiftKey)
+      else onSelect(node.sourceId, additive)
       // Single left click on the text itself starts editing with the caret at the click
       // (PowerPoint/WPS); the frame around the text only selects, so it stays the drag grip.
       if (!additive && editable && clickOnText())

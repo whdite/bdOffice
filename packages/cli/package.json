@@ -25,6 +25,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@genoffice/agent-core": "*",
     "@genoffice/ai-provider": "*",
     "@genoffice/ai-search": "*",
     "@genoffice/docx-engine": "*",
@@ -42,7 +43,7 @@
     "numfmt": "^3.2.6",
     "pngjs": "^7.0.0",
     "smol-toml": "1.9.1",
-    "undici": "^6.29.1",
+    "undici": "^6.29.2",
     "zod": "^4.6.7",
     "@genoffice/doc2docx": "*",
     "@genoffice/hwp2docx": "*",

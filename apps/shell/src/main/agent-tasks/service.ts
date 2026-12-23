@@ -1,3 +1,4 @@
+import { officeWorkflow } from '@genoffice/agent-core/office-workflows'
 import { basename, extname, isAbsolute } from 'node:path'
 import { saveWitness } from '@genoffice/electron-utils/save-witness'
 import { randomUUID } from 'node:crypto'
@@ -791,6 +792,25 @@ export class AssistantTaskService {
             after = await binding.observe(started.call)
           } catch {
             observed = false
+          }
+        }
+        // A copy operation never edits the tab that launched it. Only accept paths with a
+        // fresh writer witness, then independently observe the promoted files on disk.
+        if (officeWorkflow(started.call.name)) {
+          started.values = []
+          after = []
+          observed = true
+          for (const { path, sha256 } of result.savedCopies ?? []) {
+            if (!isAbsolute(path)) continue
+            const witness = saveWitness(path)
+            if (!witness?.complete || witness.at < started.startedAt || witness.sha256 !== sha256)
+              continue
+            const type = extname(path).slice(1).toLowerCase()
+            if (type !== 'docx' && type !== 'pptx' && type !== 'xlsx' && type !== 'pdf') continue
+            const created = await observeTaskDocument({ path, type }).catch(() => undefined)
+            if (!created?.version.complete || created.version.diskDigest !== sha256) continue
+            created.version.generatedFile = true
+            after.push(created)
           }
         }
         if (

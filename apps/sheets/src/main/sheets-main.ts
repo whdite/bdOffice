@@ -27,6 +27,7 @@ import {
 } from 'node:fs/promises'
 import { runCopyEmfHelper } from './copy-emf-helper'
 import { refreshCsvDigest } from './csv-digest'
+import { readWorkbookCalcSettings } from './workbook-calc-settings'
 import { ImportRegistry } from './import-registry'
 import { createServer } from 'node:http'
 import { basename, dirname, isAbsolute, join } from 'node:path'
@@ -125,7 +126,7 @@ import {
   localMediaRoots,
   isLocalMediaPathAllowed,
 } from '@genoffice/ai-search'
-import { configureWorkbookImportConverter, parseFileToText } from '@genoffice/file-parse'
+import { configureWorkbookImportConverter, convertOfficeImport, parseFileToText } from '@genoffice/file-parse'
 import { extensionsForFamily, READABLE_ATTACHMENT_EXTENSIONS } from '@genoffice/file-parse/file-types'
 import {
   MAX_TIMELINE_STATE_BYTES,
@@ -3929,7 +3930,9 @@ export function registerSheetsIpc(): void {
     sessionFor(event)
     const request = workbookExportPdfRequestSchema.parse(input)
     const result = await exportPdf(event, request)
-    if (!result.canceled && result.path) openGeneratedFile(result.path)
+    // No public file exists until the final part is joined and atomically written.
+    const complete = !request.part || request.part.index === request.part.count - 1
+    if (complete && !result.canceled && result.path) openGeneratedFile(result.path)
     return result
   })
 
@@ -5377,20 +5380,24 @@ async function openWorkbookSession(
   // copy. The digest also describes exactly those bytes.
   const snapshotPath = await snapshotWorkbook(path, snapshotBytes)
   try {
-    const [rawOpened, digest, fileBytes, restoreTargetSha, csvSourceSha] = await Promise.all([
-      client.open(snapshotPath, getUiLang(), systemShortDate(), progressive),
-      sourceBytes
-        ? createHash('sha256').update(sourceBytes).digest('hex')
-        : sha256File(snapshotPath),
-      sourceBytes ? sourceBytes.byteLength : stat(snapshotPath).then((s) => s.size),
-      // Missing original (deleted since the crash) is fine: the write-back recreates it.
-      restoreTarget === undefined
-        ? Promise.resolve(undefined)
-        : sha256File(restoreTarget).catch(() => undefined),
-      csvSourcePath === undefined
-        ? Promise.resolve(undefined)
-        : sha256File(csvSourcePath).catch(() => undefined),
-    ])
+    const [rawOpened, digest, fileBytes, restoreTargetSha, csvSourceSha, calcSettings] =
+      await Promise.all([
+        client.open(snapshotPath, getUiLang(), systemShortDate(), progressive),
+        sourceBytes
+          ? createHash('sha256').update(sourceBytes).digest('hex')
+          : sha256File(snapshotPath),
+        sourceBytes ? sourceBytes.byteLength : stat(snapshotPath).then((s) => s.size),
+        // Missing original (deleted since the crash) is fine: the write-back recreates it.
+        restoreTarget === undefined
+          ? Promise.resolve(undefined)
+          : sha256File(restoreTarget).catch(() => undefined),
+        csvSourcePath === undefined
+          ? Promise.resolve(undefined)
+          : sha256File(csvSourcePath).catch(() => undefined),
+        // Read out of the snapshot, not the sidecar: the flag lives in the
+        // package's workbook part and the sidecar does not surface it.
+        readWorkbookCalcSettings(snapshotPath),
+      ])
     const opened = sidecarOpenResultSchema.parse(rawOpened)
     sessions.set(opened.sessionId, {
       path,
@@ -5422,6 +5429,7 @@ async function openWorkbookSession(
       name: basename(restoreTarget ?? csvSourcePath ?? path),
       sha256: digest,
       fileBytes,
+      ...(calcSettings?.fullCalcOnLoad ? { fullCalcOnLoad: true } : {}),
       readOnly: false,
       needsSaveAs: suggestSaveAs !== undefined,
       passwordProtected: encrypted,
@@ -5544,7 +5552,7 @@ async function prepareWorkbookForOpen(
   const odfImport = extension === 'ods' || extension === 'ots'
   // An import creates only an app-owned working copy. The original is never
   // changed; an explicit save chooses the durable output. No open-time modal.
-  if (!odfImport && extension !== 'csv' && extension !== 'tsv' && extension !== 'xls' && extension !== 'xlsb') {
+  if (extension !== 'et' && !odfImport && extension !== 'csv' && extension !== 'tsv' && extension !== 'xls' && extension !== 'xlsb') {
     // Unsaved work from a lost session: offer the recovery copy. Restoring
     // opens it with restoreTarget pointing back at the original, so a plain
     // Save writes straight back over the file the user opened — the restore
@@ -5569,7 +5577,12 @@ async function prepareWorkbookForOpen(
   const openPath = join(directory, `${stem}.xlsx`)
   let emptyCsv = false
   try {
-    if (extension === 'csv' || extension === 'tsv') {
+    if (extension==='et') {
+      const converted=await convertOfficeImport(path,{
+        workbook:(path,targetPath)=>client.convertWorkbook({path,targetPath}),
+      })
+      await writeFile(openPath,converted.bytes,{flag:'wx'})
+    } else if (extension === 'csv' || extension === 'tsv') {
       const csvStat = await stat(path)
       const limitBytes = delimitedImportLimit()
       if (csvStat.size > limitBytes) {

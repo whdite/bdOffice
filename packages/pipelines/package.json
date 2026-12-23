@@ -12,14 +12,27 @@
     "./slides/visual-preview-library": "./src/slides/visual-preview-library.ts",
     "./slides/layout-audit": "./src/slides/layout-audit.ts",
     "./slides/user-template-contract": "./src/slides/user-template-contract.ts",
-    "./slides/user-templates": "./src/slides/user-templates.ts"
+    "./slides/user-templates": "./src/slides/user-templates.ts",
+    "./office/jobs": "./src/office/jobs.ts",
+    "./office/package": "./src/office/package.ts",
+    "./office/pipeline": "./src/office/pipeline.ts",
+    "./office/slides": "./src/office/slides.ts",
+    "./office/workflow": "./src/office/workflow.ts",
+    "./office/mcp": "./src/office/mcp.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@genoffice/agent-core": "*",
+    "@genoffice/file-parse": "*",
     "@genoffice/pptx-engine": "*",
-    "@genoffice/pptx-render": "*"
+    "@genoffice/pptx-render": "*",
+    "@genoffice/zip-gate": "*",
+    "@xmldom/xmldom": "^0.8.15",
+    "jszip": "^3.10.1",
+    "pdf-lib": "^1.17.1",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

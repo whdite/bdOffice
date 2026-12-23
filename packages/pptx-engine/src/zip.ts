@@ -68,6 +68,11 @@ export class PackageArchive {
     readonly originalHash: string,
   ) {}
 
+  /** A separate part map for export. Package writes replace entries and never edit their bytes. */
+  forExport(): PackageArchive {
+    return new PackageArchive(new Map(this.entries), this.originalHash)
+  }
+
   static async open(bytes: Uint8Array): Promise<PackageArchive> {
     const originalHash = createHash('sha256').update(bytes).digest('hex')
     // The declared-size pass below is advisory; this metered gate is the one

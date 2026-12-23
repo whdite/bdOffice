@@ -491,8 +491,8 @@ export function Onboarding({ onDone, connectionOnly = false, version = '' }: Onb
                   </b>
                   <span>
                     {zh
-                      ? '大狗桌宠、个人云空间协同、1.3.5 界面与流式对话升级及 WPS 互通。'
-                      : 'Desktop pet, Personal cloud co-editing, 1.3.5 UI & streaming, and WPS export.'}
+                      ? 'AI 批处理、范文排版、表格拆分、演示美化与手机续传。'
+                      : 'AI batch tools, document layouts, slide design and mobile transfers.'}
                   </span>
                 </button>
                 <BigDogWebsiteLink className="tour-site" />

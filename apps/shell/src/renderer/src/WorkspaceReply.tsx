@@ -21,6 +21,7 @@ export function replyPreview(value: string) {
 
 export function WorkspaceReply({
   value,
+  zh = true,
   streaming = false,
 }: {
   value: string
@@ -31,7 +32,7 @@ export function WorkspaceReply({
 }) {
   return (
     <div className={`agent-reply${streaming ? ' is-streaming' : ''}`}>
-      <WorkspaceMarkdown value={value} />
+      <WorkspaceMarkdown value={value} zh={zh} />
       {streaming && <span className="agent-stream-caret" aria-hidden="true" />}
     </div>
   )

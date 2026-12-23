@@ -47,6 +47,10 @@ export const MARKDOWN_CHANNELS = {
   saveImageAs: 'markdown:save-image-as',
   getImageHost: 'markdown:get-image-host',
   setImageHost: 'markdown:set-image-host',
+  listUserThemes: 'markdown:list-user-themes',
+  readUserTheme: 'markdown:read-user-theme',
+  openUserThemesFolder: 'markdown:open-user-themes-folder',
+  userThemesChanged: 'markdown:user-themes-changed',
   getMarkdownTheme: 'markdown:get-theme',
   setMarkdownTheme: 'markdown:set-theme',
   uploadImage: 'markdown:upload-image',
@@ -343,13 +347,13 @@ export interface ImageData {
 }
 
 /** API exposed by preload to the renderer (window.markdownApi) */
-import type { MarkdownTheme } from './markdown-theme'
+import type { MarkdownTheme, UserMarkdownThemeInfo, UserMarkdownTheme } from './markdown-theme'
 export interface MarkdownApi {
   /** Take the md path pending for this view (queued at tab creation); null = new untitled document */
   consumePending(): Promise<string | null>
   reportOpenOutcome?(status: 'opened' | 'failed' | 'cancelled', detail?: string): void
   /** open any shell-routed document path (an AI answer's filenav citation) */
-  openSourcePath(path: string): Promise<void>
+  openSourcePath(path: string, opts?: { page?: number }): Promise<'missing' | 'refused' | undefined>
   /**
    * Resolve every `[[target]]` in this document to a file. One walk for the
    * whole batch: a fifty-link document would otherwise pay fifty root
@@ -442,6 +446,14 @@ export interface MarkdownApi {
    * local `assets/` copy when the upload fails or the host is disabled.
    */
   /** Paper theme for the editor (default = the light/dark document theme) */
+  /** themes the user added as CSS files in the themes folder (genoffice#3170) */
+  listUserThemes?(): Promise<UserMarkdownThemeInfo[]>
+  /** a user theme's CSS; null when its file is gone */
+  readUserTheme?(id: UserMarkdownTheme): Promise<string | null>
+  /** create the themes folder if needed and show it in the file manager */
+  openUserThemesFolder?(): Promise<boolean>
+  /** a theme file was added, changed or removed */
+  onUserThemesChanged?(handler: () => void): () => void
   getMarkdownTheme(): Promise<MarkdownTheme>
   setMarkdownTheme(theme: MarkdownTheme): Promise<MarkdownTheme>
   getImageHost(): Promise<ImageHostConfig | null>

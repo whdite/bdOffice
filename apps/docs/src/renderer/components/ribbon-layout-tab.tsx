@@ -1,3 +1,4 @@
+import { FileActionButton } from '@genoffice/ui/editor-actions'
 import { useContext, useRef, useState } from 'react'
 import { type SectionSettings } from '@genoffice/docx-engine'
 import { MarginDialog, marginsFitPage, type PageMargins } from './MarginDialog'
@@ -164,7 +165,7 @@ export function LayoutTab({
   onPaperSizeAll,
   mirrorMargins,
 }: LayoutTabProps) {
-  const { t } = useI18n()
+  const { t, lang } = useI18n()
   const { format } = useMeasurement()
   const paraAttrs = activeParaAttrs(editor)
   const enabled = hasDoc && !!section
@@ -288,6 +289,14 @@ export function LayoutTab({
 
   return (
     <>
+      <div className="ribbon-group">
+        <div className="ribbon-group-items">
+          <FileActionButton mode="word" zh={lang.startsWith('zh')} label={lang.startsWith('zh')?'范文排版':'Format from sample'} />
+          <FileActionButton mode="templates" zh={lang.startsWith('zh')}/>
+        </div>
+        <div className="ribbon-group-label">{lang.startsWith('zh')?'专业排版':'Formatting'}</div>
+      </div>
+      <div className="ribbon-sep" />
       <div className="ribbon-group">
         <div className="ribbon-group-items">
           <div className="rb-split-wrap">

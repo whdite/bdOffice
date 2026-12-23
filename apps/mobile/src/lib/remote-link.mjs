@@ -46,7 +46,12 @@ export async function openRemoteServer(url, account, password, name) {
 }
 export async function connectRemoteHost(server, id, forceRelay = false) {
   const connection = new SecureMobileConnection(server.api, server.identity, nativeRtcFactory())
-  await connection.connect(id, forceRelay)
+  try {
+    await connection.connect(id, forceRelay)
+  } catch (error) {
+    await connection.close().catch(() => {})
+    throw error
+  }
   return {
     base: `https://${id}.bigdog.invalid`,
     request: (options) =>

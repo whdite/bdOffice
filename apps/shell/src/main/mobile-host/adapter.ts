@@ -1,3 +1,5 @@
+import { mkdir } from 'node:fs/promises'
+import { stageOfficeFile } from '../experimental-bot/files'
 import { createHash } from 'node:crypto'
 import type { ManagedSessionStore, PortableResults, SessionService } from '@genoffice/project-store'
 import { recoverConversation } from '@genoffice/project-store/browser'
@@ -9,6 +11,7 @@ import { submitAssistantMessage } from './submit'
 import type { MobileBotPort } from './bot-rpc'
 
 export function createMobileHostDependencies(options: {
+  uploadRoot?: () => string
   store: ManagedSessionStore
   sessions: SessionService
   runtime(): WorkspaceAgentRuntime
@@ -48,21 +51,64 @@ export function createMobileHostDependencies(options: {
         cursor: 0,
       }
     },
+    displayCursor: async (id) => {
+      const meta = store.info(id)
+      return meta.source?.type === 'workspace'
+        ? options.runtime().getSessionDisplayCursor(meta.source.sessionId ?? id)
+        : null
+    },
+    taskRevision: (id) => options.tasks().store.sessionRevision(id),
     events: async (id) => {
       const meta = store.info(id)
       return meta.source?.type === 'workspace'
         ? options.runtime().getSessionEvents(meta.source.sessionId ?? id, 0, true)
         : []
     },
-    send: async (actor, id, requestId, text) => {
+    fileUploads: !!options.uploadRoot,
+    send: async (actor, id, requestId, text, files = []) => {
       const runtime = options.runtime()
       await runtime.prepareManagedSession(id)
+      const references = []
+      if (files.length) {
+        if (!options.uploadRoot) throw new Error('UPLOAD_UNSUPPORTED')
+        const root = options.uploadRoot()
+        await mkdir(root, { recursive: true })
+        const scope = taskHash([actor.principalId, actor.deviceId, id, requestId]).slice(0, 32)
+        for (const [index, file] of files.entries()) {
+          const original = await stageOfficeFile(
+            root,
+            scope,
+            index,
+            file.name,
+            file.digest,
+            file.data,
+            'Mobile Files',
+          )
+          const path = file.working
+            ? await stageOfficeFile(
+                root,
+                scope,
+                index,
+                file.working.name,
+                file.working.digest,
+                file.working.data,
+                'Mobile Files',
+              )
+            : original
+          references.push({
+            kind: 'file' as const,
+            label: file.working ? file.name + ' (editable copy)' : file.name,
+            path,
+          })
+        }
+      }
       return submitAssistantMessage(
         options.tasks(),
         runtime,
         id,
         {
           text,
+          ...(references.length ? { references } : {}),
           requestId: taskHash(['mobile-dev', actor.principalId, actor.deviceId, id, requestId]),
         },
         false,

@@ -1,3 +1,5 @@
+import { officeWorkflows, type WorkflowResult } from '@genoffice/agent-core/office-workflows'
+import { workflowShape } from '@genoffice/pipelines/office/mcp'
 import { McpServerService, DEFAULT_MCP_PORT, type McpToolDefinition } from './mcp-server'
 import { McpLogger } from './mcp-logger'
 import type { CliRunner } from './cli-runner'
@@ -23,6 +25,7 @@ import { createOpenDocumentTools, type OpenDocumentsControl } from './tools/open
  */
 
 export interface McpRuntimeDeps {
+  workflow?: (name: string, input: Record<string, unknown>) => Promise<WorkflowResult>
   /** app version reported by get_app_info */
   version: string
   /** default folder for generated files */
@@ -126,6 +129,7 @@ function buildTools(): McpToolDefinition[] {
   // family is active, and each family's content tools address that same tab.
   // buildTools runs once per client session (see the server's toolsFactory), so
   // each connected client gets its own active session rather than sharing one.
+  const workflow = deps.workflow
   const host = createSessionHost()
   const drivers: FamilyDriver[] = [
     ...(deps.docsControl ? [documentDriver(deps.docsControl)] : []),
@@ -136,6 +140,20 @@ function buildTools(): McpToolDefinition[] {
   return [
     // the session entry point first: an agent picking a tool sees create_session
     ...createSessionTools(drivers, host),
+    ...(workflow && currentSettings.background
+      ? officeWorkflows.map((spec): McpToolDefinition => ({
+          name: spec.name.replace('.', '_'),
+          description: spec.description,
+          inputSchema: workflowShape(spec.name),
+          handler: async (input) => {
+            if (!currentSettings.background) throw Error('Background file access is disabled.')
+            const reply = await workflow(spec.name, input)
+            if (reply.status === 'failed' || reply.status === 'partial')
+              throw Error(JSON.stringify(reply))
+            return reply
+          },
+        }))
+      : []),
     ...createDocumentTools(
       {
         version: deps.version,
