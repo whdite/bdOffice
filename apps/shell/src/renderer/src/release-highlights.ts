@@ -2,103 +2,91 @@
 type Section = [title: string, summary: string, changes: string[]]
 const chinese: Section[] = [
   [
-    "文档批处理、AI 排版与手机续传",
-    "打开文件就能处理，或让 AI 一次完成一批任务。",
+    "文件交付核验、右键快捷任务与中文排版",
+    "把常用操作放到文件右键菜单，AI 完成任务后再核对交付结果。",
     [
-      "新增 9 个 AI 工具。可以直接说「按部门拆分这份表，每个部门单独保存一份」。",
-      "默认先核对结果再保存副本，保留原件。需要先看效果时，可以要求「只预演，不保存」。",
-      "工作记录按文件保留保存回执。右键单条记录可标记已读、删除或撤销删除。"
+      "Windows 资源管理器可新建 Word、Excel 和 PPT 文件，对已有文件执行转换等快捷操作。",
+      "可管理菜单总开关、各项操作、输出目录与自定义任务。普通文件转换无需调用模型。",
+      "通过右键发起的 AI 任务可在工作记录中查看进度，完成后从通知打开或定位文件。"
     ]
   ],
   [
-    "Word 和 WPS 文档",
-    "在「布局 → 范文排版」选择范文，或套用公文、论文、合同版式。",
+    "AI 任务与恢复",
+    "识别交付要求，接着已确认的进度继续工作。",
     [
-      "排版后回读正文、样式和对象结构。保存后可继续撤销、重做，改善中文输入、表格选区与混合字号分页。",
-      "可直接打开或拖入兼容的 WPS、ET、DPS 文件，自动创建可编辑副本。加密或无法识别的旧格式仍需在原应用中另存。"
+      "按任务提供工具，缺少能力时可在原会话加载。多文件任务保留目标和回执，减少重复读取与无效调用。",
+      "写入前核对明确指定的单元格和演示页数，交付时检查文件格式、数量和保存结果。",
+      "校验失败与执行结果未知分别处理。未找到目标时可重新定位，已确认的步骤优先回读。"
     ]
   ],
   [
-    "表格汇总与拆分",
-    "在「数据」中按表头合并多份明细，也能按列值拆成多个文件。",
+    "Word 与打印",
+    "改善中文输入、公文排版和长文档阅读。",
     [
-      "可指定工作表和表头行，统一不同列名并保留数据来源。无法可靠迁移的公式会先提示。",
-      "修复中文跨表引用、WPS 行高和部分旧版 XLS 编码问题，改善 CSV 分隔符识别、大表重算与分页打印。"
+      "新建中文文档默认使用宋体。改进仿宋、OPPO Sans 等字体识别及中英文混排，修复部分缩放比例下的标点重叠。",
+      "补充段落标记及段落操作，改善大表格文档滚动。点击打印窗口外部不再意外关闭打印设置。"
     ]
   ],
   [
-    "PPT 美化与个人模板",
-    "在「设计 → 整套美化」统一风格，可指定参考稿和跳过的页面。",
+    "表格、演示与 Markdown",
+    "改善多种文件在后台编辑和撤销时的表现。",
     [
-      "简单页面自动重排，含图表、媒体或动画的复杂页面优先保留布局。修复复制图表后原图可能跟着变化的问题。",
-      "Word、表格和演示均可从「我的模板」导入模板并创建新文档。演示支持导出 POTX。"
+      "表格格式调整与 CLI 共用规则，改进后台工作表、排序、筛选和图表操作。",
+      "演示文稿可按页读取，页码越界或替换未命中时保留上一次编辑的撤销点。",
+      "修复 Markdown 多行替换时的 Windows 换行差异，保留文件头和未编辑部分。失败时只返回必要的说明。"
     ]
   ],
   [
-    "PDF、打印与引用",
-    "批量转换文件，按指定顺序生成可核对页码的合订 PDF。",
+    "更新与模型连接",
+    "更新异常和模型连接失败时提供更具体的处理提示。",
     [
-      "PDF 可批量转为 Word、表格或演示。打印前仍由你确认。Markdown 和 HTML 可从文件菜单发起转换。",
-      "改善大 PDF 加载、文本框调宽和重叠提示。首页 Agent 与演示侧栏可点击带页码的 PDF 引用返回原文。"
-    ]
-  ],
-  [
-    "安卓协同 1.3.6",
-    "换网络、回到前台或传输中断后，更容易接着上次的工作。",
-    [
-      "会话支持按未读、进行中和待确认筛选。历史消息按需加载，草稿和待发内容分开保留。",
-      "增加连接检测与省电同步。文件分块传输，支持在原配对电脑上续传，下载后核对文件摘要。建议电脑和手机一起升级。"
+      "改善已签名更新清单的获取和异常恢复。",
+      "区分模型认证、访问权限、额度和限流问题。改进流式响应的用量统计与连接恢复。"
     ]
   ]
 ]
 const english: Section[] = [
   [
-    "Batch work, AI formatting and mobile transfers",
-    "Use the tools inside your editor or ask the assistant to process a batch.",
+    "Verified files, Explorer actions and Chinese typography",
+    "Start common operations from a file and check what the assistant delivered.",
     [
-      "Nine new tools support requests such as “Split this sheet by department and save one workbook per group.”",
-      "The assistant checks each output before saving a new copy. Ask for a preview to skip saving.",
-      "Work records track individual copies. Right-click a record to mark it read, delete it or undo deletion."
+      "Create Word, Excel and PowerPoint files in Windows Explorer or convert existing files from the context menu.",
+      "Manage menu items, the output location and custom tasks. Standard conversions run without a model.",
+      "Follow AI tasks in Activity and use the completion notification to open the result or its folder."
     ]
   ],
   [
-    "Word and WPS documents",
-    "Use Layout to match a reference document or choose a professional layout.",
+    "Task execution and recovery",
+    "Resume from confirmed results and check the requested output.",
     [
-      "Check text, styles and objects after formatting. Keep undo history across saves. Improved Chinese input, tables and pagination.",
-      "Open compatible WPS, ET and DPS files as editable copies. Encrypted and unsupported files may require conversion in the original app."
+      "The assistant selects tools for each task and can load additional tools during the conversation.",
+      "Check explicit cell destinations and slide counts before writing, then verify formats, file counts and save receipts.",
+      "Invalid inputs and uncertain writes are handled separately. The assistant can locate a stale target again before continuing."
     ]
   ],
   [
-    "Consolidate and split spreadsheets",
-    "Use Data to align headers across files or split rows by column value.",
+    "Word and printing",
+    "Improved Chinese text, official documents and navigation.",
     [
-      "Select sheets, map headers and keep sources. The app warns when formulas cannot be moved reliably.",
-      "Improved Chinese sheet references, WPS row heights, XLS decoding, CSV detection, recalculation and printing."
+      "New Chinese documents use SimSun. Improved FangSong, OPPO Sans and mixed-script font selection and fixed punctuation overlap at fractional scaling.",
+      "Added paragraph controls and improved scrolling in table-heavy files. Clicking outside the print dialog keeps its settings open."
     ]
   ],
   [
-    "Slide design and templates",
-    "Restyle a deck from Design. Choose a reference deck or exclude specific slides.",
+    "Sheets, slides and Markdown",
+    "More reliable background editing and undo.",
     [
-      "Reflow simple slides while preserving layouts with media, charts or animation. Copied charts now have independent parts.",
-      "Import personal templates for Word, spreadsheets and slides. Export a presentation as a POTX template."
+      "Spreadsheet formatting shares rules with the CLI. Improved background sheet, sort, filter and chart operations.",
+      "Read selected slide ranges and keep the previous undo point after a failed text lookup or invalid slide number.",
+      "Fixed multiline replacements across Windows line endings. Preserve the byte order mark and return compact failure details."
     ]
   ],
   [
-    "PDF conversion and printing",
-    "Combine files in order and review the resulting PDF before printing.",
+    "Updates and model connections",
+    "More specific guidance for update and connection failures.",
     [
-      "Convert PDFs to Word, spreadsheets or slides. Markdown and HTML also have conversion actions in the File menu. Printing needs confirmation.",
-      "Improved large PDF handling and text box resizing. Follow page citations in the workspace or slides sidebar."
-    ]
-  ],
-  [
-    "Android companion 1.3.6",
-    "Resume work after switching networks or returning to the app.",
-    [
-      "Filter conversations by status, load older messages on demand and keep drafts separate from the outbox.",
-      "Check connection latency, choose low-power sync and resume file transfers with the same computer. Update both devices."
+      "Improved signed update manifest retrieval and recovery.",
+      "Distinguish authentication, permissions, quotas and rate limits. Improved usage reporting for streamed responses and connection recovery."
     ]
   ]
 ]
