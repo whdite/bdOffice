@@ -87,8 +87,11 @@ export class DeepSeekHarnessAdapter implements HarnessAgentAdapter {
     }))
     const harnessSkill: AgentSkill = {
       ...options.skill,
+      get systemPrompt() {
+        return options.skill.systemPrompt
+      },
       get tools() {
-        const enabled = options.toolEnabled
+        const enabled = options.toolFilter?.() ?? options.toolEnabled
         return enabled ? exposedTools.filter((tool) => enabled(tool.name)) : exposedTools
       },
       executeTool: (call, signal) =>
@@ -134,7 +137,9 @@ export class DeepSeekHarnessAdapter implements HarnessAgentAdapter {
         try {
           settings = this.settings()
         } catch (error) {
-          queueMicrotask(() => callbacks.onError(error instanceof Error ? error.message : String(error)))
+          queueMicrotask(() =>
+            callbacks.onError(error instanceof Error ? error.message : String(error)),
+          )
           return { cancel: () => controller.abort() }
         }
         const provider = activeProvider(settings)

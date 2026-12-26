@@ -933,6 +933,7 @@ export class AssistantTaskStore {
   begin(
     lease: TaskLease,
     snapshot: AgentSessionSnapshot,
+    delivery?: DeliveryState,
   ): { checkpoint?: AgentSessionSnapshot; remainingMs: number } {
     return this.tx(() => {
       const row = this.lease(lease),
@@ -970,6 +971,7 @@ export class AssistantTaskStore {
         }
         delete plan.retryRequestId
       }
+      if (delivery) plan.delivery = delivery
       this.accountSave(lease.taskId, budget, plan)
       this.checkpoint(lease, checkpoint ?? snapshot)
       this.transition(lease.taskId, 'running')

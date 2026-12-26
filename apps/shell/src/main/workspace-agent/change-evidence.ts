@@ -25,6 +25,7 @@ interface Unit {
   cellValue?: string
 }
 export interface EvidenceObservation {
+  slideCount?: number
   wordLayout?: { title?: { align: string; sizes: number[] }; tables: number[][] }
   version: string
   units: Unit[]
@@ -158,6 +159,7 @@ export async function observeDocument(
   const bytes = Buffer.from(snapshot.bytesBase64, 'base64')
   if (bytes.length > MAX_PARSE_BYTES)
     return { version: hash(bytes), units: [], incomplete: true, content: hash('unavailable') }
+  let slideCount: number | undefined
   const units: Unit[] = []
   const layout: EvidenceObservation['wordLayout'] =
     inspectLayout && snapshot.type === 'docx' ? { tables: [] } : undefined
@@ -344,6 +346,7 @@ export async function observeDocument(
   } else if (snapshot.type === 'pptx') {
     if (live) {
       if (!Array.isArray(json)) incomplete = true
+      slideCount = array(json).length
       array(json).forEach((slide, index) => {
         const visit = (value: unknown) => {
           const node = record(value),
@@ -365,6 +368,7 @@ export async function observeDocument(
       })
     } else {
       const opened = await openPptx(bytes)
+      slideCount = opened.deck.slides.length
       opened.deck.slides.forEach((slide, index) => {
         const visit = (value: unknown) => {
           const element = record(value),
@@ -444,6 +448,7 @@ export async function observeDocument(
     version: evidenceSnapshotDigest(snapshot, live),
     units,
     ...(layout ? { wordLayout: layout } : {}),
+    ...(slideCount !== undefined ? { slideCount } : {}),
     incomplete,
     content: hash(
       stable(

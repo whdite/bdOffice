@@ -753,6 +753,7 @@ export class AgentLoop<TSnapshot = unknown> {
   private taskFinishing: Promise<void | TaskResolution> | undefined
   private taskContinuation = false
   private taskMemoryContext = ''
+  private stableGoalContext: string | undefined
   private taskTimeLimit: number | undefined
   private taskQuestion: string | undefined
 
@@ -1064,6 +1065,7 @@ export class AgentLoop<TSnapshot = unknown> {
     this.resolution = undefined
     this.taskContinuation = false
     this.taskMemoryContext = ''
+    this.stableGoalContext = undefined
     this.taskTimeLimit = undefined
     this.taskQuestion = undefined
     this.running = true
@@ -1515,6 +1517,7 @@ export class AgentLoop<TSnapshot = unknown> {
     if (!this.compactionEnabled()) return
     const { maxBytes } = this.compactBudget()
     if (historySize(this.history) <= maxBytes) return
+    this.stableGoalContext = undefined
     let recent = 0
     for (let i = this.history.length - 1; i >= 0; i--) {
       const m = this.history[i]!
@@ -1715,6 +1718,7 @@ export class AgentLoop<TSnapshot = unknown> {
     if (i >= this.history.length) return // no user boundary in the window: keep history over budget
     const next = this.history.slice(i)
     if (this.runUserMsg && !next.includes(this.runUserMsg)) return
+    this.stableGoalContext = undefined
     this.history = keepDigest
       ? [
           {
@@ -1851,6 +1855,9 @@ export class AgentLoop<TSnapshot = unknown> {
             runtimePreamble() +
             this.options.skill.systemPrompt +
             (kind ? editorHarnessPrompt(kind, skillTools) : '') +
+            // The live transcript already contains new receipts. Rebuild the compact ledger
+            // on resume, repair or history eviction without invalidating the prefix every turn.
+            (this.stableGoalContext ??= this.activeTask?.goalContext?.() ?? '') +
             (this.taskMemoryContext ? '\n' + this.taskMemoryContext + '\n' : '') +
             (this.taskContinuation
               ? '\nContinue the unfinished task from the recorded conversation and completed tool results. Do not repeat applied changes. Inspect current state before any remaining write.'
@@ -1936,7 +1943,7 @@ export class AgentLoop<TSnapshot = unknown> {
                     id: call.id,
                     name: call.name,
                     output: execution.output,
-                    ...appendToolImages(this.history, execution),
+                    ...appendToolImages(this.history, execution, undefined, call.name),
                     isError: execution.isError,
                   },
                 ],
@@ -2227,6 +2234,7 @@ export class AgentLoop<TSnapshot = unknown> {
           this.turns < this.toolTurnLimit
         ) {
           this.deliveryRetries++
+          this.stableGoalContext = undefined
           this.lastDeliveryIssue = progress
           this.appendResponseCheck(
             'The actual deliverables still differ from the original brief. Repair only these discrepancies using the existing authorization and targets, save if requested, and recheck. Keep verified work. Do not request routine user confirmation or create duplicate files.\n' +
@@ -2416,7 +2424,7 @@ export class AgentLoop<TSnapshot = unknown> {
     let unusableInTurn = false
     let executedInTurn = false
     for (const rawCall of toolCalls) {
-      const tool = skill.tools.find((t) => t.name === rawCall.name)
+      const tool = this.offeredToolDefinitions.find((t) => t.name === rawCall.name)
       const call =
         rawCall.truncated || rawCall.inputError || this.options.editorHarness
           ? rawCall
@@ -2500,7 +2508,7 @@ export class AgentLoop<TSnapshot = unknown> {
         id: call.id,
         name: call.name,
         output: execution.output,
-        ...appendToolImages(this.history, execution, results),
+        ...appendToolImages(this.history, execution, results, call.name),
         isError: execution.isError,
       })
       if (permit)
@@ -2849,9 +2857,28 @@ export class AgentLoop<TSnapshot = unknown> {
           }
       }
       const task = this.activeTask
+      const mismatch = task?.checkGoal?.(call)
+      if (mismatch)
+        return {
+          execution: {
+            output: 'Not executed. ' + mismatch,
+            summary: call.name,
+            isError: true,
+            effect: 'not_applied',
+          },
+        }
       let approved = !signal?.aborted
       if (approved && this.options.transport.approveTool) {
         const scope = await task?.beforeApproval?.(call)
+        if (scope?.mismatch)
+          return {
+            execution: {
+              output: 'Not executed. ' + scope.mismatch,
+              summary: call.name,
+              effect: 'not_applied',
+              isError: true,
+            },
+          }
         const decision =
           scope?.covered ||
           (await this.waitForTaskDecision(() =>
