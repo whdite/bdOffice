@@ -4,6 +4,7 @@
  * at document open so every later call is synchronous.
  */
 import type { FaceVerticalMetrics } from '@genoffice/font-metrics'
+import { clearHanCoverage, noteHanCoverage } from './text-layout/han-coverage'
 import {
   faceKey,
   resolveFace,
@@ -36,7 +37,8 @@ export function isWindowsPlatform(): boolean {
 
 function fromVertical(key: string, m: FaceVerticalMetrics): StoredFace {
   const u = m.unitsPerEm
-  const eastAsian = ((m.codePageRange1 ?? 0) & EA_CODE_PAGES) !== 0
+  noteHanCoverage(key, m.hasHanGlyphs)
+  const eastAsian = m.hasHanGlyphs === true || ((m.codePageRange1 ?? 0) & EA_CODE_PAGES) !== 0
   const hheaTotal = (m.hheaAscender - m.hheaDescender + m.hheaLineGap) / u
   // Word on Windows meters Latin faces without OS/2 USE_TYPO_METRICS (fsSelection bit 7)
   // by OS/2 usWinAscent + usWinDescent when that exceeds the hhea box (e.g. Book Antiqua
@@ -64,6 +66,7 @@ function fromVertical(key: string, m: FaceVerticalMetrics): StoredFace {
 
 /** test seam: overrides navigator.platform for OS-specific vertical metric rules */
 export function setFontMetricsPlatform(platform: string | undefined): void {
+  clearHanCoverage()
   platformOverride = platform
   ctx.matchesLocalizedNames = isWindowsPlatform()
   installed.clear()
@@ -75,6 +78,7 @@ export function setFontMetricsPlatform(platform: string | undefined): void {
 export function setFontMetricsProvider(
   fn: ((family: string) => Promise<FaceVerticalMetrics | null>) | null | undefined,
 ): void {
+  clearHanCoverage()
   provider = fn
   installed.clear()
   inflight.clear()

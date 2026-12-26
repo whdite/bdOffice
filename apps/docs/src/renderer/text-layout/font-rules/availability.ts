@@ -4,6 +4,7 @@
  * renderer draws a metric twin, so every fontTable hint still applies).
  */
 import { isEastAsianFaceName as isCjkFontName } from '../face-info'
+import { forgetHanProbes } from '../han-coverage'
 
 /**
  * Font family → canvas CSS font-family fallback chain.
@@ -72,6 +73,7 @@ const fontAvailableCache = new Map<string, boolean>()
 
 /** embedded faces registered/revoked: their availability may have flipped */
 export function forgetFontAvailability(families: readonly string[]): void {
+  forgetHanProbes(families)
   for (const f of families) fontAvailableCache.delete(f)
 }
 export function isFontAvailable(font: string): boolean {

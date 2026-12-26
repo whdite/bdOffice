@@ -11,6 +11,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync }
 import { dirname, join } from 'node:path'
 
 import { getFontIndex, norm, readTable, readTableDir, styleScore } from './sfnt'
+import { coversHanText } from './font-locate'
 
 export interface FaceVerticalMetrics {
   unitsPerEm: number
@@ -27,6 +28,7 @@ export interface FaceVerticalMetrics {
   xAvgCharWidth: number | null
   /** OS/2 ulCodePageRange1; bits 17-21 flag the East Asian code pages */
   codePageRange1: number | null
+  hasHanGlyphs?: boolean | null
 }
 
 function parseFaceMetrics(fd: number, offset: number): FaceVerticalMetrics | null {
@@ -39,10 +41,18 @@ function parseFaceMetrics(fd: number, offset: number): FaceVerticalMetrics | nul
   const unitsPerEm = head.readUInt16BE(18)
   if (unitsPerEm === 0) return null
   const os2 = readTable(fd, tables, 'OS/2', 512)
+  let hasHanGlyphs: boolean | null = null
+  try {
+    // Only the requested face, bounded to the same size as advance metrics.
+    hasHanGlyphs = coversHanText(readTable(fd, tables, 'cmap', 1 << 20))
+  } catch {
+    /* Bad cmap metadata must not discard otherwise valid metrics. */
+  }
   const hasTypo = !!os2 && os2.length >= 74
   const hasWin = !!os2 && os2.length >= 78
   return {
     unitsPerEm,
+    hasHanGlyphs,
     hheaAscender: hhea.readInt16BE(4),
     hheaDescender: hhea.readInt16BE(6),
     hheaLineGap: hhea.readInt16BE(8),
@@ -103,7 +113,7 @@ function saveCache(): void {
 
 function cacheValid(entry: CacheEntry): boolean {
   // entries written before the OS/2 fields were read lack them
-  if (entry.m && !('codePageRange1' in entry.m)) return false
+  if (entry.m && (!('codePageRange1' in entry.m) || !('hasHanGlyphs' in entry.m))) return false
   try {
     const st = statSync(entry.path)
     return st.mtimeMs === entry.mtimeMs && st.size === entry.size

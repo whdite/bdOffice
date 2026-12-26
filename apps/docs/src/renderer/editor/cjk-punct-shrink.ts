@@ -11,6 +11,7 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { SettledParagraphCache, noteFloatTransaction } from './settled-measure'
 import { sameLine } from './justify-shrink'
+import { watchPixelRatio } from '../pixel-ratio'
 import {
   ANY_STANDARD_LINE_END,
   ANY_STANDARD_LINE_START,
@@ -183,6 +184,14 @@ function textHasCjkNoHangul(text: string): boolean {
     if (isEastAsianChar(cp) && !isHangulChar(cp)) return true
   }
   return false
+}
+
+// A mixed-size line's average width must never erase an individual stop.
+// An intentional condensed w:spacing has already spent part of this budget.
+export function boundedCompression(requested: number, advance: number, tracking: number): number {
+  const natural = advance - tracking
+  if (!Number.isFinite(requested) || !Number.isFinite(natural) || natural <= 0) return 0
+  return Math.max(0, Math.min(requested, advance * 0.5, advance - natural * 0.5))
 }
 
 /** voluntary pull cap: Word accepted 25.2% and declined 28.6% per glyph (probes) */
@@ -557,6 +566,14 @@ class CjkPunctShrinkView {
   /** per paragraph: the offsets of the line-start brackets trimmed last pass, and of those pinned */
   private trimmed = new WeakMap<ProseMirrorNode, Set<number>>()
   private pinned = new WeakMap<ProseMirrorNode, Set<number>>()
+  // Reject a zero-width hang that Chromium actually placed inside a line.
+  // Store paragraph-relative offsets so a preceding edit cannot retarget it.
+  private rejectedHangs = new WeakMap<ProseMirrorNode, Set<number>>()
+  private unwatchPixelRatio: () => void
+  private onCompositionEnd = () => {
+    this.retries = 0
+    this.scheduleRetry()
+  }
   private frozen = false
   private retryRaf = 0
   private retries = 0
@@ -582,6 +599,8 @@ class CjkPunctShrinkView {
     private view: EditorView,
     private storage: CjkPunctShrinkStorage,
   ) {
+    this.unwatchPixelRatio = watchPixelRatio(this.onFontsLoaded)
+    view.dom.addEventListener('compositionend', this.onCompositionEnd)
     this.measure()
     document.fonts?.addEventListener('loadingdone', this.onFontsLoaded)
     document.addEventListener(DOC_CSS_COMMITTED_EVENT, this.onDocCss)
@@ -602,6 +621,7 @@ class CjkPunctShrinkView {
   /** layout input changed (resize, fonts, stylesheet): every paragraph re-measures */
   private invalidate() {
     this.results.clear()
+    this.rejectedHangs = new WeakMap()
     this.trimmed = new WeakMap()
     this.pinned = new WeakMap()
     this.restartConvergence()
@@ -626,6 +646,8 @@ class CjkPunctShrinkView {
   }
 
   destroy() {
+    this.unwatchPixelRatio()
+    this.view.dom.removeEventListener('compositionend', this.onCompositionEnd)
     document.fonts?.removeEventListener('loadingdone', this.onFontsLoaded)
     document.removeEventListener(DOC_CSS_COMMITTED_EVENT, this.onDocCss)
     document.removeEventListener(WRAP_WIDTHS_COMMITTED_EVENT, this.onDocCss)
@@ -649,6 +671,12 @@ class CjkPunctShrinkView {
       this.retryRaf = 0
     }
     const { view } = this
+    // Changing inline decoration boundaries mid-composition can interrupt
+    // the IME. Re-measure the committed text in the next frame.
+    if (view.composing) {
+      this.scheduleRetry()
+      return
+    }
     // a streamed tail is still landing: measured once, when it has (settled event)
     if (isPhasedContentPending()) return
     // PDF export parks the editor subtree (.app.pv-exporting); any layout
@@ -703,7 +731,7 @@ class CjkPunctShrinkView {
     this.retries = 0
 
     const sig = JSON.stringify(
-      shrinks.map((s) => [s.from, s.perChar, s.baseLs, s.lineStart, s.pin]),
+      shrinks.map((s) => [s.from, s.ch, s.perChar, s.baseLs, s.hang, s.lineStart, s.pin]),
     )
     if (sig === this.lastSig) return
     if (this.frozen) return
@@ -937,6 +965,26 @@ class CjkPunctShrinkView {
     const decorated = (c: CharBox) => (active?.find(c.from, c.from + 1).length ?? 0) > 0
     const hungDecorated = (c: CharBox) =>
       (active?.find(c.from, c.from + 1) ?? []).some((d) => d.spec.hang === true)
+    // A 10.5 pt bitmap glyph at 125% can be 14.4 CSS px while canvas
+    // measures 14. A full negative advance may pull the following character
+    // onto the same line. Reject that position before convergence can freeze
+    // the intermediate result. Retain true end-of-line hanging punctuation.
+    if (active && active !== DecorationSet.empty) {
+      for (const line of lines) {
+        for (let i = 0; i + 1 < line.length; i++) {
+          const stop = line[i]
+          if (!isClose(stop) || !hungDecorated(stop)) continue
+          const next = line[i + 1]
+          if (next.left - stop.left >= (stop.width - stop.ls) * zoom * 0.45) continue
+          let blocked = this.rejectedHangs.get(node)
+          if (!blocked) this.rejectedHangs.set(node, (blocked = new Set()))
+          if (!blocked.has(stop.from - pos)) {
+            blocked.add(stop.from - pos)
+            this.restartConvergence()
+          }
+        }
+      }
+    }
     const punctBoxesPerLine: CharBox[][] = []
     const candPunctBoxesPerLine: CharBox[][] = []
     const hangModels: HangLineChars[] = []
@@ -1016,6 +1064,20 @@ class CjkPunctShrinkView {
     })
 
     const out: MeasuredShrink[] = []
+    // Limit automatic compression per glyph, even in mixed-size runs. Do
+    // not double-count existing negative tracking or change saved w:spacing.
+    const safeResult = () => {
+      const blocked = this.rejectedHangs.get(node)
+      if (!out.length) return out
+      const widths = new Map(chars.filter(isPunct).map((c) => [c.from, c]))
+      return out.filter((s) => {
+        if (s.hang) return !blocked?.has(s.from - pos)
+        const glyph = widths.get(s.from)
+        if (!glyph) return true
+        s.perChar = boundedCompression(s.perChar, glyph.width, glyph.ls)
+        return s.perChar > 0
+      })
+    }
     if (!this.storage.enabled) {
       lines.forEach((line, k) => {
         const decision = decideCjkHang(hangModels[k])
@@ -1026,7 +1088,7 @@ class CjkPunctShrinkView {
           decision === 'keep' ? line[lastIx] : lines[k + 1][hangModels[k].candWidths.length - 1]
         out.push({ from: stop.from, ch: stop.ch, perChar: stop.width, baseLs: stop.ls, hang: true })
       })
-      return out
+      return safeResult()
     }
     const decisions = decideCjkShrinks(lineModels)
     // a stop hung from line k is also a closer on line k+1: one decoration only
@@ -1097,7 +1159,7 @@ class CjkPunctShrinkView {
         if (!hungFrom.has(c.from)) out.push({ from: c.from, ch: c.ch, perChar, baseLs: c.ls })
       }
     }
-    return out
+    return safeResult()
   }
 }
 

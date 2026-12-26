@@ -642,6 +642,7 @@ import {
 import { saveDesignDefault, saveFontDefault, savePageDefault } from './design-default'
 import type { StyleSetSource } from './style-set-previews'
 import { charCellSpacingCss, gridBaseSizePt, hintedGridCss } from './char-grid'
+import { watchPixelRatio } from './pixel-ratio'
 import {
   gridlinesCss,
   setActiveDrawingGrid,
@@ -10222,16 +10223,14 @@ export function App() {
       setGridAdvanceCss('')
       return
     }
-    let dpi = window.devicePixelRatio
     const refresh = () => setGridAdvanceCss(hintedGridCss(gridFont.eastAsia, gridBasePt))
     refresh()
-    const onResize = () => {
-      if (window.devicePixelRatio === dpi) return
-      dpi = window.devicePixelRatio
-      refresh()
+    const unwatch = watchPixelRatio(refresh)
+    document.fonts?.addEventListener?.('loadingdone', refresh)
+    return () => {
+      unwatch()
+      document.fonts?.removeEventListener?.('loadingdone', refresh)
     }
-    window.addEventListener('resize', onResize)
-    return () => window.removeEventListener('resize', onResize)
   }, [charSpacePt, gridFont.eastAsia, gridBasePt])
 
   /** every function prop of the memoized Ribbon, with stable identities (dispatches into the latest render's closures) */

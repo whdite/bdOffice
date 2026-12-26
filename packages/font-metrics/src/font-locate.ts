@@ -151,6 +151,20 @@ function faceBytes(face: FaceRef): Buffer | null {
 // fallback across EVERY installed font, so text that displays must also find an
 // embeddable face here — or saving would fail for text the user already sees.
 
+// Test the selected font's Unicode character map, not a system fallback.
+// Common Han characters distinguish text families from symbol fonts that
+// happen to include a few ideographs. Ignore invalid or unsupported tables.
+export function coversHanText(cmap: Buffer | null): boolean | null {
+  if (!cmap) return null
+  try {
+    const sub = cmapSubtable(cmap)
+    if (!sub) return null
+    return Array.from('中文天地人民').every((ch) => mapsCodepoint(cmap, sub, ch.codePointAt(0)!))
+  } catch {
+    return null
+  }
+}
+
 /** Best subtable of a standalone cmap table (offsets relative to the table start):
     format 12 preferred, else format 4 — same policy as the pdf app's cmap reader */
 function cmapSubtable(cmap: Buffer): { off: number; format: number } | null {

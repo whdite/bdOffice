@@ -1,5 +1,7 @@
 import { eastAsianDefaults } from '@genoffice/docx-engine'
 import type { Lang } from '@genoffice/i18n'
+import { isEastAsianFaceName } from './text-layout/face-info'
+import { probeHanFamily } from './text-layout/han-coverage'
 
 /**
  * The suite-wide candidate lists live in @genoffice/ui so every app offers the
@@ -12,16 +14,10 @@ export {
   systemFamiliesBesidesCandidates,
 } from '@genoffice/ui'
 
-const EAST_ASIAN_FONT_RE =
-  /[\u2E80-\u9FFF\uF900-\uFAFF\u3040-\u30FF\u31F0-\u31FF\uAC00-\uD7AF]|sim(sun|hei)|nsimsun|kaiti|fangsong|dengxian|yahei|songti|heiti|xingkai|lisu|youyuan|st(zhongsong|song|kai|fangsong|xihei|hupo|liti|caiyun)|pingfang|hiragino|meiryo|osaka|kozuka|yu (gothic|mincho)|yugoth|ms (ui )?p?(gothic|mincho)|biz ud|malgun|batang|gulim|dotum|gungsuh|m(ye|yu)ngjo|nanum|apple (sd )?gothic|applemyungjo|jhenghei|p?mingliu|biaukai|dfkai|kaiu|source han|noto (sans|serif)( mono)? (cjk|sc|tc|hk|jp|kr)|wenquanyi|^misans(?: (?:thin|extralight|light|normal|regular|medium|demibold|semibold|bold|heavy|black))?$|^lxgw wenkai(?: |$)|^ar pl u(?:kai|ming)(?: |$)|^droid sans fallback(?: |$)/i
-
-/**
- * Which rFonts slot a font-box pick should target: East Asian names go to
- * w:eastAsia, everything else to w:ascii/w:hAnsi — mirroring Word, where
- * picking a Latin font never clobbers the Chinese font and vice versa.
- */
+// Keep script selection consistent with line measurement. Known names
+// and installed glyph coverage are both available before applying a mark.
 export function isEastAsianFontName(name: string): boolean {
-  return EAST_ASIAN_FONT_RE.test(name.normalize('NFKC'))
+  return isEastAsianFaceName(name) || probeHanFamily(name)
 }
 
 /** Word's font box: an East Asian face fills every font slot, a Latin face only the Latin ones */

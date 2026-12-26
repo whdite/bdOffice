@@ -105,6 +105,21 @@ const chinaFamilies = [
   ['新宋体', 'NSimSun'],
 ] as const
 
+// Static names cover picks before the OS has returned metrics and templates
+// opened on a machine that does not have the requested font installed.
+const vendorHan =
+  /^(?:opposans|harmonyossans(?:sc|tc|cn|hk)?|honorsans(?:cn|sc|tc)?|alibabapuhuiti|dingtalkjinbuti|smileysans|sarasa(?:mono|gothic|ui|fixed|term)(?:sc|tc|hc)|lxgwwenkai(?:gb|tc|mono|screen)*|misans(?:sc|tc|hk)?)(?:v?\d+(?:\.\d+)*)?(?:vf|variable)?(?:ultralight|extralight|light|thin|book|regular|normal|medium|demibold|semibold|bold|extrabold|heavy|black)?$/i
+
+/** Chinese text families whose Latin spellings carry no script information.
+ * Avoid broad vendor matches (e.g. MiSans Latin must stay a Latin choice).
+ * Keep the actual requested family in the document and only supply a display
+ * fallback when Windows lacks both that face and a usable document alias. */
+export function chineseVendorFallback(name: string): string | undefined {
+  const key = faceKey(name).replace(/[\s_-]+/g, '')
+  if (!vendorHan.test(key)) return
+  return key.startsWith('lxgwwenkai') ? 'KaiTi' : 'Microsoft YaHei'
+}
+
 export function legacyChineseFamily(name: string) {
   const compact = faceKey(name).replace(/[\s_-]+/g, '')
   const code = compact.match(/^(.*)gb(2312|k)$/)
@@ -376,13 +391,16 @@ export function resolveFace(name: string, ctx: ResolveContext): ResolvedFace | n
       }
     }
     const chinese = ctx.matchesLocalizedNames && legacyChineseFamily(key)
-    if (chinese) {
-      const alias = chinese.names.find(
-        (n) => faceKey(n) !== key && (ctx.embedded(faceKey(n)) || ctx.installed(faceKey(n))),
-      )
+    const vendor = ctx.matchesLocalizedNames ? chineseVendorFallback(key) : undefined
+    if (chinese || vendor) {
+      const alias = chinese
+        ? chinese.names.find(
+            (n) => faceKey(n) !== key && (ctx.embedded(faceKey(n)) || ctx.installed(faceKey(n))),
+          )
+        : undefined
       const alt = altNameOf(key, hints)
       const preferred = alt && direct(faceKey(alt), alt, ctx) ? alt : undefined
-      const fallback = alias ?? preferred ?? chinese.english
+      const fallback = alias ?? preferred ?? (chinese ? chinese.english : vendor!)
       rules.push(!alias && preferred ? 'altName' : 'windowsCjk')
       exception = true
       key = faceKey(fallback)
