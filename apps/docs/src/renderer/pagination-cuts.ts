@@ -616,3 +616,20 @@ export function buildPageCuts(
   applyPageWindows(cuts, blocks, geoms)
   return cuts
 }
+
+/** The first band strictly below the viewport midpoint ends the search.
+ * Prefix maxima preserve that rule even with overlapping column gaps. */
+export function scrollPageLookup(edges: readonly Pick<PagePaperEdge, 'page' | 'gapTop'>[]) {
+  let high = -Infinity
+  const tops = edges.map((edge) => (high = Math.max(high, edge.gapTop)))
+  return (offset: number): number => {
+    let left = 0
+    let right = tops.length
+    while (left < right) {
+      const mid = (left + right) >> 1
+      if (tops[mid] <= offset) left = mid + 1
+      else right = mid
+    }
+    return left === 0 ? 1 : edges[left - 1].page + 1
+  }
+}

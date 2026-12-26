@@ -316,7 +316,6 @@ import {
   type FlowCarry,
   LEAD_ROW_TOL_PX,
   outerTableRows,
-  type PageCut,
   pageNumbers,
   type SliceOutputs,
   tableRowFlags,
@@ -975,6 +974,7 @@ import { blocksToPmDoc, pmDocOptions } from './editor/convert'
 import { selectedPictureSources } from './reduce-pictures'
 import { BlockIndex } from './pagination-index'
 import { isPhasedContentPending } from './phased-content'
+import { scrollPageLookup } from './pagination-cuts'
 import { sameSectionInfos } from './pagination-sections'
 import {
   blocksKeepSlicing,
@@ -6004,6 +6004,20 @@ export function App() {
     // the body editor: an open first-page header editor is an earlier .ProseMirror
     const pmEl = () =>
       document.querySelector('.editor-scroll .ProseMirror.doc-page') as HTMLElement | null
+    let pageAtScrollY: ReturnType<typeof scrollPageLookup> | null = null
+    let totalPages = 1
+    let lastPage = -1
+    let lastScrollAt = -Infinity
+    let deferredAt: number | null = null
+    let scrollFrame = 0
+    const onPageScroll = () => {
+      lastScrollAt = performance.now()
+      if (!scrollFrame)
+        scrollFrame = requestAnimationFrame(() => {
+          scrollFrame = 0
+          locate()
+        })
+    }
     const locate = () => {
       const pm = pmEl()
       if (!pm || slices.length === 0) return
@@ -6051,22 +6065,16 @@ export function App() {
       }
       // the page whose gap box starts at or above the midpoint (inside a gap band
       // the page below it is current, where the DOM sum lands too)
-      const fromCuts = () => {
-        let page = 1
-        for (const e of pagePaperEdges(pageCuts, mTopPx)) {
-          if (pmRect.top + e.gapTop * factor > midScreen) break
-          page = e.page + 1
-        }
-        return page
-      }
       // without gap widgets (web / read mode) the pages follow the flow Y alone
       const shadowPage = pageReaderShadow.enabled ? fromDom() : null
-      const page = pageCuts.some((c) => c.gap) ? fromCuts() : fromDom()
+      const page = pageAtScrollY ? pageAtScrollY((midScreen - pmRect.top) / factor) : fromDom()
       if (shadowPage !== null && shadowPage !== page)
         pageReaderShadow.report('locate', shadowPage, page)
       // visible-page numbering so the status bar and F9 NUMPAGES agree with the gap widgets
+      if (page === lastPage) return
+      lastPage = page
       const current = visiblePageCount(slices, page)
-      const total = visiblePageCount(slices)
+      const total = totalPages
       setPageInfo((prev) =>
         prev.current === current && prev.total === total ? prev : { current, total },
       )
@@ -6098,7 +6106,6 @@ export function App() {
     // I11 shadow: PageCut facts vs what the gap builder re-derives from the DOM
     let pageCutMismatch = 0
     const pageCutDiag: string[] = []
-    let pageCuts: PageCut[] = []
     let planDiff: PlanDiff[] = []
     const sameBox = (a: BlockBox, b: BlockBox) =>
       a.el === b.el &&
@@ -6227,8 +6234,23 @@ export function App() {
       }
       return blocksKeepSlicing(items, slices, factor) || reject('geometry')
     }
+    // Idle background pagination briefly while the user is scrolling a
+    // streaming or expensive document. Explicit flushes always run immediately.
+    const backgroundPass = () => {
+      if (disposed) return
+      const now = performance.now()
+      if ((isPhasedContentPending() || lastPassMs > 50) && now - lastScrollAt < 150) {
+        deferredAt ??= now
+        if (now - deferredAt < 1200) {
+          timer = window.setTimeout(backgroundPass, 150)
+          return
+        }
+      }
+      remeasure()
+    }
     const remeasure = () => {
       if (disposed) return
+      deferredAt = null
       // a pass during a PDF export re-slices under the print media and rebuilds
       // the preview; the export keeps its page list, so the new sheets print in
       // every later group
@@ -6472,7 +6494,11 @@ export function App() {
         cuts,
       } = measured
       slices = measured.s
-      pageCuts = cuts
+      pageAtScrollY = cuts.some((cut) => cut.gap)
+        ? scrollPageLookup(pagePaperEdges(cuts, mTopPx))
+        : null
+      totalPages = visiblePageCount(slices)
+      lastPage = -1
       lastBlocks = blocks
       lastPassChildCount = editor?.state.doc.childCount ?? lastPassChildCount
       const pageNotes = pageFootnotesOf(blocks, slices)
@@ -7703,9 +7729,9 @@ export function App() {
             return pageReaderShadow.diag
           },
           pageReaderShadowed: pageReaderShadow.enabled,
-          pageCuts,
+          pageCuts: cuts,
           floatSplits,
-          pageCutSig: pageCutSignature(pageCuts),
+          pageCutSig: pageCutSignature(cuts),
           passGen,
           floatBoxes: floatWatchRec.boxes,
           floatsZeroHeight: floatWatchRec.zeroHeight,
@@ -7811,7 +7837,7 @@ export function App() {
           Math.max(STREAMING_PASS_GAP_MS, lastPassMs * STREAMING_PASS_DUTY),
         )
         const delay = Math.max(300, gap - (performance.now() - lastPassAt))
-        timer = window.setTimeout(remeasure, delay)
+        timer = window.setTimeout(backgroundPass, delay)
         return
       }
       if (timer) window.clearTimeout(timer)
@@ -7820,7 +7846,7 @@ export function App() {
       // the background too); short documents keep the 300 ms feel. A typed
       // edit arriving after a follow-up re-arms the timer with the edit delay.
       timer = window.setTimeout(
-        remeasure,
+        backgroundPass,
         isFollowUp
           ? FOLLOW_UP_PASS_DELAY_MS
           : Math.min(EDIT_PASS_DEBOUNCE_MAX_MS, Math.max(300, lastPassMs * EDIT_PASS_DUTY)),
@@ -7969,7 +7995,7 @@ export function App() {
     // an answer that landed between the open's setDocCss and this subscription
     const landed = fontAliasAnswers()
     if (landed.seq !== seenAliasSeqRef.current) onAliases(landed.names)
-    scroller.addEventListener('scroll', locate, { passive: true })
+    scroller.addEventListener('scroll', onPageScroll, { passive: true })
     const onDocUpdate = ({ transaction }: { transaction: Transaction }) => {
       resetWidthPassHistory(colWidthPass)
       onUpdate(singleInlineEditIndex(transaction), firstChangedTopLevelIndex(transaction))
@@ -8041,7 +8067,8 @@ export function App() {
       if (hfTimer) window.clearTimeout(hfTimer)
       document.fonts.removeEventListener('loadingdone', onLoadingDone)
       offFontAliases()
-      scroller.removeEventListener('scroll', locate)
+      scroller.removeEventListener('scroll', onPageScroll)
+      if (scrollFrame) cancelAnimationFrame(scrollFrame)
       editor?.off('update', onDocUpdate)
       editor?.off('transaction', onShrinkTr)
     }

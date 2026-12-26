@@ -1,3 +1,4 @@
+import { scannedPageOps } from './scanned-page'
 import { EditorFileActions, FileActionButton } from '@genoffice/ui/editor-actions'
 import type { PageRect } from './night-picture-regions'
 import { LivePreviewPatch } from './LivePreviewPatch'
@@ -7126,6 +7127,85 @@ export default function App() {
     return { ok: true, pageIndex }
   }
 
+  const [scanningPage, setScanningPage] = useState(false)
+  const canScan =
+    !!doc &&
+    status === 'ready' &&
+    !!filePath &&
+    !readOnly &&
+    redactions.length === 0 &&
+    saveState !== 'saving'
+  const scanTarget = useRef({ doc, filePath, canScan, sizes, order, blankPages })
+  scanTarget.current = { doc, filePath, canScan, sizes, order, blankPages }
+  const isChinese = lang.startsWith('zh')
+  const scanLabel = scanningPage
+    ? isChinese
+      ? '正在扫描…'
+      : 'Scanning…'
+    : isChinese
+      ? '从扫描仪插入'
+      : 'Insert from scanner'
+  const scanPage = async (anchor: number) => {
+    if (!window.pdfApi.scanPage || scanningPage || !canScan) return
+    setScanningPage(true)
+    const before = scanTarget.current
+    try {
+      const result = await window.pdfApi.scanPage(filePath)
+      if (!result.ok) {
+        if (result.reason === 'cancelled') return
+        const messages = {
+          no_device: isChinese
+            ? '未检测到扫描仪，请连接设备并安装 Windows WIA 驱动。'
+            : 'No scanner found. Connect a scanner with a Windows WIA driver.',
+          too_large: isChinese
+            ? '图像过大，请调低扫描分辨率。'
+            : 'Scan too large. Choose a lower resolution.',
+          busy: isChinese ? '扫描仪正在使用，请稍后再试。' : 'Another scan is in progress.',
+          failed: isChinese
+            ? '扫描失败，请检查设备和驱动。'
+            : 'Scan failed. Check the device and driver.',
+        }
+        showNotice(messages[result.reason])
+        return
+      }
+      const current = scanTarget.current
+      const after = anchor >= 0 ? anchor : null
+      if (
+        !current.canScan ||
+        before.doc !== current.doc ||
+        before.filePath !== current.filePath ||
+        before.order !== current.order ||
+        before.sizes !== current.sizes ||
+        before.blankPages !== current.blankPages ||
+        (after !== null && !visListOf(orderRef.current).includes(after))
+      ) {
+        showNotice(
+          isChinese
+            ? '文档或页面已变更，未插入扫描件。'
+            : 'The document or pages changed. Scan was not inserted.',
+        )
+        return
+      }
+      const neighbor = after ?? visListOf(orderRef.current)[0]
+      const paper =
+        neighbor !== undefined && (allSizes[neighbor] ?? blankSizeNow(neighbor))
+          ? geomDispSize(pageGeomRef.current(neighbor))
+          : { width: 595.28, height: 841.89 }
+      const index = sizes.length + blankPagesRef.current.length
+      const plan = applyEditOpsRef.current(scannedPageOps(result, index, after, paper, newId()))
+      if (plan.failures.length) opFailed(plan.failures[0]!.error)
+      else scrollAfterReorderRef.current = index
+    } catch {
+      showNotice(
+        isChinese
+          ? '扫描未完成，请检查设备和驱动。'
+          : 'Scan did not finish. Check the device and driver.',
+      )
+    } finally {
+      setScanningPage(false)
+    }
+  }
+
   const openSplitDlg = () => {
     setSplitInput('1')
     setSplitInvalid(false)
@@ -9763,6 +9843,20 @@ export default function App() {
                     </span>
                     <span>{t('insertPdf')}</span>
                   </button>
+                  {window.pdfApi.scanPage && (
+                    <button
+                      className="rb-big"
+                      disabled={!canScan || scanningPage}
+                      onClick={() => void scanPage(curOrigIdx)}
+                    >
+                      <span className="rb-big-icon">
+                        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" aria-hidden="true">
+                          <path d="M4 11 18 4l2 3M4 13h16a2 2 0 0 1 2 2v5H2v-5a2 2 0 0 1 2-2ZM6 16.5h7m4 0h1" />
+                        </svg>
+                      </span>
+                      <span>{scanLabel}</span>
+                    </button>
+                  )}
                   <button
                     className="rb-big"
                     disabled={status !== 'ready' || readOnly}
@@ -12162,6 +12256,12 @@ export default function App() {
                 >
                   {t('insertPdf')}
                 </button>
+                {window.pdfApi.scanPage && (
+                  <button disabled={!canScan || scanningPage}
+                    onClick={() => { setThumbMenu(null); void scanPage(menuInsertAfter) }}>
+                    {scanLabel}
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setThumbMenu(null)

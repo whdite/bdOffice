@@ -564,7 +564,8 @@ function signedUpdateDetail(state: SignedUpdateSnapshot): string | undefined {
   if (state.phase === 'downloaded') return zh ? '安装包已通过签名和 SHA-256 校验，保存工作后即可重启安装。' : 'The installer signature and SHA-256 are verified. Restart to install after saving your work.'
   if (state.phase === 'installing') return zh ? '正在准备升级，请完成打开文档的保存确认。' : 'Preparing the upgrade. Complete any open-document save confirmation.'
   if (state.phase === 'error' && state.errorCode === 'integrity') return zh ? '安装包签名或 SHA-256 不一致，已阻止安装。请重试。' : 'The installer signature or SHA-256 did not match. Installation was blocked.'
-  if (state.phase === 'error' && state.errorCode === 'metadata') return zh ? '暂时无法取得已签名的新版清单，请重试。' : 'The signed release manifest is unavailable. Please retry.'
+  if (state.phase === 'error' && state.errorCode === 'metadata') return zh ? '无法获取新版清单或清单签名。请检查网络和代理后重试。' : 'Could not retrieve the release manifest or its signature. Check the connection and proxy, then retry.'
+  if (state.phase === 'error' && state.errorCode === 'installer_signature') return zh ? '新版清单已验证，但未能获取安装包签名。请检查网络后重试。' : 'Release verified, but the installer signature is unavailable. Check the connection and retry.'
   if (state.phase === 'error' && state.errorCode === 'storage') return zh ? '更新缓存不可用，请检查磁盘空间后重试。' : 'The update cache is unavailable. Check disk space and retry.'
   return undefined
 }

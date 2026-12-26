@@ -20,7 +20,8 @@ const IDLE_DOWNLOAD_MS = 35_000
 const safeName = /^[A-Za-z0-9._-]+$/
 const digestPattern = /^[a-f0-9]{64}$/
 
-export type SignedUpdateErrorCode = 'metadata' | 'download' | 'integrity' | 'storage'
+export type SignedUpdateErrorCode =
+  'metadata' | 'installer_signature' | 'download' | 'integrity' | 'storage'
 export class SignedUpdateError extends Error {
   constructor(
     readonly code: SignedUpdateErrorCode,
@@ -64,6 +65,67 @@ function metadataUrl(kind: Route['kind'], version: string, name: string): string
     : BIGDOG_RELEASES_URL + '/download/v' + version + '/' + name
 }
 
+// A proxy resolved for the model provider need not be the system route for
+// this host. On transport failure only, let Chromium evaluate system PAC for
+// the actual portal URL. Keep credentials, redirects and custom protocols out.
+async function portalRequest(url: string, init: RequestInit, systemRoute: boolean) {
+  const target = new URL(url)
+  if (target.origin !== PORTAL || target.username || target.password)
+    throw new SignedUpdateError('integrity', 'Unexpected update origin')
+  if (systemRoute) {
+    const { app } = await import('electron')
+    if (app?.isReady?.()) {
+      const { net } = await import('electron')
+      return net.fetch(url, {
+        ...init,
+        redirect: 'error',
+        credentials: 'omit',
+        cache: 'no-store',
+        bypassCustomProtocolHandlers: true,
+      })
+    }
+  }
+  return fetch(url, { ...init, redirect: 'error' })
+}
+
+// Both attempts, including body reads, share the caller's hard deadline.
+// Parsing, signature verification and mirror comparisons are never retried here.
+async function retrySmallRead<T>(
+  signal: AbortSignal,
+  request: (scoped: AbortSignal, retry: boolean) => Promise<T>,
+): Promise<T> {
+  const attempt = (retry: boolean) => {
+    signal.throwIfAborted()
+    return request(AbortSignal.any([signal, AbortSignal.timeout(retry ? 8500 : 6000)]), retry)
+  }
+  try {
+    return await attempt(false)
+  } catch (error) {
+    signal.throwIfAborted()
+    if (error instanceof SignedUpdateError) throw error
+    await delay(180, undefined, { signal })
+    return attempt(true)
+  }
+}
+
+async function portalRead<T>(
+  url: string,
+  signal: AbortSignal,
+  read: (response: Response) => Promise<T>,
+  method: 'GET' | 'HEAD' = 'GET',
+): Promise<T> {
+  return retrySmallRead(signal, async (scoped, retry) => {
+    const response = await portalRequest(url, { signal: scoped, method }, retry)
+    if (!response.ok) {
+      await response.body?.cancel()
+      if (response.status !== 408 && response.status < 500)
+        throw new SignedUpdateError('metadata', 'Portal HTTP ' + response.status)
+      throw new Error('Portal HTTP ' + response.status)
+    }
+    return read(response)
+  })
+}
+
 async function metadataBytes(
   kind: Route['kind'],
   version: string,
@@ -71,12 +133,13 @@ async function metadataBytes(
   signal: AbortSignal,
   limit: number,
 ) {
-  const response =
-    kind === 'github'
-      ? await assetResponse(version, name, 'GET', signal)
-      : await fetch(metadataUrl(kind, version, name), { signal, redirect: 'error' })
-  if (!response) throw new SignedUpdateError('metadata', 'Release metadata unavailable')
-  return readBounded(response, limit)
+  if (kind === 'portal')
+    return portalRead(metadataUrl(kind, version, name), signal, (r) => readBounded(r, limit))
+  return retrySmallRead(signal, async (scoped) => {
+    const response = await assetResponse(version, name, 'GET', scoped)
+    if (!response) throw new SignedUpdateError('metadata', 'GitHub release metadata unavailable')
+    return readBounded(response, limit)
+  })
 }
 
 /** Accept only the official unified Windows installer and its signed exact bytes. */
@@ -168,11 +231,16 @@ export async function resolveSignedWindowsUpdate(
     throw new SignedUpdateError('metadata', 'Update must be a newer compatible release')
   const attempts = await Promise.allSettled(
     (['portal', 'github'] as const).map(async (kind) => {
-      const scoped = AbortSignal.any([signal, AbortSignal.timeout(METADATA_TIMEOUT_MS)])
+      const pair = new AbortController()
+      const scoped = AbortSignal.any([
+        signal,
+        pair.signal,
+        AbortSignal.timeout(METADATA_TIMEOUT_MS),
+      ])
       const [manifest, signature] = await Promise.all([
         metadataBytes(kind, version, 'release-manifest.json', scoped, 128 * 1024),
         metadataBytes(kind, version, 'release-manifest.json.minisig', scoped, 4096),
-      ])
+      ]).finally(() => pair.abort())
       try {
         return parseSignedWindowsManifest(manifest, signature, version, channel, kind)
       } catch {
@@ -213,14 +281,10 @@ export async function checkOfficialPortalWindowsRelease(
   channel: UpdateChannel,
   signal: AbortSignal,
 ): Promise<import('../shared/bigdog-release').BigDogReleaseStatus> {
-  const response = await fetch(PORTAL + '/api/releases', {
-    signal,
-    redirect: 'error',
-    headers: { Accept: 'application/json' },
-  })
-  const catalog = object(
-    JSON.parse((await readBounded(response, 2 * 1024 * 1024)).toString('utf8')),
+  const bytes = await portalRead(PORTAL + '/api/releases', signal, (r) =>
+    readBounded(r, 2 * 1024 * 1024),
   )
+  const catalog = object(JSON.parse(bytes.toString('utf8')))
   if (!Array.isArray(catalog.releases))
     throw new SignedUpdateError('metadata', 'Invalid official release catalog')
   const candidates: Array<{ version: string; row: Record<string, unknown> }> = []
@@ -276,8 +340,8 @@ export async function checkOfficialPortalWindowsRelease(
       )
         continue
       const [installer, sidecar] = await Promise.all([
-        fetch(route.installer, { method: 'HEAD', signal, redirect: 'error' }),
-        fetch(route.signature, { method: 'HEAD', signal, redirect: 'error' }),
+        portalRead(route.installer, signal, async (r) => r, 'HEAD'),
+        portalRead(route.signature, signal, async (r) => r, 'HEAD'),
       ])
       const length = installer.headers.get('content-length')
       const sigLength = sidecar.headers.get('content-length')
@@ -411,7 +475,8 @@ async function installerSignatures(
   const signatures = attempts.flatMap((result) =>
     result.status === 'fulfilled' ? [result.value] : [],
   )
-  if (!signatures.length) throw new SignedUpdateError('metadata', 'Installer signature unavailable')
+  if (!signatures.length)
+    throw new SignedUpdateError('installer_signature', 'Installer signature unavailable')
   return signatures
 }
 
@@ -421,6 +486,7 @@ async function downloadAttempt(
   part: string,
   signal: AbortSignal,
   progress: (percent: number) => void,
+  systemRoute: boolean,
 ) {
   const artifact = update.artifact
   const existing = await fileInfo(part)
@@ -451,7 +517,7 @@ async function downloadAttempt(
     response =
       route.kind === 'github'
         ? await assetResponse(update.version, artifact.name, 'GET', scoped, headers)
-        : await fetch(route.installer, { signal: scoped, redirect: 'error', headers })
+        : await portalRequest(route.installer, { signal: scoped, headers }, systemRoute)
     if (!response || !response.body || ![200, 206].includes(response.status))
       throw new SignedUpdateError('download', 'Installer download unavailable')
     if (
@@ -548,7 +614,7 @@ export async function downloadSignedWindowsUpdate(
     for (let attempt = 0; attempt < 2; attempt++) {
       signal.throwIfAborted()
       try {
-        await downloadAttempt(update, route, part, signal, progress)
+        await downloadAttempt(update, route, part, signal, progress, attempt > 0)
         if ((await fileInfo(part))?.size === update.artifact.bytes) break
       } catch (error) {
         signal.throwIfAborted()

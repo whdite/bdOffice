@@ -8,6 +8,9 @@ import { AI_CHANNELS, PDF_CHANNELS } from '../shared/ipc'
 import type { PdfApi, UiTheme } from '../shared/ipc'
 
 const api: PdfApi = {
+  ...(process.platform === 'win32'
+    ? { scanPage: (path: string) => ipcRenderer.invoke(PDF_CHANNELS.scanPage, path) }
+    : {}),
   consumePending: () => ipcRenderer.invoke(PDF_CHANNELS.consumePending),
   reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
   openSourcePath: (path: string, opts?: { page?: number }) =>

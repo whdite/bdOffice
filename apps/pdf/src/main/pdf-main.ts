@@ -1870,6 +1870,31 @@ function registerPdfIpc(): void {
     },
   )
 
+  if (process.platform === 'win32') {
+    ipcMain.handle(PDF_CHANNELS.scanPage, async (e, path: unknown) => {
+      const sender = e.sender
+      const granted = () =>
+        !sender.isDestroyed() &&
+        typeof path === 'string' &&
+        allowedByWc.get(sender.id)?.has(path) === true
+      if (!granted() || e.senderFrame !== sender.mainFrame || !sender.isFocused())
+        return { ok: false, reason: 'failed' }
+      const controller = new AbortController()
+      const stop = () => controller.abort()
+      sender.once('destroyed', stop)
+      sender.once('did-start-navigation', stop)
+      try {
+        const { scanWindowsPage } = await import('./windows-scan')
+        const result = await scanWindowsPage(controller.signal)
+        if (!granted() || controller.signal.aborted) return { ok: false, reason: 'cancelled' }
+        return result
+      } finally {
+        sender.removeListener('destroyed', stop)
+        sender.removeListener('did-start-navigation', stop)
+      }
+    })
+  }
+
   ipcMain.handle(
     PDF_CHANNELS.insertPdf,
     async (e, request: InsertPdfRequest): Promise<InsertPdfResult> => {

@@ -152,15 +152,16 @@ export function useWorkspaceFileActions({
     }
     input.focus()
     const dot = input.value.lastIndexOf('.')
-    input.setSelectionRange(0, !prompt.item.directory && dot > 0 ? dot : input.value.length)
+    const keepExtension = prompt.kind === 'create' || !prompt.item.directory
+    input.setSelectionRange(0, keepExtension && dot > 0 ? dot : input.value.length)
   }, [prompt])
-  const ask = (kind: Prompt['kind'], item: Item, destination?: string) => {
+  const ask = (kind: Prompt['kind'], item: Item, destination?: string, initialName?: string) => {
     setMenu(undefined)
     setValue(
       kind === 'rename'
         ? browserName(item.path)
         : kind === 'create'
-          ? t('新文件.txt', 'New file.txt')
+          ? (initialName ?? t('新文件.txt', 'New file.txt'))
           : kind === 'mkdir'
             ? t('新建文件夹', 'New folder')
             : '',
@@ -460,9 +461,34 @@ export function useWorkspaceFileActions({
         {physical && (
           <>
             <hr />
+            <div
+              className="ai-file-office-create"
+              role="group"
+              aria-label={t('新建办公文件', 'Create Office file')}
+            >
+              <span aria-hidden="true">{t('新建', 'New')}</span>
+              {[
+                ['Word', t('新建文档.docx', 'New document.docx')],
+                ['Excel', t('新建工作簿.xlsx', 'New workbook.xlsx')],
+                ['PPT', t('新建演示文稿.pptx', 'New presentation.pptx')],
+              ].map(([label, filename]) => (
+                <button
+                  type="button"
+                  key={label}
+                  role="menuitem"
+                  disabled={disabled}
+                  aria-label={t('新建 ' + label, 'New ' + label)}
+                  onClick={runItem(() =>
+                    ask('create', { path: dir, directory: true }, undefined, filename),
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             {button(
               <DocumentAdd16Regular />,
-              t('新建文件', 'New file'),
+              t('新建其他文件', 'New file'),
               () => ask('create', { path: dir, directory: true }),
               '',
               false,

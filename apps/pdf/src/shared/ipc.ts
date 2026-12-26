@@ -38,6 +38,7 @@ export const PDF_CHANNELS = {
   ocrPage: 'pdf:ocr-page',
   pagePreviewPng: 'pdf:page-preview-png',
   extractPages: 'pdf:extract-pages',
+  scanPage: 'pdf:scan-page',
   insertPdf: 'pdf:insert-pdf',
   compareReadPdf: 'pdf:compare-read-pdf',
   compareReadOpen: 'pdf:compare-read-open',
@@ -1085,7 +1086,12 @@ export interface ImageSearchResponse {
 }
 
 /** API exposed by preload to the renderer (window.pdfApi) */
+export type ScanPageResult =
+  | { ok: true; image: string; width: number; height: number }
+  | { ok: false; reason: 'no_device' | 'cancelled' | 'too_large' | 'busy' | 'failed' }
+
 export interface PdfApi {
+  scanPage?(path: string): Promise<ScanPageResult>
   materialize(request: SavePdfRequest): Promise<ArrayBuffer>
   /** Take the pdf path pending for this view (queued at tab creation); null if none */
   consumePending(): Promise<string | null>

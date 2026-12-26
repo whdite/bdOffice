@@ -101,6 +101,34 @@ const nextPaintedFrame = (cb: () => void): void => {
   const timer = setTimeout(fire, PAINTED_FRAME_FALLBACK_MS)
 }
 
+/**
+ * Bound work by rendered content as well as top-level block count. A table
+ * stays atomic (row spans, selection mapping and undo must not change).
+ * Even one oversized table makes forward progress in its own batch.
+ */
+export function nextMountEnd(content: readonly PmNode[], start: number, budget: number): number {
+  // Keep the first paint small. Once visible, amortize table transactions
+  // over a larger batch without appending thousands of cells at a time.
+  const cellsPerUnit = start === 0 ? 4 : 8
+  let end = start
+  while (end < content.length && budget > 0) {
+    const node = content[end]
+    let weight = 1
+    if (node.type === 'docTable') {
+      let cells = 0
+      for (const row of node.content ?? []) {
+        cells += row.content?.length ?? 0
+        if (cells > budget * cellsPerUnit) break
+      }
+      weight = Math.max(1, Math.ceil(cells / cellsPerUnit))
+    }
+    if (end > start && weight > budget) break
+    budget -= weight
+    end++
+  }
+  return end
+}
+
 export function setContentPhased(
   host: PhasedContentHost,
   pmDoc: PmNode,
@@ -109,11 +137,12 @@ export function setContentPhased(
   cancelPhasedContent()
   const content = pmDoc.content ?? []
   const my = ++token
-  if (content.length <= PHASED_MIN_BLOCKS) {
+  if (content.length < 2 || nextMountEnd(content, 0, PHASED_MIN_BLOCKS) === content.length) {
     host.setContent(pmDoc)
     return
   }
-  host.setContent({ ...pmDoc, content: content.slice(0, PHASE1_BLOCKS) })
+  let index = nextMountEnd(content, 0, PHASE1_BLOCKS)
+  host.setContent({ ...pmDoc, content: content.slice(0, index) })
   let settle!: () => void
   settled = new Promise<void>((resolve) => (settle = resolve))
   host.setLoading(true)
@@ -121,7 +150,6 @@ export function setContentPhased(
     host.setLoading(false)
     settle()
   }
-  let index = PHASE1_BLOCKS
   // After a clean-document remount, undo must not restore the truncated prefix.
   let remounted = false
   const finish = () => {
@@ -139,7 +167,7 @@ export function setContentPhased(
   const appendChunk = () => {
     if (my !== token) return
     if (host.isDestroyed()) return finish()
-    const chunk = content.slice(index, index + PHASE_CHUNK_BLOCKS)
+    const chunk = content.slice(index, nextMountEnd(content, index, PHASE_CHUNK_BLOCKS))
     index += chunk.length
     const wasDirty = host.getDirty()
     try {
