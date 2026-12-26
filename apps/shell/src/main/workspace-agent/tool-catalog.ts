@@ -399,6 +399,41 @@ export function permissionForWorkspaceTool(
   return null
 }
 
+// Only aliases with an equivalent operation may be called by older local
+// conversations. A hidden registry entry alone never grants permission.
+const compatibleNames = new Map<string, string>([
+  ['workspace.list_files', 'workspace.list'],
+  ['workspace.search_files', 'workspace.search'],
+  ['workspace.open_file', 'workspace.open'],
+  ['workspace.get_file', 'workspace.read_file'],
+  ['workspace.get_file_metadata', 'workspace.file_info'],
+  ['docx.read_blocks', 'docx.read'],
+  ['docx.save', 'office.save'],
+  ['pptx.read_slides', 'pptx.read'],
+  ['pptx.create_deck', 'pptx.create'],
+  ['pptx.render_slide', 'pptx.render'],
+  ['pptx.save', 'office.save'],
+  ['xlsx.read_range', 'xlsx.read'],
+  ['xlsx.save', 'office.save'],
+])
+// Older embedded hosts predate profile selection and call these operations by
+// name. This exception never applies to the desktop's explicit P0/P1 profiles.
+const unprofiledOfficeCalls = new Set(['docx.create', 'xlsx.create', 'pptx.regenerate_slide'])
+
+export function legacyWorkspaceTool(
+  catalog: readonly WorkspaceToolDescriptor[],
+  name: string,
+  active: readonly AgentToolDef[],
+  unprofiled: boolean,
+): AgentToolDef | undefined {
+  const entry = workspaceToolDescriptor(catalog, name)
+  if (!entry || !active.length) return
+  if (unprofiled && unprofiledOfficeCalls.has(name)) return entry.definition
+  const equivalent = compatibleNames.get(name)
+  if (entry.profile === 'compat' && equivalent && active.some((def) => def.name === equivalent))
+    return entry.definition
+}
+
 export function workspaceToolDescriptor(
   catalog: readonly WorkspaceToolDescriptor[],
   name: string,

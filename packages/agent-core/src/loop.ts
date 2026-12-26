@@ -115,6 +115,11 @@ export interface AgentLoopOptions<TSnapshot = unknown> {
   taskExecution?(): AgentTaskExecution | undefined
   /** Opt-in editor contract, schema preflight and bounded execution/read-back checks. */
   editorHarness?: EditorHarnessKind
+  /** Hosts with an internal registry can expose a smaller, per-turn catalog.
+   * Run this check before taking an approval, snapshot, or task lease. */
+  restrictToOfferedTools?: boolean
+  /** Explicit historical calls with a currently enabled equivalent. */
+  legacyTool?(name: string, active: readonly AgentToolDef[]): AgentToolDef | undefined
   /** Optional editor projection, e.g. source excerpts from older chats.
    * Implementations return copies, never edit the task history. */
   projectProviderHistory?(messages: AgentMessage[]): AgentMessage[]
@@ -1890,6 +1895,7 @@ export class AgentLoop<TSnapshot = unknown> {
               const denied = (output: string): ToolExecution => ({
                 output,
                 isError: true,
+                effect: 'not_applied',
                 summary: call.name,
               })
               if (generation !== this.generation || settled || this.cancelled)
@@ -2433,6 +2439,7 @@ export class AgentLoop<TSnapshot = unknown> {
           output,
           isError: true,
           skipped: true,
+          effect: 'not_applied',
           summary: call.name,
         }
         results.push({ id: call.id, name: call.name, output, isError: true })
@@ -2473,7 +2480,7 @@ export class AgentLoop<TSnapshot = unknown> {
         results.push({ id: call.id, name: call.name, output, isError: true })
         events?.onToolExecuted?.({
           call,
-          execution: { output, isError: true, summary: call.name },
+          execution: { output, isError: true, effect: 'not_applied', summary: call.name },
         })
         continue
       }
@@ -2789,7 +2796,14 @@ export class AgentLoop<TSnapshot = unknown> {
       ) {
         const invalid = validateToolInput(ASK_TASK_USER.inputSchema, call.input)
         if (invalid)
-          return { execution: { output: invalid, isError: true, summary: 'Question not sent' } }
+          return {
+            execution: {
+              output: invalid,
+              isError: true,
+              effect: 'not_applied',
+              summary: 'Question not sent',
+            },
+          }
         signal?.throwIfAborted()
         this.taskQuestion = String(call.input.question).trim()
         if (!this.taskQuestion)
@@ -2797,6 +2811,7 @@ export class AgentLoop<TSnapshot = unknown> {
             execution: {
               output: 'A question is required.',
               isError: true,
+              effect: 'not_applied',
               summary: 'Question not sent',
             },
           }
@@ -2807,15 +2822,27 @@ export class AgentLoop<TSnapshot = unknown> {
           },
         }
       }
-      if (this.options.editorHarness) {
-        const definition = this.offeredToolDefinitions.find((tool) => tool.name === call.name)
-        const invalid = definition
-          ? validateToolInput(definition.inputSchema, call.input)
-          : `Undeclared tool: ${call.name}. Use only the currently offered tools.`
+      if (this.options.editorHarness || this.options.restrictToOfferedTools) {
+        let definition = this.offeredToolDefinitions.find((tool) => tool.name === call.name)
+        if (this.options.restrictToOfferedTools) {
+          const active = this.options.skill.tools
+          if (definition) {
+            if (!active.some((tool) => tool.name === call.name)) definition = undefined
+          } else if (this.options.legacyTool) {
+            const offered = new Set(this.offeredToolDefinitions.map((tool) => tool.name))
+            const enabled = active.filter((tool) => offered.has(tool.name))
+            if (enabled.length) definition = this.options.legacyTool(call.name, enabled)
+          }
+        }
+        const invalid =
+          definition && definition.name === call.name
+            ? validateToolInput(definition.inputSchema, call.input)
+            : `Undeclared tool: ${call.name}. Use only the currently offered tools.`
         if (invalid)
           return {
             execution: {
               output: `${invalid} Not executed. Correct the tool name/arguments according to its schema; do not retry unchanged.`,
+              effect: 'not_applied',
               isError: true,
               summary: call.name,
             },
@@ -2840,6 +2867,7 @@ export class AgentLoop<TSnapshot = unknown> {
         return {
           execution: {
             output: 'The user denied or cancelled this action; it was not executed.',
+            effect: 'not_applied',
             isError: true,
             denied: true,
             summary: call.name,
@@ -2850,7 +2878,12 @@ export class AgentLoop<TSnapshot = unknown> {
       // and recheck Stop before entering any editor mutation implementation.
       if (signal?.aborted)
         return {
-          execution: { output: 'Run stopped; not executed.', isError: true, summary: call.name },
+          execution: {
+            output: 'Run stopped; not executed.',
+            isError: true,
+            effect: 'not_applied',
+            summary: call.name,
+          },
         }
       this.options.events?.onToolStart?.(call)
       try {

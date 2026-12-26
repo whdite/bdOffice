@@ -47,6 +47,26 @@ export function officeTaskCopy(lang: string) {
       '请求中的操作未完成，请核对对话中的原因后重试。',
       'The requested operation did not complete. Review the conversation before retrying.',
     ],
+    task_provider_auth_failed: [
+      '模型认证失败。使用账号连接时请重新登录，使用 API 时请在设置中检查密钥和服务地址，再回原会话重试。',
+      'Model authentication failed. Sign in again or check the API key and endpoint in Settings, then retry in this conversation.',
+    ],
+    task_provider_forbidden: [
+      '当前连接没有访问权限。请检查账号授权或换用有权限的模型，再回原会话重试。',
+      'Access was denied. Check account permissions or select an available model, then retry here.',
+    ],
+    task_provider_rate_limited: [
+      '模型服务正在限流。请稍后回原会话重试，已完成的步骤会先核对。',
+      'The model service is rate-limiting requests. Retry here later. Completed steps will be checked first.',
+    ],
+    task_provider_quota: [
+      '当前模型额度不足。请检查可用额度或切换模型后再继续。',
+      'The model has insufficient quota. Check the available balance or select a different model.',
+    ],
+    task_provider_not_configured: [
+      '请先在设置中连接账号或配置 API，并选择可用模型，再回原会话继续。',
+      'Connect an account or configure an API in Settings and choose a model before continuing here.',
+    ],
     task_provider_transport_failed: [
       '连接模型服务失败，请检查网络和模型连接后重试。已完成的工具步骤会先核对再继续。',
       'The model connection failed. Check the network and model connection, then retry. Completed tool steps will be checked before continuing.',

@@ -182,6 +182,7 @@ import { PDFDocument } from 'pdf-lib'
 import { documentCommandError } from '../../shared/document-tool-contracts'
 import { DOCX_STYLE_SCHEMA, docxRunStyle } from '../../shared/docx-tool-schema'
 import {
+  markdownReceipt,
   mutateLiveMarkdown,
   readLiveMarkdown,
 } from '../../../../markdown/src/renderer/workspace-agent-bridge'
@@ -252,6 +253,7 @@ import type {
   PersistedAgentMessage,
 } from '../../shared/workspace-agent-api'
 import { DeepSeekHarnessAdapter } from './deepseek-harness-adapter'
+import { providerFailureReason } from '../../shared/provider-failure'
 import type { RuntimeProvider } from '../../shared/runtime-provider-api'
 import { HarnessEventLog } from './event-log'
 import { retryAtomicRename } from './atomic-rename'
@@ -278,6 +280,7 @@ import {
   definitionsForProfile,
   permissionForWorkspaceTool,
   workspaceToolDescriptor,
+  legacyWorkspaceTool,
   workspaceCallCapability,
   workspaceToolPolicy,
   workspaceHarnessGuide,
@@ -1573,6 +1576,7 @@ export interface MutationResult {
   changed: number
   description: string
   effect?: ToolExecution['effect']
+  next?: string
   wordPart?: ToolExecution['wordPart']
 }
 
@@ -2020,7 +2024,13 @@ async function xlsxEditThroughGateway(
     }
   }
   if (edits.length === 0)
-    return { ok: false, changed: 0, description: 'No spreadsheet cells were selected.' }
+    return {
+      ok: false,
+      changed: 0,
+      effect: 'not_applied',
+      description: 'No spreadsheet cells were selected.',
+      next: 'Read the sheet with xlsx.read and provide the exact target range.',
+    }
   if (sidecar) {
     try {
       return await xlsxEditThroughSidecar(source, path, edits, imported, sidecar)
@@ -3075,7 +3085,7 @@ export class HeadlessDocumentSession {
 
   private async mutateLoaded(command: DocumentCommand): Promise<MutationResult> {
     const invalid = documentCommandError(this.type, command)
-    if (invalid) return { ok: false, changed: 0, description: invalid }
+    if (invalid) return { ok: false, changed: 0, effect: 'not_applied', description: invalid }
     const kind = stringInput(command, 'kind', stringInput(command, 'operation', 'replace_text'))
     if (this.type === 'docx' && this.docx) {
       if (kind === 'word_tool') return this.runWordTool(command)
@@ -3190,7 +3200,13 @@ export class HeadlessDocumentSession {
       if (!find && !requestedIds?.length)
         return { ok: false, changed: 0, description: 'Provide find/query or blockIds.' }
       if (blocks.length === 0)
-        return { ok: false, changed: 0, description: 'No matching document blocks.' }
+        return {
+          ok: false,
+          changed: 0,
+          effect: 'not_applied',
+          description: 'No matching document blocks.',
+          next: 'Read the current blocks with docx.read and select fresh block IDs or matching text.',
+        }
       if (find === replacement)
         return { ok: true, changed: 0, description: 'Text is already unchanged.' }
       this.undoBytes = new Uint8Array(this.bytes)
@@ -3213,7 +3229,13 @@ export class HeadlessDocumentSession {
       if (kind === 'regenerate_slide') {
         const requestedSlide = integerInput(command, 'slide') ?? integerInput(command, 'slideIndex')
         if (!requestedSlide || requestedSlide < 1 || requestedSlide > deck.slides.length) {
-          return { ok: false, changed: 0, description: 'The requested slide does not exist.' }
+          return {
+            ok: false,
+            changed: 0,
+            effect: 'not_applied',
+            description: 'The requested slide does not exist.',
+            next: 'Inspect the deck with office.inspect and use an existing 1-based slide number.',
+          }
         }
         this.undoBytes = new Uint8Array(this.bytes)
         try {
@@ -3261,14 +3283,24 @@ export class HeadlessDocumentSession {
         : requestedSlide !== undefined
           ? [requestedSlide]
           : undefined
-      if (!find) return { ok: false, changed: 0, description: 'Provide find/query text.' }
+      if (!find)
+        return {
+          ok: false,
+          changed: 0,
+          effect: 'not_applied',
+          description: 'Provide find/query text.',
+        }
       if (requestedSlides?.some((slide) => slide < 1 || slide > deck.slides.length)) {
-        this.undoBytes = null
-        return { ok: false, changed: 0, description: 'The requested slide does not exist.' }
+        return {
+          ok: false,
+          changed: 0,
+          effect: 'not_applied',
+          description: 'The requested slide does not exist.',
+          next: 'Inspect the deck with office.inspect and use an existing 1-based slide number.',
+        }
       }
       if (find === replacement && command.matchCase !== false)
         return { ok: true, changed: 0, description: 'Text is already unchanged.' }
-      this.undoBytes = new Uint8Array(this.bytes)
       let changed = 0
       const slides = requestedSlides
         ? (requestedSlides.map((slide) => deck.slides[slide - 1]).filter(Boolean) as Slide[])
@@ -3318,17 +3350,26 @@ export class HeadlessDocumentSession {
       }
       slides.forEach((slide) => slide.elements.forEach((element) => walk(slide, element)))
       if (changed === 0) {
-        this.undoBytes = null
-        return { ok: false, changed: 0, description: 'No matching slide text.' }
+        return {
+          ok: false,
+          changed: 0,
+          effect: 'not_applied',
+          description: 'No matching slide text.',
+          next: 'Read the target slide with pptx.read to locate its current text and element IDs.',
+        }
       }
+      // A failed lookup must not consume the previous edit's undo point.
+      this.undoBytes = new Uint8Array(this.bytes)
       this.bytes = new Uint8Array(await savePptx(this.pptx!))
       this.changed = true
       this.options.onChanged?.(this.path, true)
       return { ok: true, changed, description: `Updated ${changed} slide text run(s).` }
     }
     if (this.type === 'md') {
-      const { text, ...result } = mutateLiveMarkdown(utf8Text(this.bytes), command)
-      if (!result.ok) return result
+      const draft = mutateLiveMarkdown(utf8Text(this.bytes), command)
+      const { text, ...result } = draft
+      if (!result.ok) return markdownReceipt(draft)
+      if (!result.changed) return result
       this.undoBytes = new Uint8Array(this.bytes)
       this.bytes = utf8Bytes(text)
       this.changed = true
@@ -3390,10 +3431,16 @@ export class HeadlessDocumentSession {
     }
     if (isSpreadsheetType(this.type)) {
       if (!this.options.xlsxEdit)
-        return { ok: false, changed: 0, description: 'The XLSX backend is unavailable.' }
-      this.undoBytes = new Uint8Array(this.bytes)
+        return {
+          ok: false,
+          changed: 0,
+          effect: 'not_applied',
+          description: 'The XLSX backend is unavailable.',
+        }
+      const before = new Uint8Array(this.bytes)
       const result = await this.options.xlsxEdit(this.path, command, this.bytes)
       if (result.ok) {
+        this.undoBytes = before
         if (result.bytes instanceof Uint8Array) {
           // The default gateway is headless: keep the edited package in the
           // session until the explicit save/commit step.  Copy it so an
@@ -3407,7 +3454,7 @@ export class HeadlessDocumentSession {
         }
         this.changed = true
         this.options.onChanged?.(this.path, true)
-      } else this.undoBytes = null
+      } else if (result.effect !== 'not_applied') this.undoBytes = null
       // Never leak the adapter's in-memory package through the public tool
       // result, where JSON serialization would expose a large byte array.
       const { bytes: _bytes, ...publicResult } = result
@@ -8398,6 +8445,15 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     }
     runtime.loop = this.harnessAdapter.createLoop({
       taskExecution: () => runtime.taskExecution,
+      legacyTool: (name, active) =>
+        petCapable && !runtime.explorerScope && !runtime.petReplyMode
+          ? legacyWorkspaceTool(
+              WORKSPACE_TOOL_CATALOG,
+              name,
+              active,
+              this.options.toolProfile === undefined,
+            )
+          : undefined,
       toolEnabled: (name) =>
         runtime.explorerScope
           ? explorerToolAllowed(name, runtime.explorerScope.deliver)
@@ -8553,7 +8609,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             }
           })()
         },
-        onError: (error, resolution) => {
+        onError: (upstreamError, resolution) => {
+          // Auth responses can quote the rejected credential. Keep them out
+          // of run reviews, completion callbacks and the replayable event log.
+          const error = providerFailureReason(upstreamError) ?? upstreamError
           runtime.pendingSteer = null
           const complete = runtime.complete
           runtime.complete = null

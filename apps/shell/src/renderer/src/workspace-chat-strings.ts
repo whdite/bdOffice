@@ -1,5 +1,6 @@
 import type { Lang } from '@genoffice/i18n'
 import { officeTaskCopy } from '@genoffice/ui'
+import { providerFailureReason } from '../../shared/provider-failure'
 import { isTaskBudgetError, type AgentSessionBudget } from '@genoffice/agent-core'
 
 export function runLimitsLabel(
@@ -639,6 +640,11 @@ export function workspaceErrorText(value: string, lang: Lang | string | undefine
     return isChineseWorkspaceLanguage(lang)
       ? '本轮用量已达上限。已完成的步骤仍可查看；请先核对未保存修改，再继续剩余事项。'
       : 'This run reached its execution limit. Completed steps remain available; review unsaved changes before continuing the remaining work.'
+  const provider = value.startsWith('task_provider_') ? value : providerFailureReason(value)
+  if (provider) {
+    const guidance = officeTaskCopy(isChineseWorkspaceLanguage(lang) ? 'zh' : 'en').reason(provider)
+    if (guidance) return guidance
+  }
   if (isTaskBudgetError(value))
     return officeTaskCopy(isChineseWorkspaceLanguage(lang) ? 'zh' : 'en').reason(value) ?? value
   if (value === 'task_effect_requires_review' || value === 'task_resource_requires_review')

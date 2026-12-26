@@ -83,6 +83,7 @@ import type { DiagramLanguage } from './editor/diagrams'
 import type { ExportFormat, SaveMode } from '../shared/ipc'
 import {
   inspectLiveMarkdown,
+  markdownReceipt,
   mutateLiveMarkdown,
   readLiveMarkdown,
   searchLiveMarkdown,
@@ -1400,13 +1401,24 @@ export default function App() {
       mutate: (command: Record<string, unknown>) => {
         const current = editorRef.current
         if (!current)
-          return { ok: false, changed: 0, description: 'The Markdown editor is not ready.' }
+          return {
+            ok: false,
+            changed: 0,
+            effect: 'not_applied',
+            description: 'The Markdown editor is not ready.',
+          }
         const result = mutateLiveMarkdown(current.getMarkdown(), command)
-        if (!result.ok) return result
-        current.commands.setContent(result.text, { contentType: 'markdown' })
+        if (!result.ok || !result.changed) return markdownReceipt(result)
+        if (!current.commands.setContent(result.text, { contentType: 'markdown' }))
+          return {
+            ok: false,
+            changed: 0,
+            effect: 'unknown',
+            description:
+              'The Markdown editor did not confirm the edit. Inspect the document before continuing.',
+          }
         markDirty()
-        const { text: _text, ...publicResult } = result
-        return publicResult
+        return markdownReceipt(result)
       },
       save: async () => ({ ok: await doSave('save') }),
       snapshot: () => ({

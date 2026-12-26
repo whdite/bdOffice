@@ -23,6 +23,22 @@ Use the supported guide before authoring operations. The bundled [Skill](../../s
 
 An editor-owned open file cannot be overwritten with an independent stale CLI model. Save/close the editor or choose another output. Source builds can select an isolated profile using `GENOFFICE_USER_DATA`; local app export uses the built desktop runtime.
 
+## Office file workflows
+
+Use `bigdogoffice help workflow` to see the supported file operations. For example, save this
+input as `job.json` to preview a Word-to-PDF conversion.
+
+```json
+{"files":["report.docx"],"target":"pdf","preview":true}
+```
+
+```sh
+bigdogoffice workflow office.batch_convert --ops job.json --json
+```
+
+Check the per-file results before removing `preview` to save copies. A partial result can
+already include saved files. Verify them and retry only the rows that did not run.
+
 ## One-click setup and MCP
 
 Open **Settings → Integrations**, select the components and choose a client. **Set up detected** targets the detected featured assistants. Select a name to preconfigure an assistant. This does not download an assistant or change a model.

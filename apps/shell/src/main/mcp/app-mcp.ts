@@ -118,6 +118,26 @@ export function revealMcpLogFile(): void {
   logger?.ensureFile()
 }
 
+/** Keep the live opt-out check even if a connected client cached the old list. */
+export function createMcpWorkflows(
+  workflow: McpRuntimeDeps['workflow'],
+  enabled: () => boolean,
+): McpToolDefinition[] {
+  if (!workflow || !enabled()) return []
+  return officeWorkflows.map((spec) => ({
+    name: spec.name.replace('.', '_'),
+    description: spec.description,
+    inputSchema: workflowShape(spec.name),
+    handler: async (input) => {
+      if (!enabled()) throw Error('Background file access is disabled.')
+      const reply = await workflow(spec.name, input)
+      if (reply.status === 'failed' || reply.status === 'partial')
+        throw Error(JSON.stringify(reply))
+      return reply
+    },
+  }))
+}
+
 function buildTools(): McpToolDefinition[] {
   if (!deps) throw new Error('MCP runtime not configured')
   // get_app_info advertises what the registered tool families can generate
@@ -140,20 +160,7 @@ function buildTools(): McpToolDefinition[] {
   return [
     // the session entry point first: an agent picking a tool sees create_session
     ...createSessionTools(drivers, host),
-    ...(workflow && currentSettings.background
-      ? officeWorkflows.map((spec): McpToolDefinition => ({
-          name: spec.name.replace('.', '_'),
-          description: spec.description,
-          inputSchema: workflowShape(spec.name),
-          handler: async (input) => {
-            if (!currentSettings.background) throw Error('Background file access is disabled.')
-            const reply = await workflow(spec.name, input)
-            if (reply.status === 'failed' || reply.status === 'partial')
-              throw Error(JSON.stringify(reply))
-            return reply
-          },
-        }))
-      : []),
+    ...createMcpWorkflows(workflow, () => currentSettings.background),
     ...createDocumentTools(
       {
         version: deps.version,

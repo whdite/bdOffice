@@ -81,12 +81,10 @@ export class DeepSeekHarnessAdapter implements HarnessAgentAdapter {
     // `registry` intentionally contains compatibility aliases and internal
     // plugin registrations. The skill's tool list is the model-facing allow
     // list; exposing the whole registry here would defeat the P0 schema cap.
-    const exposedTools = options.skill.tools.length
-      ? options.skill.tools.map((definition) => ({
-          ...definition,
-          inputSchema: { ...definition.inputSchema },
-        }))
-      : registry.definitions()
+    const exposedTools = options.skill.tools.map((definition) => ({
+      ...definition,
+      inputSchema: { ...definition.inputSchema },
+    }))
     const harnessSkill: AgentSkill = {
       ...options.skill,
       get tools() {
@@ -101,6 +99,8 @@ export class DeepSeekHarnessAdapter implements HarnessAgentAdapter {
     }
     return new AgentLoop<TSnapshot>({
       taskExecution: options.taskExecution,
+      restrictToOfferedTools: true,
+      legacyTool: options.legacyTool,
       transport: options.transport ?? this.createTransport(),
       skill: harnessSkill,
       events: options.events as AgentLoopEvents<TSnapshot> | undefined,
