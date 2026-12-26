@@ -134,6 +134,7 @@ import {
   stepFontSize as stepSizeInList,
 } from '../font-sizes'
 import { useSystemFontFamilies } from '../system-fonts'
+import { useRibbonFace } from './ribbon-face'
 import { cssFontFamily } from '../text-layout/font-rules'
 import type { RevisionFilter } from '../editor/revision-filters'
 import {
@@ -321,6 +322,10 @@ interface RibbonProps {
   /** a header/footer strip is being edited: the contextual Header & Footer tab shows */
   hfEditing: HfEditingInfo | null
   showMarks: boolean
+  showLayoutButton?: boolean
+  showGripButton?: boolean
+  onShowLayoutButton?: (show: boolean) => void
+  onShowGripButton?: (show: boolean) => void
   showRuler: boolean
   showNav: boolean
   /** Home > Styles > Styles Pane (Word for Mac) */
@@ -710,6 +715,11 @@ function RibbonInner({
   onMergeRange,
   footer,
   hfEditing,
+  showMarks,
+  showLayoutButton,
+  showGripButton,
+  onShowLayoutButton,
+  onShowGripButton,
   showRuler,
   showNav,
   commentCount,
@@ -1264,6 +1274,8 @@ function RibbonInner({
   }
 
   const currentFont = fs.fontFamily
+  const face = useRibbonFace(currentFont, fs.fontEastAsia, fs.fontLatin, lang.startsWith('zh'))
+  const fontHint = [t('ribbonFontFamilyTip'), face.detail].filter(Boolean).join(' · ')
   // Word's font box: an East Asian face fills every rFonts slot, a Latin face only
   // w:ascii/w:hAnsi so the CJK font survives
   /** a pick from a Home dropdown: run the command, close the dropdown */
@@ -1320,7 +1332,7 @@ function RibbonInner({
       resetFontBox()
       // an unchanged name is a no-op: re-applying the East Asian face the box
       // shows on CJK text would overwrite the run's Latin font
-      if (name && name !== currentFont) setFont(name)
+      if (name && name !== currentFont && (fontDraft !== null || name !== face.label)) setFont(name)
       else {
         setDropdown(null)
         chain().run()
@@ -3342,13 +3354,20 @@ function RibbonInner({
                       documents use fonts and sizes outside any fixed list (GB/T 9704
                       fonts, half sizes like 13.5pt) */}
                   <div className="rb-split-wrap" onPointerDown={markComboPress}>
+                    {face.missing && fontDraft === null && (
+                      <span className="rb-face-substitute" title={fontHint} data-tip={fontHint}>
+                        {lang.startsWith('zh') ? (face.label === currentFont ? '缺失' : '替代') : '↪'}
+                      </span>
+                    )}
                     <input
                       ref={fontInputRef}
                       className="rb-select rb-font-family"
                       disabled={!canEdit}
-                      value={fontDraft ?? currentFont}
+                      value={fontDraft ?? face.label}
+                      aria-description={face.detail}
+                      data-declared-face={currentFont}
                       aria-label={t('ribbonFontFamilyTip')}
-                      data-tip={t('ribbonFontFamilyTip')}
+                      data-tip={fontHint}
                       aria-autocomplete="both"
                       onChange={onFontTyped}
                       onKeyDown={onFontKeyDown}
@@ -3853,9 +3872,76 @@ function RibbonInner({
                     <IconSort />
                   </RbCommand>
                   <span className="rb-mini-sep" />
-                  <RbCommand cmd="show-marks">
-                    <IconPilcrow />
-                  </RbCommand>
+                  <div className="rb-split-wrap">
+                    <RbCommand cmd="show-marks">
+                      <IconPilcrow />
+                    </RbCommand>
+                    <button
+                      type="button"
+                      className="rb-caret"
+                      disabled={!hasDoc}
+                      data-tip={
+                        lang.startsWith('zh') ? '段落显示选项' : 'Paragraph controls'
+                      }
+                      aria-label={
+                        lang.startsWith('zh') ? '段落显示选项' : 'Paragraph controls'
+                      }
+                      aria-haspopup="menu"
+                      aria-expanded={dropdown === 'paragraphControls'}
+                      onClick={() =>
+                        setDropdown((d) =>
+                          d === 'paragraphControls' ? null : 'paragraphControls',
+                        )
+                      }
+                    >
+                      <IconCaret />
+                    </button>
+                    {dropdown === 'paragraphControls' && (
+                      <div
+                        data-rb-panel=""
+                        className="spacing-menu rb-paragraph-controls"
+                        role="menu"
+                      >
+                        {[
+                          {
+                            id: 'marks',
+                            label: lang.startsWith('zh')
+                              ? '显示/隐藏段落标记'
+                              : 'Paragraph marks',
+                            checked: showMarks,
+                            toggle: () => runCommand('show-marks'),
+                          },
+                          {
+                            id: 'layout',
+                            label: lang.startsWith('zh')
+                              ? '显示/隐藏段落布局按钮'
+                              : 'Paragraph layout button',
+                            checked: !!showLayoutButton,
+                            toggle: () => onShowLayoutButton?.(!showLayoutButton),
+                          },
+                          {
+                            id: 'grip',
+                            label: lang.startsWith('zh')
+                              ? '显示/隐藏段落柄按钮'
+                              : 'Paragraph handle',
+                            checked: !!showGripButton,
+                            toggle: () => onShowGripButton?.(!showGripButton),
+                          },
+                        ].map((item) => (
+                          <button
+                            type="button"
+                            role="menuitemcheckbox"
+                            key={item.id}
+                            aria-checked={item.checked}
+                            onClick={item.toggle}
+                            className={item.checked ? 'active' : ''}
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
                 <div className="rb-row">
                   <RbCommand cmd="align-left">

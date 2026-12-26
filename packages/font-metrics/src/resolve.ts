@@ -61,6 +61,7 @@ export type SubstituteRule =
   | 'hangul'
   | 'fallback'
   | 'styleSuffix'
+  | 'windowsCjk'
 
 export interface ResolvedFace {
   /** display name of the face Word lays out with */
@@ -92,6 +93,27 @@ export interface ResolveContext {
 
 export const faceKey = (name: string): string =>
   name.split(',')[0].replace(/['"]/g, '').normalize('NFKC').toLowerCase().trim()
+
+// Legacy Chinese Office names are separate faces when present. Only fall
+// back to the corresponding family if an exact face/embedded font is absent.
+// Do not match vendor typefaces such as 方正仿宋_GBK or change other platforms.
+const chinaFamilies = [
+  ['仿宋', 'FangSong'],
+  ['楷体', 'KaiTi'],
+  ['宋体', 'SimSun'],
+  ['黑体', 'SimHei'],
+  ['新宋体', 'NSimSun'],
+] as const
+
+export function legacyChineseFamily(name: string) {
+  const compact = faceKey(name).replace(/[\s_-]+/g, '')
+  const code = compact.match(/^(.*)gb(2312|k)$/)
+  if (!code) return
+  const pair = chinaFamilies.find(names => names.some(n => n.toLowerCase() === code[1]))
+  if (!pair) return
+  const suffix = code[2] === 'k' ? 'GBK' : 'GB2312'
+  return { chinese: pair[0], english: pair[1], names: pair.map(n => n + '_' + suffix) }
+}
 
 const round4 = (v: number) => Math.round(v * 1e4) / 1e4
 
@@ -352,6 +374,20 @@ export function resolveFace(name: string, ctx: ResolveContext): ResolvedFace | n
         path,
         rules,
       }
+    }
+    const chinese = ctx.matchesLocalizedNames && legacyChineseFamily(key)
+    if (chinese) {
+      const alias = chinese.names.find(
+        (n) => faceKey(n) !== key && (ctx.embedded(faceKey(n)) || ctx.installed(faceKey(n))),
+      )
+      const alt = altNameOf(key, hints)
+      const preferred = alt && direct(faceKey(alt), alt, ctx) ? alt : undefined
+      const fallback = alias ?? preferred ?? chinese.english
+      rules.push(!alias && preferred ? 'altName' : 'windowsCjk')
+      exception = true
+      key = faceKey(fallback)
+      display = fallback
+      continue
     }
     const [target, behavioural, rule] = substituteFor(key, hints)
     const next = faceKey(target)

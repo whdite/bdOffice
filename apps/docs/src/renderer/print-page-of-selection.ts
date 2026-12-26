@@ -21,6 +21,28 @@ export function blockIdAtSelection(editor: Editor | null): string | null {
   }
 }
 
+// Capture the physical position before preview removes the page gaps. A new
+// paragraph has no data-idx and a page-number restart is not a physical page.
+export function physicalSheetAtSelection(editor: Editor | null): number | undefined {
+  if (!editor || editor.isDestroyed) return
+  const gaps = editor.view.dom.querySelectorAll<HTMLElement>('.page-gap')
+  if (!gaps.length) return
+  try {
+    const point = editor.view.coordsAtPos(editor.state.selection.head)
+    const y = (point.top + point.bottom) / 2
+    if (!(point.bottom > point.top)) return
+    let i = 0
+    for (const gap of gaps) {
+      const r = gap.getBoundingClientRect()
+      if (!r.height) return
+      if (r.top < y) i++
+    }
+    return i
+  } catch {
+    return
+  }
+}
+
 /** data-idx values present in each preview sheet, in sheet order. */
 export function pageBlockIds(pages: readonly HTMLElement[]): string[][] {
   return pages.map((page) =>

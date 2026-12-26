@@ -36,7 +36,7 @@ export const fontFamilyMarkAttrs = (name: string): Record<string, unknown> =>
  * zh-TW → PMingLiU). English and every other language return undefined —
  * like en-US Word, whose theme leaves the East Asian slot empty and lets
  * per-script substitution kick in only when CJK text actually appears.
- * Latin default stays Calibri for every language.
+ * New simplified Chinese documents also use 宋体 for the Latin slots.
  */
 export function defaultEastAsiaFontFor(lang: Lang): string | undefined {
   return eastAsianDefaults(lang)?.eastAsiaFont

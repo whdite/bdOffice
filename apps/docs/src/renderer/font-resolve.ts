@@ -29,7 +29,7 @@ let hints = new Map<string, FaceHints>()
 let embedded = new Map<string, FaceMetrics>()
 const resolved = new Map<string, ResolvedFace | null>()
 
-function isWindowsPlatform(): boolean {
+export function isWindowsPlatform(): boolean {
   const platform = platformOverride ?? (typeof navigator !== 'undefined' ? navigator.platform : '')
   return /^win/i.test(platform)
 }
@@ -65,6 +65,7 @@ function fromVertical(key: string, m: FaceVerticalMetrics): StoredFace {
 /** test seam: overrides navigator.platform for OS-specific vertical metric rules */
 export function setFontMetricsPlatform(platform: string | undefined): void {
   platformOverride = platform
+  ctx.matchesLocalizedNames = isWindowsPlatform()
   installed.clear()
   inflight.clear()
   resolved.clear()
@@ -132,7 +133,7 @@ const ctx = storeContext(wordFaces as WordFacesData, {
   // Windows matches installed faces by their localized (Han-lettered) family
   // name, so the installed index answers for them (issue #3044); Word for Mac
   // cannot, and keeps substituting them
-  matchesLocalizedNames: /^win/i.test(navigator.platform),
+  matchesLocalizedNames: isWindowsPlatform(),
 })
 
 export function setResolverFontTable(

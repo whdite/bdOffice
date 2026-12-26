@@ -287,7 +287,7 @@ const caretParagraphDom = (editor: Editor): HTMLElement | null => {
  * paragraph has one, else what the style or numbering level lays out (read
  * back from the rendered paragraph so list geometry and style CSS agree).
  */
-function paragraphIndents(editor: Editor): ParagraphIndents {
+export function paragraphIndents(editor: Editor): ParagraphIndents {
   const attrs = paraAttrsOf(editor)
   const num = (v: unknown): number | null =>
     typeof v === 'number' && Number.isFinite(v) ? v : null

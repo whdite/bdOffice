@@ -150,7 +150,7 @@ export function documentDefaultsForText(text: string): BlankDocxOptions {
     ? 'ja'
     : /\p{Script=Hangul}/u.test(text)
       ? 'ko'
-      : /\p{Script=Han}/u.test(text)
+      : !text.trim() || /\p{Script=Han}/u.test(text)
         ? 'zh'
         : undefined
   return { wordDefaults: true, lang: 'en-US', ...eastAsianDefaults(locale) }
@@ -223,7 +223,11 @@ const stylesXml = (
   eastAsiaLang?: string,
   defaults: Pick<BlankDocxOptions, 'spacingDefault' | 'fontDefault' | 'widowControlDefault'> = {},
 ): string => {
-  const font = defaults.fontDefault?.name ? escapeXmlAttr(defaults.fontDefault.name) : 'Calibri'
+  // A blank Chinese document must use the same face for ASCII, digits and
+  // East Asian text. Importers and explicit font defaults keep their own slots.
+  const font = escapeXmlAttr(
+    defaults.fontDefault?.name || (wordDefaults && /^(宋体|SimSun)$/i.test(eastAsiaFont ?? '') ? '宋体' : 'Calibri'),
+  )
   const halfPoints = defaults.fontDefault?.halfPoints ?? 22
   const spacing = defaults.spacingDefault ?? { after: 120, line: 276 }
   return XML_DECL +
@@ -782,7 +786,7 @@ export interface BlankDocxOptions {
    *  them so unstyled paragraphs keep the source's spacing; defaults to
    *  after 120, line 276 */
   spacingDefault?: { after: number; line: number }
-  /** docDefaults run font and size (half-points); defaults to Calibri 11 */
+  /** docDefaults run font and size (half-points); defaults to 宋体 11 for Chinese and unlocalized blank documents */
   fontDefault?: { name: string; halfPoints: number }
   /** docDefaults w:widowControl, written when set: a source format whose
    *  paragraphs keep no widow/orphan lines unless asked (ODF without
@@ -803,7 +807,8 @@ export async function buildBlankDocx(options?: BlankDocxOptions): Promise<Uint8A
   const zip = new JSZip()
   const wordDefaults = options?.wordDefaults !== false
   const defaults = eastAsianDefaults(options?.lang)
-  const eastAsiaFont = options?.eastAsiaFont ?? defaults?.eastAsiaFont
+  const eastAsiaFont = options?.eastAsiaFont ?? defaults?.eastAsiaFont ??
+    (wordDefaults && !options?.lang && !options?.fontDefault?.name ? '宋体' : undefined)
   const eastAsiaLang = options?.eastAsiaLang ?? defaults?.eastAsiaLang
 
   zip.file(

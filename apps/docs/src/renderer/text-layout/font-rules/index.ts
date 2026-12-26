@@ -70,6 +70,7 @@ const RULE_SOURCE: Record<Exclude<SubstituteRule, 'styleSuffix'>, FaceSource> = 
   altName: 'altName',
   arabicCodePage: 'prefix',
   table: 'prefix',
+  windowsCjk: 'script',
   hanKr: 'script',
   han: 'script',
   hangul: 'script',

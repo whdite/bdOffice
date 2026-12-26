@@ -10,7 +10,8 @@
  * when the dialog opens): its .pv-page boxes are both the print source and the
  * preview source, so what the dialog shows is exactly what prints.
  */
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { copyPrintSheet, watchPrintPages } from '../print-preview-sync'
 import type { Editor } from '@tiptap/core'
 import type { PrintDuplex, PrintPaper, PrinterInfo } from '../../shared/ipc'
 import { useI18n } from '../i18n/locale'
@@ -46,7 +47,9 @@ export function PrintDialog({
   onClose,
   setStatus,
   editor,
+  physicalPage,
 }: {
+  physicalPage?: number
   onClose: () => void
   setStatus: (s: string) => void
   editor: Editor | null
@@ -55,7 +58,8 @@ export function PrintDialog({
   const [pageCount, setPageCount] = useState(0)
   const [page, setPage] = useState(0)
   /** The initial preview page is resolved once the sheets exist; later navigation wins. */
-  const initialPageRef = useRef(false)
+  const initialPageRef = useRef(0)
+  const browsed = useRef(false)
   const [rangeMode, setRangeMode] = useState<RangeMode>('all')
   const [customRange, setCustomRange] = useState('')
   const [printing, setPrinting] = useState(false)
@@ -68,30 +72,29 @@ export function PrintDialog({
   const paneRef = useRef<HTMLDivElement | null>(null)
   const hostRef = useRef<HTMLDivElement | null>(null)
 
-  // The pagination preview measures and slices asynchronously; poll until the
-  // .pv-page count is stable (and keep tracking it, e.g. re-slices on resize).
-  // Once the sheets exist, open the preview on the page holding the caret.
-  useEffect(() => {
-    let last = -1
-    const timer = window.setInterval(() => {
-      const sheets = pvPages()
-      const n = sheets.length
-      if (n > 0 && n === last) {
+  const dialogRef = useRef<HTMLDivElement>(null)
+  const [sheetRevision, setSheetRevision] = useState(0)
+  useEffect(
+    () =>
+      watchPrintPages(document.body, (sheets) => {
+        const n = sheets.length
         setPageCount(n)
-        if (!initialPageRef.current) {
-          initialPageRef.current = true
-          // Functional update: navigation the reader already did wins.
-          setPage((shown) =>
-            shown === 0
-              ? initialPrintPageIndex(pageBlockIds(sheets), blockIdAtSelection(editor))
-              : shown,
+        if (!n) return
+        if (!browsed.current && initialPageRef.current !== n) {
+          initialPageRef.current = n
+          // New paragraphs have no docxIndex. A long paragraph may span several
+          // sheets and displayed numbering can restart, so prefer the physical cut.
+          const caret = physicalPage
+          setPage(
+            caret != null && caret >= 0 && caret < n
+              ? caret
+              : initialPrintPageIndex(pageBlockIds(sheets), blockIdAtSelection(editor)),
           )
-        }
-      }
-      last = n
-    }, 250)
-    return () => window.clearInterval(timer)
-  }, [editor])
+        } else setPage((old) => Math.min(old, n - 1))
+        setSheetRevision((rev) => rev + 1)
+      }),
+    [editor, physicalPage],
+  )
 
   useEffect(() => {
     let alive = true
@@ -107,15 +110,39 @@ export function PrintDialog({
   }, [])
 
   useEffect(() => {
+    const previous = document.activeElement
+    const dialog = dialogRef.current
+    dialog?.focus({ preventScroll: true })
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        // Native selects still get Escape. Closing this sheet requires Cancel.
         e.stopPropagation()
-        onClose()
+        return
+      }
+      if (e.key !== 'Tab' || !dialog) return
+      const items = Array.from(
+        dialog.querySelectorAll<HTMLElement>('button:enabled,input:enabled,select:enabled'),
+      ).filter((el) => !el.closest('[inert]') && el.getClientRects().length)
+      const first = items[0],
+        last = items.at(-1)
+      if (
+        !first ||
+        !last ||
+        !dialog.contains(document.activeElement) ||
+        document.activeElement === dialog ||
+        document.activeElement === (e.shiftKey ? first : last)
+      ) {
+        e.preventDefault()
+        ;(e.shiftKey ? last : first)?.focus()
       }
     }
     window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      if (previous instanceof HTMLElement && previous.isConnected)
+        previous.focus({ preventScroll: true })
+    }
+  }, [])
 
   const current = Math.min(page, Math.max(0, pageCount - 1))
   const ready = pageCount > 0
@@ -143,20 +170,17 @@ export function PrintDialog({
     }
   }, [])
 
-  // Show one printed sheet at a time: clone the selected .pv-page (styles apply
-  // in-document, so the clone renders identically) and fit it to the pane.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const host = hostRef.current
-    if (!host) return
-    host.replaceChildren()
-    const src = pvPages()[current]
-    if (!src) return
-    const clone = src.cloneNode(true) as HTMLElement
-    clone.classList.remove('pv-print-skip')
-    clone.querySelector('.pv-pageno')?.remove()
-    host.appendChild(clone)
+    if (!host || printing) return
+    const source = pvPages()[current]
+    if (!source) {
+      host.replaceChildren()
+      return
+    }
+    host.replaceChildren(copyPrintSheet(source))
     applyZoom()
-  }, [pageCount, current, applyZoom])
+  }, [sheetRevision, current, applyZoom, printing])
 
   // `ready` in the deps: the pane only mounts once pages exist, so the observer
   // must (re)attach after the first pageCount update, not just on dialog mount
@@ -170,7 +194,7 @@ export function PrintDialog({
 
   const doPrint = async () => {
     const els = pvPages()
-    if (!selected || selected.length === 0 || printing) return
+    if (!selected || selected.length === 0 || printing || els.length !== pageCount) return
     const sel = new Set(selected)
     setPrinting(true)
     // pv-print-skip only takes effect in the print stylesheet: the on-screen
@@ -207,9 +231,21 @@ export function PrintDialog({
   }
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="modal print-dialog" onClick={(e) => e.stopPropagation()}>
-        <h2>{t('appPrintTitle')}</h2>
+    <div
+      className="modal-backdrop"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) e.preventDefault()
+      }}
+    >
+      <div
+        className="modal print-dialog"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="print-dialog-title"
+        tabIndex={-1}
+      >
+        <h2 id="print-dialog-title">{t('appPrintTitle')}</h2>
         <div className="print-dialog-body">
           <div className="print-preview-pane">
             {ready ? (
@@ -222,7 +258,10 @@ export function PrintDialog({
                     aria-label={t('appPrintPrevPage')}
                     title={t('appPrintPrevPage')}
                     disabled={current <= 0}
-                    onClick={() => setPage(current - 1)}
+                    onClick={() => {
+                      browsed.current = true
+                      setPage(current - 1)
+                    }}
                   >
                     ‹
                   </button>
@@ -233,7 +272,10 @@ export function PrintDialog({
                     aria-label={t('appPrintNextPage')}
                     title={t('appPrintNextPage')}
                     disabled={current >= pageCount - 1}
-                    onClick={() => setPage(current + 1)}
+                    onClick={() => {
+                      browsed.current = true
+                      setPage(current + 1)
+                    }}
                   >
                     ›
                   </button>
@@ -244,7 +286,7 @@ export function PrintDialog({
             )}
           </div>
           <div className="print-options">
-            <fieldset>
+            <fieldset disabled={printing}>
               <legend>{t('appPrintPrinter')}</legend>
               <select
                 className="print-select"
@@ -304,7 +346,7 @@ export function PrintDialog({
                 </select>
               </label>
             </fieldset>
-            <fieldset>
+            <fieldset disabled={printing}>
               <legend>{t('appPrintRange')}</legend>
               <label className="print-radio">
                 <input
@@ -351,7 +393,9 @@ export function PrintDialog({
           </div>
         </div>
         <div className="modal-actions">
-          <button onClick={onClose}>{t('appCancel')}</button>
+          <button disabled={printing} onClick={onClose}>
+            {t('appCancel')}
+          </button>
           <button
             className="primary"
             disabled={!ready || !selected || selected.length === 0 || printing}

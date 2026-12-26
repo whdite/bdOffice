@@ -1,0 +1,192 @@
+.rb-paragraph-controls.spacing-menu {
+  min-width: max-content;
+  padding: 5px;
+}
+.rb-paragraph-controls.spacing-menu button {
+  padding: 8px 15px 8px 32px;
+  position: relative;
+  white-space: nowrap;
+}
+.rb-paragraph-controls.spacing-menu button.active {
+  background: none;
+}
+.rb-paragraph-controls.spacing-menu button:hover {
+  background: var(--hover);
+}
+.rb-paragraph-controls button.active::before {
+  content: '✓';
+  position: absolute;
+  left: 10px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.doc-para-tools {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 34;
+  color: var(--text);
+  font:
+    13px/1.5 'Segoe UI',
+    'Microsoft YaHei UI',
+    sans-serif;
+  user-select: none;
+}
+.doc-para-tools :is(.para-menu, .para-switches, .para-frame, .para-guide) {
+  position: absolute;
+  box-sizing: border-box;
+}
+.doc-para-tools :is(.para-menu, .para-switches) {
+  display: flex;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  pointer-events: auto;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 8%);
+}
+.doc-para-tools button {
+  background: none;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  border-radius: 5px;
+  line-height: 1.4;
+}
+.doc-para-tools button:disabled {
+  opacity: 0.44;
+  cursor: default;
+}
+.doc-para-tools button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.doc-para-tools .para-switches {
+  opacity: 0.69;
+  color: var(--text-dim);
+  padding: 1px;
+  transition: opacity 0.15s;
+}
+.doc-para-tools
+  .para-switches:is(
+    :hover,
+    :focus-within,
+    :has([aria-pressed='true']),
+    :has([aria-expanded='true'])
+  ) {
+  opacity: 1;
+}
+.doc-para-tools .para-switches button {
+  display: grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  padding: 0;
+}
+.doc-para-tools .para-switches svg {
+  height: 17px;
+  width: 17px;
+}
+.doc-para-tools .para-grip {
+  cursor: grab;
+  touch-action: none;
+}
+.doc-para-tools .para-grip:active {
+  cursor: grabbing;
+}
+.doc-para-tools .para-menu {
+  width: 170px;
+  padding: 4px;
+  flex-direction: column;
+  box-shadow: var(--docs-shadow-menu);
+  z-index: 2;
+}
+.doc-para-tools .para-menu button {
+  text-align: left;
+  padding: 7px 10px;
+}
+.doc-para-tools
+  :is(.para-menu, .para-switches)
+  button:is(:hover:not(:disabled), [aria-expanded='true'], [aria-pressed='true']) {
+  color: var(--accent);
+  background: var(--active-bg);
+}
+.doc-para-tools .para-frame {
+  outline: 1px dashed color-mix(in srgb, var(--accent) 65%, transparent);
+}
+.doc-para-tools .para-knob {
+  position: absolute;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+  pointer-events: auto;
+  touch-action: none;
+  cursor: ew-resize;
+  transform: translate(-50%, -50%);
+}
+.doc-para-tools .para-knob::before {
+  content: '';
+  position: absolute;
+  inset: 4px;
+  border: 1px solid var(--accent);
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+  border-radius: 3px;
+}
+.doc-para-tools .para-knob:is(:hover, :active, :focus-visible)::before {
+  background: var(--accent);
+}
+.doc-para-tools .para-knob.firstLine {
+  top: -4px;
+}
+.doc-para-tools .para-knob.hanging {
+  top: calc(100% + 4px);
+  left: 0;
+}
+.doc-para-tools .para-knob.firstLine::before,
+.doc-para-tools .para-knob.hanging::before {
+  border-radius: 50%;
+  background: var(--accent);
+  border-color: var(--surface);
+}
+.doc-para-tools .para-knob.left {
+  top: 50%;
+  left: -6px;
+}
+.doc-para-tools .para-knob.right {
+  top: 50%;
+  left: calc(100% + 6px);
+}
+.doc-para-tools .para-knob:is(.before, .after) {
+  cursor: ns-resize;
+  left: 50%;
+  width: 26px;
+}
+.doc-para-tools .para-knob.before {
+  top: -2px;
+}
+.doc-para-tools .para-knob.after {
+  top: calc(100% + 2px);
+}
+.doc-para-tools .para-guide {
+  background: var(--accent);
+}
+.doc-para-tools .para-guide span {
+  position: absolute;
+  color: white;
+  background: var(--word-blue-dark);
+  padding: 4px 9px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+body:has(.modal-backdrop) .doc-para-tools {
+  display: none;
+}
+.modal.print-dialog:focus {
+  outline: none;
+}
+@media print {
+  .doc-para-tools {
+    display: none !important;
+  }
+}

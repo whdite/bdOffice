@@ -290,6 +290,7 @@ import {
   type PlanDiff,
 } from './pagination-plan'
 import { PrintDialog } from './components/PrintDialog'
+import { physicalSheetAtSelection } from './print-page-of-selection'
 import {
   hfVariantOf,
   hfVariantReservedPx,
@@ -926,6 +927,7 @@ import {
 import { StylesPane } from './components/StylesPane'
 import { useStoredFlag } from './stored-flag'
 import { Ruler, rulerDims } from './components/Ruler'
+import { ParagraphTools } from './components/ParagraphTools'
 import { RulerBar, rulerBarHeight } from './components/RulerBar'
 import { VerticalRuler, VRULER_BAR_UNIT, vrulerBarWidth } from './components/VerticalRuler'
 import {
@@ -1580,7 +1582,9 @@ export function App() {
     setTitlePgDirty(true)
     setStatus(on ? t('appTitlePgOn') : t('appTitlePgOff'))
   }
-  const [showMarks, setShowMarks] = useState(false)
+  const [showMarks, setShowMarks] = useStoredFlag('aidocs.showMarks')
+  const [showLayoutButton, setShowLayoutButton] = useStoredFlag('aidocs.paragraphLayout', true)
+  const [showGripButton, setShowGripButton] = useStoredFlag('aidocs.paragraphGrip', true)
   // Word keeps View ▸ Ruler on across documents and launches
   const [showRuler, setShowRuler] = useStoredFlag('aidocs.showRuler')
   const [leftPane, setLeftPane] = useState<LeftPane>(loadLeftPane)
@@ -3000,6 +3004,7 @@ export function App() {
   const [pendingExportTick, setPendingExportTick] = useState(0)
   // Print dialog (Word-style preview + range); the pagination preview is its print source
   const [showPrintDialog, setShowPrintDialog] = useState(false)
+  const printStartPageRef = useRef<number | undefined>(undefined)
   const showPrintDialogRef = useRef(false)
   showPrintDialogRef.current = showPrintDialog
   // Chromium is capturing the live .pv-page sheets: Escape / Close must not unmount them
@@ -3030,6 +3035,11 @@ export function App() {
     pendingMixedExportRef,
     bumpPendingExportTick: () => setPendingExportTick((n) => n + 1),
     printAutoOpenedPreviewRef,
+    capturePrintPage: () => {
+      printStartPageRef.current =
+        physicalSheetAtSelection(editor) ??
+        (editor ? pageSourceRef.current()?.pageAt(editor.state.selection.head)?.index : undefined)
+    },
     setShowPrintDialog,
     setStatus,
     setRecent,
@@ -12047,6 +12057,10 @@ export function App() {
         footer={shownFooter}
         hfEditing={hfEditingInfo}
         showMarks={showMarks}
+        showLayoutButton={showLayoutButton}
+        showGripButton={showGripButton}
+        onShowLayoutButton={setShowLayoutButton}
+        onShowGripButton={setShowGripButton}
         showRuler={showRuler}
         showNav={showNav}
         showStylesPane={showStylesPane}
@@ -12365,6 +12379,20 @@ export function App() {
                           </div>
                         )}
                         <EditorContent editor={editor} />
+                        {editor && (showLayoutButton || showGripButton) && !hfEditing &&
+                          !readMode && !showPagePreview && !showPrintDialog && !writeLocked &&
+                          !isProtected && !multipage && (
+                            <ParagraphTools
+                              editor={editor}
+                              zoom={zoom / 100}
+                              zh={lang.startsWith('zh')}
+                              layout={showLayoutButton}
+                              grip={showGripButton}
+                              trackChanges={trackChanges || trackChangesForced}
+                              sections={sections}
+                              settings={() => runCommand('paragraph-dialog')}
+                            />
+                          )}
                         {/* footnotes already shown per page in page gaps aren't repeated at the end (last page's footnotes still live here) */}
                         <PageFootnotes
                           notes={footnotes}
@@ -14021,7 +14049,12 @@ export function App() {
       )}
 
       {doc && showPrintDialog && (
-        <PrintDialog editor={editor} onClose={closePrintDialog} setStatus={setStatus} />
+        <PrintDialog
+          editor={editor}
+          physicalPage={printStartPageRef.current}
+          onClose={closePrintDialog}
+          setStatus={setStatus}
+        />
       )}
 
       {showSpelling && doc && editor && (

@@ -210,6 +210,7 @@ export interface FileActionContext {
   bumpPendingExportTick: () => void
   /** the print dialog auto-opened the pagination preview: closing the dialog closes it again */
   printAutoOpenedPreviewRef: { current: boolean }
+  capturePrintPage?: () => void
   setShowPrintDialog: (show: boolean) => void
   setStatus: (status: string) => void
   setRecent: (paths: string[]) => void
@@ -2187,6 +2188,7 @@ export function printDoc(ctx: FileActionContext): void {
     ctx.setStatus(String(error))
     return
   }
+  ctx.capturePrintPage?.()
   if (!previewIsOpen()) {
     ctx.printAutoOpenedPreviewRef.current = true
     ctx.setShowPagePreview(true)

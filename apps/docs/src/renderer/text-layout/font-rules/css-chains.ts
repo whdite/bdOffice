@@ -6,7 +6,8 @@
  */
 import { faceKey, latinSlotSubstitute } from '@genoffice/font-metrics/resolve'
 import { ARABIC_NAME_RE, THAI_FONT_RE } from '../../font-name-patterns'
-import { resolveDeclaredFace } from '../../font-resolve'
+import { isWindowsPlatform, resolveDeclaredFace } from '../../font-resolve'
+import { legacyChineseFamily } from '@genoffice/font-metrics/resolve'
 import {
   BOX,
   CJK_SANS,
@@ -179,7 +180,7 @@ function substituteFontFamily(font: string): string | null {
     !isBundledFont(head) &&
     !GENERIC_FAMILIES.has(nfkc.toLowerCase()) &&
     !krBatangAltNamed(head) &&
-    !(CJK_NAMED_RE.test(nfkc) && isFontAvailable(head))
+    !(!isWindowsPlatform() && CJK_NAMED_RE.test(nfkc) && isFontAvailable(head))
   const lead = cssChain(...(headLeads ? [head] : []), ...latin)
   const target = cssFontFamily(face.family)
   // hangul under a SimSun-substituted name is Batang (probe 2026-09-06); the
@@ -222,6 +223,24 @@ export function cssFontFamily(font: string): string {
       ? 'GenOffice Sarabun'
       : 'GenOffice Cordia'
     return `${cssChain(font, face, 'Thonburi')},sans-serif`
+  }
+  // Windows can load a user-installed or embedded face before its metrics
+  // arrive over IPC. Keep it first, and never let a Latin backstop claim
+  // the digits for a legacy family with a matching modern face.
+  const legacy = isWindowsPlatform() && legacyChineseFamily(font)
+  if (legacy) {
+    const resolved = resolveDeclaredFace(font)
+    const alt = resolved?.rules[0] === 'altName' ? [resolved.family] : []
+    const sans = legacy.english === 'SimHei'
+    const chain = cssChain(
+      font,
+      ...legacy.names,
+      ...alt,
+      legacy.english,
+      legacy.chinese,
+      sans ? CJK_SANS : CJK_SERIF,
+    )
+    return chain + (sans ? ',sans-serif' : ',serif')
   }
   const byFace = standInFontFamily(font) ?? substituteFontFamily(font)
   if (byFace) return byFace

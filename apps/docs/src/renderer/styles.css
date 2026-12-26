@@ -1442,6 +1442,20 @@ span.rb-group-menu-button::after,
   opacity: 0.55;
 }
 
+.rb-face-substitute {
+  position: absolute;
+  right: 21px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 10px;
+  padding: 1px 4px;
+  color: var(--text-primary);
+  background: color-mix(in srgb, #d78d18 19%, var(--surface));
+  border-radius: 4px;
+  cursor: help;
+  z-index: 1;
+}
+.rb-face-substitute + .rb-font-family { padding-right: 34px; }
 .rb-font-family {
   width: 128px;
 }
