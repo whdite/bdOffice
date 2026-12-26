@@ -1,5 +1,7 @@
 import type { CodexModelCatalog } from '@genoffice/ai-provider'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
+import type { ExplorerApi } from '../shared/explorer'
+import { EXPLORER_CHANNELS } from '../shared/explorer'
 import { COMPUTER_USE_CHANNELS, type ComputerUseApi } from '../shared/computer-use-api'
 import { BOT_CHANNELS, type BotApi } from '../shared/bot-api'
 import { sharedSubscriptions } from './workspace-subscriptions'
@@ -935,6 +937,14 @@ const homeApi: HomeApi = {
 }
 
 contextBridge.exposeInMainWorld('aiOffice', homeApi)
+if (process.platform === 'win32') {
+  const explorer: ExplorerApi = {
+    get: () => ipcRenderer.invoke(EXPLORER_CHANNELS.settings),
+    save: (value) => ipcRenderer.invoke(EXPLORER_CHANNELS.save, value),
+    chooseFolder: () => ipcRenderer.invoke(EXPLORER_CHANNELS.folder),
+  }
+  contextBridge.exposeInMainWorld('bigDogExplorer', explorer)
+}
 const environmentApi: EnvironmentApi = {
   check: () => ipcRenderer.invoke(ENVIRONMENT_CHANNELS.check),
   plan: (reportId) => ipcRenderer.invoke(ENVIRONMENT_CHANNELS.plan, reportId),

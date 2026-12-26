@@ -320,6 +320,8 @@ export interface WorkspaceFilesChangedEvent {
 }
 
 export interface AgentInput {
+  /** Set by the main process for bounded Windows file actions. */
+  explorerOutput?: string
   requestId?: string
   requiredResult?: 'answer' | 'editor_change' | 'saved_artifact'
   contextId?: string

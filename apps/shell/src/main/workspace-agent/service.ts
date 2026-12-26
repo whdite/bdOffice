@@ -1,3 +1,4 @@
+import { checkExplorerCall, explorerToolAllowed, type ExplorerScope } from '../explorer/scope'
 import {
   officeWorkflow,
   officeWorkflows,
@@ -4310,6 +4311,7 @@ interface RuntimeSession {
   wechatFallback?: WechatReceipt['fallback']
   memoryContext: string
   locationContext: string
+  explorerScope?: ExplorerScope
   pendingInput: string | null
   pendingPermissions: Map<string, PendingToolPermission>
   activeAgentRun: ActiveAgentRun | null
@@ -8046,6 +8048,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             ? this.executeMemoryEvidenceRead(call)
             : executeSessionTool(this.options.managedSessions!, call),
         )
+    registry.addGuard(async (call) => {
+      if (runtime.explorerScope)
+        return checkExplorerCall(runtime.explorerScope, call, (p) =>
+          runtime.workspace.resolvePath(p),
+        )
+    })
     // A path guard is intentionally centralized here instead of repeated in
     // each Office tool. The executor still canonicalizes paths as defense in depth.
     registry.addGuard((call) => {
@@ -8188,6 +8196,17 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         : this.prepareRunTool(runtime, call),
     )
     registry.addPostExecuteHook(async (call, execution) => {
+      if (runtime.explorerScope && !execution.isError) {
+        for (const file of execution.savedCopies ?? []) runtime.explorerScope.created.add(file.path)
+        if (
+          call.name.endsWith('.create') ||
+          call.name === 'office.export' ||
+          call.name === 'pdf.export_pages'
+        ) {
+          const path = toolCheckpointPath(call)
+          if (path) runtime.explorerScope.created.add(await runtime.workspace.resolvePath(path))
+        }
+      }
       if (
         execution.isError &&
         /The user denied permission|Approval expired before authorization/.test(execution.output)
@@ -8379,7 +8398,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     }
     runtime.loop = this.harnessAdapter.createLoop({
       taskExecution: () => runtime.taskExecution,
-      toolEnabled: (name) => name !== PET_SUMMARY_TOOL || runtime.petReplyMode === 'available',
+      toolEnabled: (name) =>
+        runtime.explorerScope
+          ? explorerToolAllowed(name, runtime.explorerScope.deliver)
+          : name !== PET_SUMMARY_TOOL || runtime.petReplyMode === 'available',
       registry,
       toolContext: { sessionId: record.id, workspaceId: record.workspaceId },
       transport: this.options.transport,
@@ -9287,7 +9309,15 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       run: async (execution) => {
         for await (const _event of this.send(
           request.sessionId,
-          input,
+          request.input.explorerOutput && request.replyInput
+            ? {
+                ...input,
+                explorerOutput: request.input.explorerOutput,
+                requiredResult: request.input.requiredResult,
+                references: request.input.references,
+                instructions: request.input.instructions,
+              }
+            : input,
           execution,
           continuation,
           request.independentIntake === true,
@@ -9458,6 +9488,16 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     delete runtime.wechatFallback
     runtime.memoryContext = ''
     runtime.locationContext = ''
+    runtime.explorerScope = message.explorerOutput
+      ? {
+          folder: message.explorerOutput,
+          deliver: message.requiredResult !== 'answer',
+          inputs: (message.references ?? []).flatMap((r) =>
+            r.kind === 'file' && r.path ? [r.path] : [],
+          ),
+          created: new Set(),
+        }
+      : undefined
     runtime.pendingInput = text
     runtime.activeAgentRun = {
       id: runtime.activeRunId,
@@ -9522,7 +9562,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           this.options.managedSessions!.saveContext(managed.id, snapshot)
         }
         this.emit(runtime, { type: 'agent.status', status: 'running' })
-        const selected = this.options.managedSessions
+        const selected = this.options.managedSessions && !runtime.explorerScope
           ? await this.prepareSelectedContext(runtime, preflight.signal, true)
           : { text: '', memoryText: '', images: [] }
         runtime.memoryContext = independent?'':selected.memoryText
@@ -9670,6 +9710,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       })
     } finally {
       if (runtime.activeRunId === runId || !runtime.running) {
+        runtime.explorerScope = undefined
         runtime.petReplyMode = undefined
         runtime.referenceContext = ''
         runtime.memoryContext = ''
@@ -9751,6 +9792,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     const reply = await runOfficeWorkflow(
       {
         ...host,
+        ...(runtime.explorerScope ? { defaultFolder: () => runtime.explorerScope!.folder } : {}),
         // Bot files and templates must stay below the bot's own workspace.
         ...(scoped
           ? {

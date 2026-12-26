@@ -222,6 +222,8 @@ import {
 } from '../shared/bigdog-release'
 import { ProjectStore } from '@genoffice/project-store'
 import { collectLaunchPaths } from './launch-paths'
+import { parseExplorerLaunch, readSelection } from './explorer/commands'
+import { ExplorerService } from './explorer/service'
 import {
   buildDocsMenu,
   configureDocsRuntime,
@@ -9807,13 +9809,53 @@ async function installMainProcessProxy(): Promise<void> {
 
 // ---- lifecycle (the shell is the only owner) ----
 
-let pendingLaunchPaths = collectLaunchPaths(process.argv)
+const firstShortcut = process.platform === 'win32' ? parseExplorerLaunch(process.argv) : undefined
+let pendingLaunchPaths = firstShortcut === undefined ? collectLaunchPaths(process.argv) : []
+let enterDesktop: (() => void) | undefined
+const explorer =
+  process.platform === 'win32'
+    ? new ExplorerService({
+        path: APP_SETTINGS_PATH,
+        zh: () => currentLang().startsWith('zh'),
+        contents: () => shellWindow?.webContents,
+        workflow: () => ({
+          ...officeWorkflowHost(),
+          resolve: (path) => localUserFilePolicy().resolve(path, defaultSaveDir()),
+        }),
+        tasks: getAssistantTaskService,
+        submit: async (title, input) => {
+          const runtime = getWorkspaceAgentRuntime()
+          const workspace = await runtime.setManagedProject('default', { activate: false })
+          const session = await runtime.createSession(workspace.id, { title })
+          const result = await submitAssistantMessage(
+            getAssistantTaskService(),
+            runtime,
+            session.id,
+            input,
+            false,
+            undefined,
+            true,
+          )
+          return result.taskId
+        },
+        resume: async (session) => {
+          revealShellWindow()
+          await sessionManagement.resume(session)
+        },
+        open: (path) => {
+          revealShellWindow()
+          return openDocumentPath(path)
+        },
+      })
+    : undefined
+if (firstShortcut !== undefined) explorer?.accept(firstShortcut)
 let controlServer: ControlServer | null = null
 
 // show() does not un-minimize, and on macOS ⌘W destroys the shell window while the
 // app keeps running — either way a file opened from Finder would land out of sight.
 function revealShellWindow(): void {
   if (!shellWindow) createShellWindow()
+  enterDesktop?.()
   if (shellWindow?.isMinimized()) shellWindow.restore()
   shellWindow?.show()
   shellWindow?.focus()
@@ -9841,6 +9883,16 @@ app.on('open-file', (event, filePath) => {
 })
 
 app.on('second-instance', (_event, argv, _cwd, additionalData) => {
+  if (explorer) {
+    const shortcut =
+      additionalData && typeof additionalData === 'object' && 'explorer' in additionalData
+        ? readSelection(additionalData.explorer)
+        : parseExplorerLaunch(argv)
+    if (shortcut !== undefined) {
+      explorer.accept(shortcut)
+      return
+    }
+  }
   const paths = collectLaunchPaths(argv, additionalData)
   revealShellWindow()
   openLaunchPaths(paths)
@@ -10202,8 +10254,6 @@ app.whenReady().then(async () => {
   // the editors take the ceiling before anything can be opened: the headless
   // export opens documents too
   setDelimitedImportLimit(currentCsvImportLimitMb() * 1024 * 1024)
-  // first scan waits for the windows to come up; later ones follow folder changes
-  setTimeout(() => ensureFileIndexer()?.refresh(), 4000)
   installRendererProtocol({
     docs: join(DOCS_OUT, 'renderer'),
     sheets: join(SHEETS_OUT, 'renderer'),
@@ -10221,11 +10271,12 @@ app.whenReady().then(async () => {
     return
   }
   const lockData = () =>
+    firstShortcut !== undefined ? { explorer: firstShortcut } :
     pendingLaunchPaths.length > 0
       ? { launchPath: pendingLaunchPaths[0], launchPaths: pendingLaunchPaths }
       : {}
   let hasLock = app.requestSingleInstanceLock(lockData())
-  if (!hasLock && !app.isPackaged) {
+  if (!hasLock && !app.isPackaged && firstShortcut === undefined) {
     // Dev watch restart: electron-vite SIGTERMs the previous instance and spawns this
     // one immediately. Chromium turns that SIGTERM into a graceful quit (Node's
     // process.on('SIGTERM') never fires in the main process), and the quit can wedge
@@ -10382,34 +10433,15 @@ app.whenReady().then(async () => {
     }),
     logFilePath: join(app.getPath('userData'), 'mcp-log.txt'),
   })
-  void startMcpFromSettings(currentMcpSettings()).catch((error) => {
-    console.error('[mcp] failed to start on boot:', error)
-  })
   installGrantRelease()
   installUiScale()
   sessionManagement.start()
-  createShellWindow()
-  void getMobileRemote().startOnLaunch().then(() => {
-    if (runtimeShutdownStarted) return
-    try {
-      getAssistantTaskService().start()
-    } catch {
-      /* Keep the existing profile intact if the task ledger is unavailable. */
-    }
-  })
+  if (firstShortcut === undefined) createShellWindow()
   // deferred to ready: labels need currentLang(), which reads app.getLocale()
   installBackToHomeItems()
   installDockMenu()
   setUpdateCheckInvoker(() => void checkForUpdatesNow(() => releaseMonitor!.check()))
   setSettingsInvoker(() => openSettingsView())
-  initAutoUpdater(
-    () => shellWindow,
-    currentUpdateChannel(),
-    autoUpdateCheckEnabled,
-    silentInstallUpdateEnabled,
-  )
-  observePublicRelease(releaseMonitor.snapshot())
-  if (app.isPackaged && autoUpdateCheckEnabled()) releaseMonitor.start()
   // resource watchdog: a renderer that stays hot for minutes gets diagnostics
   // recorded and the user an offer to close the document (headless exports
   // are short-lived and unattended)
@@ -10457,12 +10489,39 @@ app.whenReady().then(async () => {
     })
   }
 
-  desktopPet?.start()
-  void getExperimentalBot().start().then(syncBotDesktop).catch(error => console.error('[BigDog Bot]', error))
-  powerMonitor.on('resume', () => experimentalBot?.resumeClock())
-  openWithLastSession(pendingLaunchPaths)
-  pendingLaunchPaths = []
-  for (const recoverAs of pendingUnsavedNewRecoveries()) void newSheetTab(recoverAs)
+  // Keep cold file actions in the background until the user explicitly opens a result.
+  enterDesktop = () => {
+    enterDesktop = undefined
+    // first scan waits for the windows to come up; later ones follow folder changes
+    setTimeout(() => ensureFileIndexer()?.refresh(), 4000)
+    void startMcpFromSettings(currentMcpSettings()).catch((error) => {
+      console.error('[mcp] failed to start on boot:', error)
+    })
+    void getMobileRemote().startOnLaunch().then(() => {
+      if (runtimeShutdownStarted) return
+      try {
+        getAssistantTaskService().start()
+      } catch {
+        /* Keep the existing profile intact if the task ledger is unavailable. */
+      }
+    })
+    initAutoUpdater(
+      () => shellWindow,
+      currentUpdateChannel(),
+      autoUpdateCheckEnabled,
+      silentInstallUpdateEnabled,
+    )
+    observePublicRelease(releaseMonitor!.snapshot())
+    if (app.isPackaged && autoUpdateCheckEnabled()) releaseMonitor!.start()
+    desktopPet?.start()
+    void getExperimentalBot().start().then(syncBotDesktop).catch(error => console.error('[BigDog Bot]', error))
+    powerMonitor.on('resume', () => experimentalBot?.resumeClock())
+    openWithLastSession(pendingLaunchPaths)
+    pendingLaunchPaths = []
+    for (const recoverAs of pendingUnsavedNewRecoveries()) void newSheetTab(recoverAs)
+  }
+  if (firstShortcut === undefined || shellWindow) enterDesktop()
+  explorer?.start()
 
   startControlServer(
     app.getPath('userData'),
@@ -10568,7 +10627,7 @@ app.on('window-all-closed', () => {
   // A headless export destroys its hidden window between documents; only
   // runHeadlessExportEntry decides when that run is over.
   if (headlessArgv.kind !== 'none') return
-  if (!botTray && quitIntent.shouldQuitWhenAllWindowsClosed()) app.quit()
+  if (!explorer?.busy && !botTray && quitIntent.shouldQuitWhenAllWindowsClosed()) app.quit()
 })
 
 let runtimeShutdownStarted = false
@@ -10576,6 +10635,7 @@ app.on('will-quit', () => releaseMonitor?.stop())
 
 app.on('before-quit', () => quitIntent.request())
 app.once('will-quit', () => {
+  explorer?.close()
   desktopPet?.stop()
   experimentalBot?.close()
   botTray?.destroy()

@@ -166,21 +166,6 @@ Var BigDogForeignPath
 !define GENOFFICE_PATH_MAX 7900
 
 ; Scope templates to our ProgIDs (electron-builder uses fileAssociations.name).
-; A shared .ext\ShellNew would overwrite Office/WPS templates. OOXML files
-; must be copied from valid packages, never created with NullFile.
-!macro BigDogRegisterShellNew EXT PROGID
-  WriteRegStr SHELL_CONTEXT "Software\Classes\.${EXT}\${PROGID}\ShellNew" "FileName" "$INSTDIR\resources\shell-new\blank.${EXT}"
-!macroend
-
-!macro BigDogUnregisterShellNew EXT PROGID
-  ; Only remove our own registration, including when uninstalling for an update.
-  ReadRegStr $0 SHELL_CONTEXT "Software\Classes\.${EXT}\${PROGID}\ShellNew" "FileName"
-  ${If} $0 == "$INSTDIR\resources\shell-new\blank.${EXT}"
-    DeleteRegKey SHELL_CONTEXT "Software\Classes\.${EXT}\${PROGID}\ShellNew"
-    DeleteRegKey /ifempty SHELL_CONTEXT "Software\Classes\.${EXT}\${PROGID}"
-  ${EndIf}
-!macroend
-
 !macro customInstall
   ; New files and the new uninstall identity exist before migration is committed.
   ${If} $installMode == "all"
@@ -214,6 +199,7 @@ Var BigDogForeignPath
   Pop $0
   !insertmacro BigDogAssociationRows BigDogUnregisterAssociation
   ${IfNot} ${isUpdated}
+    !insertmacro BigDogRemoveExplorerMenus
     ; Old user-selected ProgIDs may still refer to our last release. Remove
     ; only the aliases whose open command is still this installation.
     !insertmacro BigDogAssociationRows BigDogUnregisterLegacyDefault

@@ -401,6 +401,28 @@ function ensureThirdPartyNotices() {
 // out (mac/Linux still declare them for Open With). GenOffice opens .doc/.dot
 // through its own Open dialog on every platform.
 const FILE_ASSOCIATIONS = [
+  // Imported to working copies, never edited in place.
+  {
+    ext: 'wps',
+    name: 'WPS Writer Document',
+    role: 'Viewer',
+    icon: 'docx',
+    mimeType: 'application/wps-office.wps',
+  },
+  {
+    ext: 'et',
+    name: 'WPS Spreadsheets Workbook',
+    role: 'Viewer',
+    icon: 'xlsx',
+    mimeType: 'application/wps-office.et',
+  },
+  {
+    ext: 'dps',
+    name: 'WPS Presentation',
+    role: 'Viewer',
+    icon: 'pptx',
+    mimeType: 'application/wps-office.dps',
+  },
   {
     ext: 'docx',
     name: 'Word Document',

@@ -1,0 +1,138 @@
+.explorer-prefs {
+  margin: 0 0 22px;
+  padding: 16px 18px;
+  border-radius: 16px;
+  border: 1px solid var(--set-rule, var(--border));
+  color: var(--text-primary);
+  background: var(--set-surface, var(--surface));
+  font-size: 13px;
+  line-height: 1.5;
+}
+.explorer-prefs :is(header, .explorer-flex),
+.explorer-prefs label {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.explorer-prefs .explorer-flex {
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.explorer-prefs .explorer-copy {
+  flex: 1;
+  min-width: 0;
+}
+.explorer-prefs header {
+  margin-bottom: 12px;
+  gap: 12px;
+}
+.explorer-prefs header strong {
+  font-size: 15px;
+}
+.explorer-prefs .explorer-glyph {
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: grid;
+  place-items: center;
+  border-radius: 11px;
+  width: 40px;
+  height: 40px;
+}
+.explorer-prefs fieldset {
+  min-width: 0;
+  border: none;
+  padding: 0;
+  margin: 0;
+}
+.explorer-prefs .explorer-manage {
+  border: 0;
+  padding: 3px 0;
+  font: inherit;
+  color: var(--accent);
+  background: none;
+  cursor: pointer;
+}
+.explorer-prefs .explorer-manage:hover {
+  text-decoration: underline;
+}
+.explorer-prefs .explorer-group {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--set-rule, var(--border));
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.explorer-prefs .explorer-matrix {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
+  gap: 9px 12px;
+}
+.explorer-prefs label {
+  cursor: pointer;
+}
+.explorer-prefs input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.explorer-prefs :is(select, input[type='text'], textarea) {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text-primary);
+  font: inherit;
+  padding: 6px 9px;
+  min-width: 0;
+  max-width: 100%;
+  border-radius: 8px;
+}
+.explorer-prefs :is(input, select, textarea, button):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.explorer-prefs input[type='text'] {
+  width: 110px;
+}
+.explorer-prefs .explorer-custom {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--set-tint, var(--surface-subtle));
+}
+.explorer-prefs .explorer-custom input[type='text'] {
+  flex: 1;
+}
+.explorer-prefs textarea {
+  resize: vertical;
+  width: 100%;
+  line-height: 1.6;
+}
+.explorer-prefs .explorer-path {
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+.explorer-prefs .explorer-error {
+  color: var(--danger, #c64435);
+}
+.explorer-prefs footer {
+  margin-top: 14px;
+  position: sticky;
+  z-index: 2;
+  bottom: 0;
+  border-top: 1px solid var(--set-rule, var(--border));
+  background: var(--surface);
+  padding: 10px 0;
+}
+.explorer-prefs p.set-field-desc {
+  margin: 6px 0;
+}
+.explorer-prefs fieldset :is(input, select, textarea, button) {
+  scroll-margin-bottom: 74px;
+}
+.explorer-prefs footer span {
+  flex: 1;
+  min-width: 90px;
+  overflow-wrap: anywhere;
+}

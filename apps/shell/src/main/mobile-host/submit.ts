@@ -79,7 +79,7 @@ export async function submitAssistantMessage(
         input,
         document: await runtime.assistantTaskDocument(sessionId, input, tasks.bootId),
         requiredResult:
-          explicitlyRequestsSave(input.text) && !runtime.isBotBoardRequest?.(sessionId, input.text)
+          !input.explorerOutput && explicitlyRequestsSave(input.text) && !runtime.isBotBoardRequest?.(sessionId, input.text)
             ? 'saved_artifact'
             : (input.requiredResult ?? 'answer'),
       })

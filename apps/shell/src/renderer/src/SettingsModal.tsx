@@ -64,6 +64,7 @@ import type { UpdateChannel, UpdateUiState } from '../../shared/update-api'
 import appIcon from './assets/app-icon.svg'
 import { Beaker20Regular, Phone20Regular, Desktop20Regular, Apps20Regular, Options20Regular, Sparkle20Regular, Info20Regular, PlugConnected20Regular } from '@fluentui/react-icons'
 import { IntegrationsPane, skillUpdateDue } from './IntegrationsPane'
+import { ExplorerSettingsPanel } from './ExplorerSettings'
 import { BotSettingsPane } from './BotHome'
 import { FoundSkills } from './FoundSkills'
 import { DefaultAppSetting } from './DefaultAppSetting'
@@ -1813,7 +1814,10 @@ export function SettingsModal({
               </>
             )}
             {section === 'integrations' && (
-              <IntegrationsPane t={t} onStatus={(st) => onSkillUpdateDue?.(skillUpdateDue(st))} />
+              <>
+                <ExplorerSettingsPanel zh={lang.startsWith('zh')} />
+                <IntegrationsPane t={t} onStatus={(st) => onSkillUpdateDue?.(skillUpdateDue(st))} />
+              </>
             )}
             {section === 'about' && (
               <>

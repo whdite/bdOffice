@@ -40,6 +40,10 @@
 
 !macro BigDogAssociationRows ACTION
   !insertmacro ${ACTION} "docx" "docx" "Word Document" "1"
+  ; Import-only formats. Offer Open With without claiming the default.
+  !insertmacro ${ACTION} "wps" "docx" "WPS Writer Document" "0"
+  !insertmacro ${ACTION} "et" "xlsx" "WPS Spreadsheets Workbook" "0"
+  !insertmacro ${ACTION} "dps" "pptx" "WPS Presentation" "0"
   !insertmacro ${ACTION} "doc" "docx" "Word 97-2003 Document" "0"
   !insertmacro ${ACTION} "dot" "docx" "Word 97-2003 Template" "0"
   !insertmacro ${ACTION} "xlsx" "xlsx" "Excel Workbook" "1"
@@ -143,4 +147,70 @@
     DeleteRegKey SHELL_CONTEXT "${BIGDOG_CLASSES_ROOT}\${LEGACY}"
   ${EndIf}
   Pop $R0
+!macroend
+
+; A shared .ext\ShellNew would overwrite Office/WPS templates. OOXML files
+; must be copied from valid packages, never created with NullFile.
+!macro BigDogRegisterShellNew EXT PROGID
+  Push $0
+  ReadRegStr $0 HKCU "${BIGDOG_CLASSES_ROOT}\BigDogOffice.QuickActions" "New-${EXT}"
+  ${If} $0 != "off"
+  ${OrIf} $installMode == "all"
+    WriteRegStr SHELL_CONTEXT "${BIGDOG_CLASSES_ROOT}\.${EXT}\${PROGID}\ShellNew" "FileName" "$INSTDIR\resources\shell-new\blank.${EXT}"
+  ${EndIf}
+  Pop $0
+!macroend
+
+!macro BigDogUnregisterShellNew EXT PROGID
+  ; Only remove our own registration, including when uninstalling for an update.
+  ReadRegStr $0 SHELL_CONTEXT "${BIGDOG_CLASSES_ROOT}\.${EXT}\${PROGID}\ShellNew" "FileName"
+  ${If} $0 == "$INSTDIR\resources\shell-new\blank.${EXT}"
+    DeleteRegKey SHELL_CONTEXT "${BIGDOG_CLASSES_ROOT}\.${EXT}\${PROGID}\ShellNew"
+    DeleteRegKey /ifempty SHELL_CONTEXT "${BIGDOG_CLASSES_ROOT}\.${EXT}\${PROGID}"
+  ${EndIf}
+!macroend
+
+; Menu registrations are per-user. Preserve them during an in-place update.
+!macro BigDogRemoveExplorerVerb PARENT SUFFIX
+  ReadRegStr $0 HKCU "${BIGDOG_CLASSES_ROOT}\${PARENT}\shell\BigDogOffice.QuickActions${SUFFIX}" "BigDogOwner"
+  ${If} $0 == "$INSTDIR\bigdogoffice.exe"
+    DeleteRegKey HKCU "${BIGDOG_CLASSES_ROOT}\${PARENT}\shell\BigDogOffice.QuickActions${SUFFIX}"
+  ${EndIf}
+!macroend
+
+!macro BigDogRemoveExplorerMenu PARENT
+  !insertmacro BigDogRemoveExplorerVerb "${PARENT}" ""
+!macroend
+
+!macro BigDogRemoveExplorerMenus
+  Push $0
+  !insertmacro BigDogRemoveExplorerVerb "Directory\Background" ".01-docx"
+  !insertmacro BigDogRemoveExplorerVerb "Directory\Background" ".02-xlsx"
+  !insertmacro BigDogRemoveExplorerVerb "Directory\Background" ".03-pptx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.docx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.doc"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.odt"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.wps"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.dotx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.xlsx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.csv"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.tsv"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.xls"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.xlsb"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.ods"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.et"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.xltx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.pptx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.ppt"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.odp"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.dps"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.potx"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.pdf"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.md"
+  !insertmacro BigDogRemoveExplorerMenu "SystemFileAssociations\.html"
+  ReadRegStr $0 HKCU "${BIGDOG_CLASSES_ROOT}\BigDogOffice.QuickActions" "BigDogOwner"
+  ${If} $0 == "$INSTDIR\bigdogoffice.exe"
+    DeleteRegKey HKCU "${BIGDOG_CLASSES_ROOT}\BigDogOffice.QuickActions"
+  ${EndIf}
+  Pop $0
 !macroend

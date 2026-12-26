@@ -124,6 +124,7 @@ InstallDir "{owned}"
 !include "{BUILD / 'windows-associations.nsh'}"
 Var TestAction
 Var TestForeign
+Var installMode
 Section
   SetRegView 64
   SetShellVarContext current
@@ -146,7 +147,12 @@ Section
   ${{ElseIf}} $TestAction == "register"
     !insertmacro BigDogRegisterCapabilities
     !insertmacro BigDogAssociationRows BigDogRegisterAssociation
+    !insertmacro BigDogRegisterShellNew "docx" "BigDogOffice.docx"
+    !insertmacro BigDogRegisterShellNew "xlsx" "BigDogOffice.xlsx"
   ${{ElseIf}} $TestAction == "unregister"
+    !insertmacro BigDogUnregisterShellNew "docx" "BigDogOffice.docx"
+    !insertmacro BigDogUnregisterShellNew "xlsx" "BigDogOffice.xlsx"
+    !insertmacro BigDogRemoveExplorerMenus
     !insertmacro BigDogAssociationRows BigDogUnregisterAssociation
     !insertmacro BigDogAssociationRows BigDogUnregisterLegacyDefault
     !insertmacro BigDogAssociationRows BigDogUnregisterLegacyClass
@@ -263,7 +269,24 @@ SectionEnd
         put(CLASSES + r"\Excel Workbook\shell\open\command", "", f'{owned / "bigdogoffice.exe"} "%1"')
         put(CLASSES + r"\.txt", "", "txtfile")
         put(REGISTERED_APPS, "GenOffice", "another-capabilities-key")
+        quick = CLASSES + r"\BigDogOffice.QuickActions"
+        menu = CLASSES + r"\SystemFileAssociations\.docx\shell\BigDogOffice.QuickActions"
+        other_menu = CLASSES + r"\Directory\Background\shell\BigDogOffice.QuickActions.02-xlsx"
+        new_docx = CLASSES + r"\Directory\Background\shell\BigDogOffice.QuickActions.01-docx"
+        template = CLASSES + r"\.docx\BigDogOffice.docx\ShellNew"
+        owner = str(owned / "bigdogoffice.exe")
+        put(quick, "BigDogOwner", owner)
+        put(quick, "New-xlsx", "off")
+        put(menu, "BigDogOwner", owner)
+        put(other_menu, "BigDogOwner", "different")
+        put(new_docx, "BigDogOwner", owner)
+        put(CLASSES + r"\.wps", "", "WPS.Document")
         run("register")
+        assert get(template, "FileName") == str(owned / "resources/shell-new/blank.docx")
+        assert get(CLASSES + r"\.xlsx\BigDogOffice.xlsx\ShellNew", "FileName") is None
+        assert get(CLASSES + r"\.wps") == "WPS.Document"
+        for ext in ["wps", "et", "dps"]:
+            assert has_value(CLASSES + rf"\.{ext}\OpenWithProgids", "BigDogOffice." + ext)
         assert get(CLASSES + r"\.docx") == "Word Document"
         assert get(CLASSES + r"\Word Document\shell\open\command") == foreign_command
         assert get(CLASSES + r"\BigDogOffice.docx\shell\open\command") == own_command
@@ -276,7 +299,14 @@ SectionEnd
         assert get(REGISTERED_APPS, "BigDogOffice") == CAPABILITIES
         run("unregister", fresh)  # a different install cannot remove these registrations
         assert get(CLASSES + r"\BigDogOffice.docx\shell\open\command") == own_command
+        assert get(menu, "BigDogOwner") == owner and get(quick, "BigDogOwner") == owner
         run("unregister")
+        assert get(menu, "BigDogOwner") is None and get(quick, "BigDogOwner") is None
+        assert get(template, "FileName") is None
+        assert get(other_menu, "BigDogOwner") == "different"
+        assert get(new_docx, "BigDogOwner") is None
+        assert get(CLASSES + r"\.wps") == "WPS.Document"
+        print("PASS: Explorer opt-outs, WPS defaults and owned menu cleanup.")
         assert get(CLASSES + r"\.docx") == "Word Document"
         assert get(CLASSES + r"\Word Document\shell\open\command") == foreign_command
         assert get(CLASSES + r"\BigDogOffice.docx\shell\open\command") is None
