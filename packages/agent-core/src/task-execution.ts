@@ -32,6 +32,7 @@ export interface TaskExecutionStart {
   remainingMs: number
 }
 export interface TaskApprovalScope {
+  mismatch?: string
   covered?: boolean
   round?: { path: string; baseVersion: string }
 }
@@ -73,6 +74,8 @@ export interface AgentTaskExecution {
   pendingWordParts?(): Promise<string[]>
   /** Host checks the actual deliverables against this brief, without another user decision. */
   checkDelivery?(): Promise<string[]>
+  checkGoal?(call: AgentToolCall): string | undefined
+  goalContext?(): string
   finish(
     result: TaskExecutionEnd,
     checkpoint: AgentSessionSnapshot,

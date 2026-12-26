@@ -52,7 +52,15 @@ export function createUsageReporter(protocol: Protocol, emit?: (usage: AgentToke
                 ? raw.output_tokens
                 : raw.completion_tokens,
             )
+      const cached =
+        protocol === 'openai'
+          ? (count(raw.prompt_cache_hit_tokens) ??
+            count(record(raw.prompt_tokens_details).cached_tokens))
+          : protocol === 'openai-responses'
+            ? count(record(raw.input_tokens_details).cached_tokens)
+            : undefined
       if (input !== undefined) usage.inputTokens = input
+      if (cached !== undefined && cached <= (usage.inputTokens ?? 0)) usage.cacheReadTokens = cached
       if (output !== undefined) usage.outputTokens = output
     },
     finish(): void {

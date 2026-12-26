@@ -18,9 +18,9 @@
 
 <p align="center">
   <a href="https://bdoffice.deepthink-x.com/"><b>官网与主宣传片</b></a> ·
-  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.6/BigDogOffice-1.3.6-windows-x64.exe"><b>Windows 安装包</b></a> ·
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.7/BigDogOffice-1.3.7-windows-x64.exe"><b>Windows 安装包</b></a> ·
   <a href="https://bdoffice.deepthink-x.com/updates#macos"><b>macOS 预览版 · Apple 芯片</b></a> ·
-  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.6/AI-BigDog-1.3.6-android.apk"><b>Android 协同端</b></a><br>
+  <a href="https://github.com/whdite/bdOffice/releases/download/v1.3.7/AI-BigDog-1.3.7-android.apk"><b>Android 协同端</b></a><br>
   <sub><a href="https://bdoffice.deepthink-x.com/#watch">实机演示</a> ·
   <a href="https://bdoffice.deepthink-x.com/features">完整能力</a> ·
   <a href="https://bdoffice.deepthink-x.com/guide">使用指南</a> ·
@@ -29,7 +29,7 @@
   <a href="README.en.md"><b>English</b></a></sub>
 </p>
 
-> **[1.3.6 更新](https://github.com/whdite/bdOffice/releases/tag/v1.3.6)** ｜ 文档批处理、AI 排版与手机续传。[完整更新日志](CHANGELOG.md)
+> **[1.3.7 更新](https://github.com/whdite/bdOffice/releases/tag/v1.3.7)** ｜ 文件交付核验、右键快捷任务与中文排版。[完整更新日志](CHANGELOG.md)
 
 官方安装包支持个人空间和账号跨网中转。社区源码支持免登录局域网协作和自部署连接，未包含托管云服务的实现。
 
@@ -209,9 +209,9 @@ bigdogoffice convert "开放日碰头会.pptx" --to pdf --out "开放日碰头�
 
 ## 下载安装与快速上手
 
-1. **下载桌面版**：获取当前正式版 [Windows 1.3.6 安装包（x64）](https://github.com/whdite/bdOffice/releases/download/v1.3.6/BigDogOffice-1.3.6-windows-x64.exe)，或在[官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)查看所有版本。已安装用户可在「设置 → 关于」检查更新。
+1. **下载桌面版**：获取当前正式版 [Windows 1.3.7 安装包（x64）](https://github.com/whdite/bdOffice/releases/download/v1.3.7/BigDogOffice-1.3.7-windows-x64.exe)，或在[官网下载中心](https://bdoffice.deepthink-x.com/updates#downloads)查看所有版本。已安装用户可在「设置 → 关于」检查更新。
 2. **按需配置模型**：只想离线看改文档可直接跳过引导；需要使用 AI 时，在「设置 → AI 模型」填入任意兼容 API 或连接支持的账号即可。[模型配置指南](docs/CONFIGURATION.md)
-3. **可选配对手机**：安装 [Android 1.3.6 协同端](https://github.com/whdite/bdOffice/releases/download/v1.3.6/AI-BigDog-1.3.6-android.apk)，在桌面「设置 → 手机协作」扫码配对即可跨网续聊、收发原件与处理审批。[手机协同指南](docs/MOBILE.md) · [自部署 Remote](docs/REMOTE.md)
+3. **可选配对手机**：安装 [Android 1.3.7 协同端](https://github.com/whdite/bdOffice/releases/download/v1.3.7/AI-BigDog-1.3.7-android.apk)，在桌面「设置 → 手机协作」扫码配对即可跨网续聊、收发原件与处理审批。[手机协同指南](docs/MOBILE.md) · [自部署 Remote](docs/REMOTE.md)
 
 <details>
 <summary><b>安装包签名校验（Minisign）与开发者源码构建</b></summary>
@@ -225,7 +225,7 @@ RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 ```sh
-minisign -Vm BigDogOffice-1.3.6-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
+minisign -Vm BigDogOffice-1.3.7-windows-x64.exe -P RWS8xW2k8Tr9YO19U6DabeC7fL4xNDFDN8jN29tTP4etDVffqhOqeoxd
 ```
 
 详见 [下载与完整性校验](DOWNLOADS.md) · [签名公钥与轮换记录](SIGNING-KEYS.md)。

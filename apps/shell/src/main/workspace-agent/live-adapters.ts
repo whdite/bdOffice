@@ -1,3 +1,4 @@
+import { slideReadWindow } from './slide-read-window'
 import type { WebContents } from 'electron'
 import type {
   DocumentCommand,
@@ -256,13 +257,11 @@ class SlidesLiveAdapter implements LiveDocumentAdapter {
 
   async read(request: DocumentReadRequest = {}): Promise<WorkspaceFileContent> {
     const texts = slideTexts(await this.slides())
-    const requestedIndices = request.slides?.length
-      ? request.slides
-      : texts.map((_text, index) => index + 1)
-    if (requestedIndices.some((page) => !Number.isInteger(page) || page < 1 || page > texts.length))
-      throw new Error('Every requested slide must exist (1-based).')
-    const selective = (request.slides?.length ?? 0) > 0
-    const indices = selective ? requestedIndices : requestedIndices.slice(0, MAX_CONTEXT_SLIDES)
+    const { indices, coverage, clipped } = slideReadWindow(
+      texts.length,
+      request.slides,
+      MAX_CONTEXT_SLIDES,
+    )
     const text = indices
       .map((index) => {
         const value = texts[index - 1]
@@ -275,7 +274,8 @@ class SlidesLiveAdapter implements LiveDocumentAdapter {
       path: '',
       type: this.type,
       text: text.slice(0, maxChars),
-      truncated: text.length > maxChars || indices.length < requestedIndices.length,
+      truncated: text.length > maxChars || clipped,
+      ...(coverage ? { coverage } : {}),
     }
   }
 

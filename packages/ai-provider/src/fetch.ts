@@ -12,8 +12,26 @@ import { INVALID_API_KEY } from './api-key'
 type FetchLike = (url: string, init?: RequestInit) => Promise<Response>
 
 let rescueFetch: FetchLike | null = null
+// Only a connection failure followed by a successful response can warm this route.
+// No headers, credentials, paths or request payloads are retained.
+const rescueOrigins = new Map<string, number>()
+const RESCUE_TTL_MS = 5 * 60_000
+function chatOrigin(url: string, init: RequestInit) {
+  if (typeof init.body !== 'string' || init.method?.toUpperCase() !== 'POST') return
+  try {
+    const parsed = new URL(url)
+    if (
+      parsed.protocol === 'https:' &&
+      /\/(chat\/completions|responses|messages)\/?$/.test(parsed.pathname)
+    )
+      return parsed.origin
+  } catch {
+    /* Let fetch report an invalid URL. */
+  }
+}
 
 export function setRescueFetch(fn: FetchLike | null): void {
+  rescueOrigins.clear()
   rescueFetch = fn
 }
 
@@ -83,26 +101,53 @@ export async function aiFetch(
       throw new TypeError(INVALID_API_KEY)
   }
   const signal = init.signal as AbortSignal | null | undefined
+  const route = chatOrigin(url, init)
+  const rescue = rescueFetch
+  let usedRescue = false
+  if (route && rescue && !signal?.aborted && (rescueOrigins.get(route) ?? 0) > Date.now()) {
+    usedRescue = true
+    try {
+      const response = await rescue(url, init)
+      if (!response.ok) rescueOrigins.delete(route)
+      return response
+    } catch (error) {
+      rescueOrigins.delete(route)
+      // A paid request may have reached the upstream. Never replay an ambiguous failure.
+      if (signal?.aborted || !failedBeforeConnect(error)) throw error
+    }
+  }
   let response: Response
   try {
     response = await fetch(url, init)
   } catch (primaryError) {
     if (
-      !rescueFetch ||
+      usedRescue ||
+      !rescue ||
       (options.replay === false && !failedBeforeConnect(primaryError)) ||
       signal?.aborted
     )
       throw primaryError
     console.warn('[ai-provider] fetch failed, retrying via rescue fetch:', String(primaryError))
     try {
-      return await rescueFetch(url, init)
+      const response = await rescue(url, init)
+      if (
+        route &&
+        rescue === rescueFetch &&
+        failedBeforeConnect(primaryError) &&
+        response.ok &&
+        !signal?.aborted
+      ) {
+        if (rescueOrigins.size >= 16) rescueOrigins.delete(rescueOrigins.keys().next().value!)
+        rescueOrigins.set(route, Date.now() + RESCUE_TTL_MS)
+      }
+      return response
     } catch (rescueError) {
       if (options.replay === false) throw rescueError
       throw primaryError
     }
   }
   const resendable = init.body == null || typeof init.body === 'string'
-  if (rescueFetch && resendable && !signal?.aborted && isBlockPage(response)) {
+  if (!usedRescue && rescueFetch && resendable && !signal?.aborted && isBlockPage(response)) {
     console.warn(
       '[ai-provider] 403 block page from',
       new URL(url).host,

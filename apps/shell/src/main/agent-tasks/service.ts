@@ -542,7 +542,11 @@ export class AssistantTaskService {
     const authorizedHeads = new Map<string, TaskTargetVersion>()
     const fileChanges = new Map<string, AgentRunFileChange>()
     const startedAt = new Date().toISOString()
-    const delivery = new DeliveryReview(request.input.text, this.store.plan(id).delivery)
+    const delivery = new DeliveryReview(
+      request.input.text,
+      this.store.plan(id).delivery,
+      request.entry === 'workspace' ? true : (request.document?.type ?? false),
+    )
     let deliveryIssues: string[] = []
     let deliverySignal: AbortSignal | undefined
     const checkDelivery = async () => {
@@ -589,6 +593,8 @@ export class AssistantTaskService {
       taskId: id,
       supportsClarification: true,
       checkSaved,
+      checkGoal: (call) => delivery.checkGoal(call),
+      goalContext: () => delivery.memory(),
       recordGeneratedImage: async (permit, asset) => {
         const started = before.get(permit.stepId),
           doc = started?.values[0]
@@ -625,6 +631,7 @@ export class AssistantTaskService {
         await this.checkContext(request, id, binding)
         const memoryContext = [
           request.entry === 'file' ? await this.options.memoryContext?.(request) : undefined,
+          request.entry === 'file' ? delivery.memory() : '',
           this.store.recoveryContext(lease),
         ]
           .filter(Boolean)
@@ -632,7 +639,7 @@ export class AssistantTaskService {
         signal.throwIfAborted()
         return {
           id,
-          ...this.store.begin(lease, input.snapshot),
+          ...this.store.begin(lease, input.snapshot, delivery.state),
           ...(memoryContext ? { memoryContext } : {}),
         }
       },
@@ -654,6 +661,10 @@ export class AssistantTaskService {
           }
         : {}),
       beforeApproval: async (call, required, parentCall) => {
+        if (request.entry === 'file') {
+          const mismatch = await delivery.checkEditorCall(call, () => binding.observe(call))
+          if (mismatch) return { mismatch }
+        }
         if (call.name === 'generate_image' && this.store.reusableGeneration(id, operation(call)))
           return { covered: true }
         if (binding.classify(call) === 'repeat_read' || (!required && !binding.approveEach()))
@@ -867,6 +878,7 @@ export class AssistantTaskService {
         }
         const source = !result.isError && delivery.wantsSource(started.call)
         const track = source || (effect === 'applied' && observed && !externalImageOnly)
+        const readTracked = !result.isError && delivery.recordRead(started.call, result.output)
         const tracked =
           track &&
           (await delivery.record(
@@ -885,7 +897,7 @@ export class AssistantTaskService {
             ...(started.toolClock !== undefined
               ? { toolMs: Math.max(0, Math.round(performance.now() - started.toolClock)) }
               : {}),
-            ...(tracked ? { delivery: delivery.state } : {}),
+            ...(tracked || readTracked ? { delivery: delivery.state } : {}),
             ...(after.some((item) => item.version.type === 'docx')
               ? {
                   wordSaveVerified: after.every(

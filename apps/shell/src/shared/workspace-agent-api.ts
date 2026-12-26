@@ -55,6 +55,20 @@ export interface WorkspaceFileEntry {
 }
 
 export interface WorkspaceFileContent {
+  coverage?: {
+    totalSlides?: number
+    nextSlide?: number
+    missingSlides?: number[]
+    missingCount?: number
+    totalBlocks?: number
+    nextBlock?: number
+    totalPages?: number
+    scannedPages?: number
+    matchedPages?: number
+    nextPage?: number
+    emptyTextPages?: number
+    tables?: Array<{ blockId: string; rows: number; columns: number; rowLabels: string[] }>
+  }
   path: string
   type: WorkspaceFileType
   text?: string

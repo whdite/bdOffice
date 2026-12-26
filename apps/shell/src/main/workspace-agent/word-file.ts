@@ -6,7 +6,7 @@ import { PDFDocument } from 'pdf-lib'
 import { cliErrorMessage, type CliRunner } from '../mcp/cli-runner'
 
 /** The CLI owns its DOM in a child process. Workspace sessions keep the authoritative staged bytes. */
-export class WordFileExecutor {
+export class OfficeFileExecutor {
   constructor(private readonly runner: CliRunner) {}
 
   private async temporary<T>(run: (dir: string) => Promise<T>): Promise<T> {
@@ -41,6 +41,97 @@ export class WordFileExecutor {
       })
       if (!run.ok) throw new Error(cliErrorMessage(run))
       return readFile(out)
+    })
+  }
+
+  /** Use one whitelisted DSL operation on a private copy. The session remains the sole publisher. */
+  sheetOperation(bytes: Uint8Array, command: Record<string, unknown>, signal?: AbortSignal) {
+    const {
+      sheet,
+      kind,
+      name,
+      range,
+      chartPath,
+      chartType,
+      title,
+      legend,
+      seriesColors,
+      dataRange,
+      anchorCell,
+      order,
+      byColumn,
+      hasHeader,
+      action,
+      column,
+      values,
+    } = command
+    let op: Record<string, unknown>
+    switch (kind) {
+      case 'insert_sheet':
+        op = { op: 'add_sheet', name }
+        break
+      case 'delete_sheet':
+        op = { op: 'delete_sheet', sheet }
+        break
+      case 'create_chart':
+        op = { op: 'add_chart', sheet, chartType, dataRange, title, anchorCell }
+        break
+      case 'edit_chart':
+        op = { op: 'edit_chart', chartPath, chartType, title, legend, seriesColors }
+        break
+      case 'sort':
+        op = { op: 'sort_range', sheet, range, byColumn, order, hasHeader }
+        break
+      case 'filter':
+        op =
+          action === 'clear'
+            ? { op: 'clear_filter', sheet }
+            : action === 'criteria'
+              ? { op: 'set_filter_criteria', sheet, column, values }
+              : { op: 'set_filter', sheet, range }
+        break
+      default:
+        throw new Error('Unsupported workbook operation.')
+    }
+    return this.temporary(async (dir) => {
+      const file = join(dir, 'source.xlsx'),
+        out = join(dir, 'edited.xlsx')
+      await writeFile(file, bytes)
+      const run = await this.runner.run(['sheet', 'apply', file, '--ops', '-', '--out', out], {
+        cwd: dir,
+        signal,
+        input: JSON.stringify([op]),
+        env: { GENOFFICE_ALLOWED_ROOTS: dir },
+      })
+      if (!run.ok || run.json?.status !== 'ok') throw new Error(cliErrorMessage(run))
+      const batch = run.json.detail?.batch as { applied?: number; failed?: number } | undefined
+      if (batch?.applied !== 1 || batch.failed)
+        throw Error('No complete spreadsheet receipt. Original preserved.')
+      const edited = await readFile(out)
+      return {
+        ok: true,
+        changed: edited.equals(bytes) ? 0 : 1,
+        description: run.json.summary,
+        bytes: edited,
+      }
+    })
+  }
+
+  /** Reuse the native CLI reader against the staged package, never a stale disk path. */
+  sheetFormats(bytes: Uint8Array, sheet: string, range: string) {
+    return this.temporary(async (dir) => {
+      const file = join(dir, 'source.xlsx')
+      await writeFile(file, bytes)
+      const run = await this.runner.run(
+        ['sheet', 'read', file, '--sheet', sheet, '--range', range, '--formats'],
+        { cwd: dir, env: { GENOFFICE_ALLOWED_ROOTS: dir } },
+      )
+      if (!run.ok || run.json?.status !== 'ok' || !run.json.detail)
+        throw new Error(cliErrorMessage(run))
+      return {
+        text: JSON.stringify(run.json.detail),
+        truncated: run.json.detail.truncated === true,
+      }
     })
   }
 
@@ -82,3 +173,5 @@ export class WordFileExecutor {
     })
   }
 }
+
+export { OfficeFileExecutor as WordFileExecutor }

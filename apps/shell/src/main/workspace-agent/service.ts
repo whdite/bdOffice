@@ -1,3 +1,4 @@
+import { slideReadWindow } from './slide-read-window'
 import { checkExplorerCall, explorerToolAllowed, type ExplorerScope } from '../explorer/scope'
 import {
   officeWorkflow,
@@ -265,6 +266,15 @@ import {
   recoveryForCapability,
   explicitlyRequestsSave,
 } from '@genoffice/agent-core'
+import { patchToStyleEdit } from '@genoffice/xlsx-gateway/gateway/format-range'
+import {
+  workbookOperationSchema,
+  MAX_RANGE_OP_CELLS,
+} from '@genoffice/xlsx-gateway/domain/workbook-dsl'
+import { buildRenderSlide } from '@genoffice/pptx-render'
+import { auditSlideLayout } from '@genoffice/pipelines/slides/layout-audit'
+import { deliveryGoal } from '../agent-tasks/delivery-goal'
+import { TaskTools, LOAD_TOOLS } from './task-tools'
 import type { WordFileExecutor } from './word-file'
 import { HarnessToolRegistry, validateToolInput } from './tool-registry'
 import {
@@ -313,10 +323,9 @@ const MAX_CONTEXT_BLOCKS = 80
 const MAX_CONTEXT_SLIDES = 12
 const MAX_CONTEXT_PAGES = 12
 const MAX_CONTEXT_CELLS = 2_000
-const HEADLESS_UNSUPPORTED_XLSX_KINDS = new Set([
+const CLI_WORKBOOK_OPERATIONS = new Set([
   'create_chart',
   'edit_chart',
-  'format_range',
   'insert_sheet',
   'delete_sheet',
   'sort',
@@ -1947,12 +1956,9 @@ async function xlsxEditThroughGateway(
 ): Promise<XlsxEditResult> {
   const invalid = documentCommandError('xlsx', command)
   if (invalid) return { ok: false, changed: 0, description: invalid }
-  // Structural/visual workbook operations are implemented by the live Sheets
-  // renderer (Univer + Workbook DSL). The headless gateway only knows how to
-  // write cell values/formulas; allowing these commands through would silently
-  // turn, for example, `insert_sheet` into a write to A1.
+  // Structural operations without a headless executor must never fall through to cell writes.
   const kind = stringInput(command, 'kind', stringInput(command, 'operation', 'replace_text'))
-  if (HEADLESS_UNSUPPORTED_XLSX_KINDS.has(kind)) {
+  if (CLI_WORKBOOK_OPERATIONS.has(kind)) {
     return {
       ok: false,
       changed: 0,
@@ -1978,6 +1984,43 @@ async function xlsxEditThroughGateway(
     stringInput(command, 'address', stringInput(command, 'dataRange')),
   )
   const range = parseCellRange(rangeText)
+  if (kind === 'format_range') {
+    const operation = workbookOperationSchema.parse({
+      op: 'format_range',
+      sheetId: sheet.id,
+      range: rangeText,
+      format: command.format,
+    })
+    if (operation.op !== 'format_range') throw Error('Invalid formatting operation.')
+    const size = (range.end.row - range.start.row + 1) * (range.end.column - range.start.column + 1)
+    if (size > MAX_RANGE_OP_CELLS) throw Error('Select a smaller range to format.')
+    const style = patchToStyleEdit(operation.format)
+    if (!Object.keys(style).length)
+      throw Error('No supported formatting changes. Read formats before retrying.')
+    const patches: CellEdit[] = []
+    for (let row = range.start.row; row <= range.end.row; row++)
+      for (let column = range.start.column; column <= range.end.column; column++)
+        patches.push({
+          sheetName: sheet.name,
+          row,
+          column,
+          writeValue: false,
+          cell: { value: null },
+          style,
+        })
+    const result = await applyCellEditsToXlsx(source, patches)
+    return {
+      ok: true,
+      changed: source.equals(Buffer.from(result.buffer)) ? 0 : size,
+      description:
+        'Formatted ' +
+        sheet.name +
+        '!' +
+        rangeText +
+        ' in the staged workbook. Save and read back with includeFormatting.',
+      bytes: new Uint8Array(result.buffer),
+    }
+  }
   const rawValues = Array.isArray(command.values) ? command.values : undefined
   const rowCount = range.end.row - range.start.row + 1
   const columnCount = range.end.column - range.start.column + 1
@@ -2898,26 +2941,48 @@ export class HeadlessDocumentSession {
         request.blockStart != null ||
         request.blockEnd != null
       const selected = selective ? requestedBlocks : requestedBlocks.slice(0, MAX_CONTEXT_BLOCKS)
+      const tables = selected
+        .flatMap((block) => {
+          const rows = block.table?.rows
+          if (!rows?.length) return []
+          return [
+            {
+              blockId: 'block-' + block.docxIndex,
+              rows: rows.length,
+              columns: rows.reduce(
+                (max, row) =>
+                  Math.max(
+                    max,
+                    row.reduce((n, c) => n + (c.colSpan ?? 1), 0),
+                  ),
+                0,
+              ),
+              rowLabels: rows.slice(0, 24).map((row) => row[0]?.paras.join(' ').slice(0, 64) ?? ''),
+            },
+          ]
+        })
+        .slice(0, 8)
       const text = selected.map(blockText).join('\n')
       return {
         path: this.displayPath(),
         type: this.type,
         text: text.slice(0, maxChars),
         truncated: text.length > maxChars || selected.length < requestedBlocks.length,
+        coverage: {
+          totalBlocks: requestedBlocks.length,
+          ...(tables.length ? { tables } : {}),
+          ...(text.length <= maxChars && selected.length < requestedBlocks.length
+            ? { nextBlock: requestedBlocks[selected.length]!.docxIndex }
+            : {}),
+        },
       }
     }
     if (this.type === 'pptx' && this.pptx) {
-      const requestedIndices = request.slides?.length
-        ? request.slides
-        : this.pptx.deck.slides.map((_, i) => i + 1)
-      if (
-        requestedIndices.some(
-          (page) => !Number.isInteger(page) || page < 1 || page > this.pptx!.deck.slides.length,
-        )
+      const { indices, coverage, clipped } = slideReadWindow(
+        this.pptx.deck.slides.length,
+        request.slides,
+        MAX_CONTEXT_SLIDES,
       )
-        throw new Error('Every requested slide must exist (1-based).')
-      const selective = (request.slides?.length ?? 0) > 0
-      const indices = selective ? requestedIndices : requestedIndices.slice(0, MAX_CONTEXT_SLIDES)
       const text = indices
         .map((index) => {
           const slide = this.pptx!.deck.slides[index - 1]
@@ -2931,14 +2996,27 @@ export class HeadlessDocumentSession {
         path: this.displayPath(),
         type: this.type,
         text: text.slice(0, maxChars),
-        truncated: text.length > maxChars || indices.length < requestedIndices.length,
+        truncated: text.length > maxChars || clipped,
+        ...(coverage ? { coverage } : {}),
       }
     }
     if (isSpreadsheetType(this.type)) {
       const imported = await this.workbook()
       const selective = Boolean(request.sheet || request.range || request.query)
-      if (request.includeFormatting)
-        throw new Error('Open the workbook in Sheets to read resolved cell formatting.')
+      if (request.includeFormatting) {
+        if (!request.sheet || !request.range)
+          throw Error('Provide the sheet and an explicit range for formatting.')
+        const reader = this.options.wordFiles
+        if (!reader?.sheetFormats)
+          throw Error('Open the workbook in Sheets to read resolved cell formatting.')
+        const formatted = await reader.sheetFormats(this.bytes, request.sheet, request.range)
+        return {
+          path: this.displayPath(),
+          type: this.type,
+          text: formatted.text.slice(0, maxChars),
+          truncated: formatted.truncated || formatted.text.length > maxChars,
+        }
+      }
       const boundedRequest = selective
         ? request
         : ({ ...request, __maxCells: MAX_CONTEXT_CELLS } as DocumentReadRequest)
@@ -2962,19 +3040,22 @@ export class HeadlessDocumentSession {
           throw new Error(`Requested PDF pages must be between 1 and ${count}.`)
       }
       const completePages = allPages ? undefined : await pdfPagesToText(this.bytes)
-      const requestedPages = allPages
-        ? allPages
-        : (completePages ?? []).slice(0, MAX_CONTEXT_PAGES).map((_page, index) => index + 1)
-      const pages = allPages
-        ? await pdfPagesToText(this.bytes, requestedPages)
-        : (completePages ?? []).slice(0, MAX_CONTEXT_PAGES)
-      const pageNumbers = requestedPages
       const query = String(request.query ?? '')
         .trim()
         .toLocaleLowerCase()
-      const text = pages
+      const limit = query ? undefined : MAX_CONTEXT_PAGES
+      const requestedPages = allPages
+        ? allPages
+        : (completePages ?? []).slice(0, limit).map((_page, index) => index + 1)
+      const pages = allPages
+        ? await pdfPagesToText(this.bytes, requestedPages)
+        : (completePages ?? []).slice(0, limit)
+      const pageNumbers = requestedPages
+      const matches = pages
         .map((page, index) => ({ page, number: pageNumbers[index]! }))
         .filter(({ page }) => !query || page.toLocaleLowerCase().includes(query))
+      const text = matches
+        .slice(0, allPages ? undefined : MAX_CONTEXT_PAGES)
         .map(({ page, number }) => `Page ${number}\n${page}`)
         .join('\n\n')
       return {
@@ -2982,7 +3063,20 @@ export class HeadlessDocumentSession {
         type: this.type,
         text: text.slice(0, maxChars),
         truncated:
-          text.length > maxChars || (!allPages && (completePages?.length ?? 0) > MAX_CONTEXT_PAGES),
+          text.length > maxChars ||
+          (!allPages &&
+            (query ? matches.length : (completePages?.length ?? 0)) > MAX_CONTEXT_PAGES),
+        coverage: {
+          totalPages: completePages?.length,
+          scannedPages: pages.length,
+          emptyTextPages: pages.filter((page) => !page.trim()).length,
+          ...(query ? { matchedPages: matches.length } : {}),
+          ...(!allPages &&
+          text.length <= maxChars &&
+          (query ? matches.length : (completePages?.length ?? 0)) > MAX_CONTEXT_PAGES
+            ? { nextPage: query ? matches[MAX_CONTEXT_PAGES]!.number : MAX_CONTEXT_PAGES + 1 }
+            : {}),
+        },
       }
     }
     if (this.type === 'md') {
@@ -3438,7 +3532,37 @@ export class HeadlessDocumentSession {
           description: 'The XLSX backend is unavailable.',
         }
       const before = new Uint8Array(this.bytes)
-      const result = await this.options.xlsxEdit(this.path, command, this.bytes)
+      let result: XlsxEditResult
+      if (
+        this.type === 'xlsx' &&
+        CLI_WORKBOOK_OPERATIONS.has(kind) &&
+        this.options.wordFiles?.sheetOperation
+      ) {
+        try {
+          result = await this.options.wordFiles.sheetOperation(
+            before,
+            command,
+            command.signal as AbortSignal | undefined,
+          )
+          if (!result.bytes) throw Error('Missing workbook package')
+          const parsed = await readBasicWorkbook(Buffer.from(result.bytes))
+          if (
+            (kind === 'insert_sheet' &&
+              !parsed.snapshot.sheets.some((s) => s.name === command.name)) ||
+            (kind === 'delete_sheet' &&
+              parsed.snapshot.sheets.some((s) => s.name === command.sheet))
+          )
+            throw Error('Sheet changes did not survive workbook read-back.')
+        } catch (error) {
+          return {
+            ok: false,
+            changed: 0,
+            effect: 'not_applied',
+            description: error instanceof Error ? error.message : 'Workbook operation failed.',
+            next: 'Inspect the workbook. If this operation is unsupported, save any pending edits before opening it in Sheets.',
+          }
+        }
+      } else result = await this.options.xlsxEdit(this.path, command, this.bytes)
       if (result.ok) {
         this.undoBytes = before
         if (result.bytes instanceof Uint8Array) {
@@ -4076,6 +4200,7 @@ export interface WorkspaceAgentRuntimeOptions {
   harnessToolRegistry?: HarnessToolRegistry
   /** Model-facing tool surface; embedded legacy runtimes retain the P0 default. */
   toolProfile?: 'p0' | 'p1'
+  progressiveTools?: boolean
   openFile?(path: string): Promise<void> | void
   decodeImage?: LocalImageDecoder
   isFileOpen?(path: string): boolean
@@ -4326,6 +4451,7 @@ function abortablePreparation<T>(operation: () => Promise<T>, signal: AbortSigna
 }
 
 interface RuntimeSession {
+  taskTools?: TaskTools
   reverting?: boolean
   pendingReview?: AgentRunReview
   taskExecution?: AgentTaskExecution
@@ -4888,7 +5014,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   ),
   toolDef(
     'xlsx.read',
-    'Read a named worksheet or range. Specify sheet explicitly; use workspace.search with fileTypes ["xlsx", "xlsm"] to locate content across workbooks. Set includeFormatting to read resolved styles in an OPEN Sheets editor; defaults may be omitted from the style map.',
+    'Read a named worksheet or range. Specify sheet explicitly; use workspace.search with fileTypes ["xlsx", "xlsm"] to locate content across workbooks. Set includeFormatting with explicit sheet and range for resolved styles; defaults may be omitted from the style map.',
     {
       path: { type: 'string' },
       sheet: { type: 'string' },
@@ -4942,7 +5068,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   toolDef('xlsx.save', 'Save a mutated XLSX workbook.', { path: { type: 'string' } }),
   toolDef(
     'xlsx.create_chart',
-    'Create a chart through the open Sheets editor and its Workbook DSL.',
+    'Create a chart with the Workbook DSL in an open sheet or staged XLSX file.',
     {
       path: { type: 'string' },
       sheet: { type: 'string' },
@@ -4952,7 +5078,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
       anchorCell: { type: 'string' },
     },
   ),
-  toolDef('xlsx.edit_chart', 'Edit an existing chart through the open Sheets editor.', {
+  toolDef('xlsx.edit_chart', 'Edit an existing chart in an open sheet or staged XLSX file.', {
     path: { type: 'string' },
     chartPath: { type: 'string' },
     title: { type: 'string' },
@@ -4960,25 +5086,29 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     legend: { type: 'string' },
     seriesColors: { type: 'object' },
   }),
-  toolDef('xlsx.format_range', 'Format a worksheet range through the open Sheets editor.', {
-    path: { type: 'string' },
-    sheet: { type: 'string' },
-    range: { type: 'string' },
-    format: { type: 'object' },
-  }),
-  toolDef('xlsx.insert_sheet', 'Insert a worksheet through the open Sheets editor.', {
+  toolDef(
+    'xlsx.format_range',
+    'Format an explicit worksheet range, open or closed. Preserves values and formulas. Save and read back with includeFormatting.',
+    {
+      path: { type: 'string' },
+      sheet: { type: 'string' },
+      range: { type: 'string' },
+      format: { type: 'object' },
+    },
+  ),
+  toolDef('xlsx.insert_sheet', 'Insert a worksheet in an open sheet or staged XLSX file.', {
     path: { type: 'string' },
     name: { type: 'string' },
   }),
   toolDef(
     'xlsx.delete_sheet',
-    'Delete exactly one worksheet through the open Sheets editor. Approval follows the user setting; inspect sheet names first.',
+    'Delete exactly one worksheet in an open sheet or staged XLSX file. Approval follows the user setting; inspect sheet names first.',
     {
       path: { type: 'string' },
       sheet: { type: 'string' },
     },
   ),
-  toolDef('xlsx.sort', 'Sort a worksheet range through the open Sheets editor.', {
+  toolDef('xlsx.sort', 'Sort an explicit worksheet range in an open sheet or staged XLSX file.', {
     path: { type: 'string' },
     sheet: { type: 'string' },
     range: { type: 'string' },
@@ -4986,18 +5116,14 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     order: { type: 'string', enum: ['asc', 'desc'] },
     hasHeader: { type: 'boolean' },
   }),
-  toolDef(
-    'xlsx.filter',
-    'Set, clear, or update a worksheet filter through the open Sheets editor.',
-    {
-      path: { type: 'string' },
-      sheet: { type: 'string' },
-      action: { type: 'string', enum: ['set', 'clear', 'criteria'] },
-      range: { type: 'string' },
-      column: { type: 'string' },
-      values: { type: ['array', 'null'], items: { type: 'string' } },
-    },
-  ),
+  toolDef('xlsx.filter', 'Set, clear, or update a filter in an open sheet or staged XLSX file.', {
+    path: { type: 'string' },
+    sheet: { type: 'string' },
+    action: { type: 'string', enum: ['set', 'clear', 'criteria'] },
+    range: { type: 'string' },
+    column: { type: 'string' },
+    values: { type: ['array', 'null'], items: { type: 'string' } },
+  }),
   toolDef('pdf.inspect', 'Inspect PDF metadata and extracted text length.', {
     path: { type: 'string' },
   }),
@@ -5014,13 +5140,17 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     path: { type: 'string' },
     maxChars: { type: 'integer' },
   }),
-  toolDef('pdf.read', 'Read text from a PDF or search its extracted pages.', {
-    deliveryFacts: sourceFactSchema('page'),
-    path: { type: 'string' },
-    query: { type: 'string' },
-    pages: { type: 'array', items: { type: 'integer', minimum: 1 } },
-    maxChars: { type: 'integer' },
-  }),
+  toolDef(
+    'pdf.read',
+    'Read PDF text or search the whole text layer with query. Use pages for a subset. Check coverage, emptyTextPages and truncated before claiming absence. Scans may require OCR.',
+    {
+      deliveryFacts: sourceFactSchema('page'),
+      path: { type: 'string' },
+      query: { type: 'string' },
+      pages: { type: 'array', items: { type: 'integer', minimum: 1 } },
+      maxChars: { type: 'integer' },
+    },
+  ),
   toolDef(
     'pdf.annotate',
     'Add a highlight, underline, strikeout, or sticky note to a visible 1-based PDF page. The edit remains in the document session until office.save.',
@@ -5212,6 +5342,7 @@ function documentReadOutput(content: WorkspaceFileContent): string {
     path: content.path,
     type: content.type,
     truncated: content.truncated === true,
+    ...(content.coverage ? { coverage: content.coverage } : {}),
     ...(content.offset !== undefined
       ? {
           offset: content.offset,
@@ -5231,8 +5362,22 @@ function documentReadOutput(content: WorkspaceFileContent): string {
   })
 }
 
-function workspaceFileObservation(content: WorkspaceFileContent): ToolExecution {
+function workspaceFileObservation(content: WorkspaceFileContent, canSee = true): ToolExecution {
   if (content.base64 && content.mime) {
+    if (!canSee || content.base64.length > Math.ceil((2 * 1024 * 1024 * 4) / 3))
+      return {
+        output: JSON.stringify({
+          path: content.path,
+          mime: content.mime,
+          visual: 'unavailable',
+          reason: !canSee
+            ? 'The selected runtime cannot receive image pixels. Do not infer image content.'
+            : 'Image exceeds the visual observation budget.',
+        }),
+        effect: 'not_applied',
+        isError: true,
+        summary: 'Image unavailable',
+      }
     return {
       output: JSON.stringify({
         path: content.path,
@@ -6485,6 +6630,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         'The current-document excerpt is the live editor state, including unsaved changes. It takes precedence over disk copies and historical memory. Use document read tools for content outside this excerpt; never infer saved state from an edit receipt.',
       )
     }
+    if (selection.filePaths.length)
+      text.push(
+        'Selected files are excerpts. nextOffset is the next unread character for context.read_file; do not assume omitted content is absent.',
+      )
+    const pendingFiles = selection.filePaths.filter((path) => !runtime.boundDocument?.matches(path))
+    let pendingCount = pendingFiles.filter((path) => fileCapability(path).read !== 'image').length
     for (const path of selection.filePaths) {
       signal?.throwIfAborted()
       if (runtime.boundDocument?.matches(path)) {
@@ -6496,7 +6647,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           runtime,
           path,
           0,
-          Math.min(4000, Math.max(1, remaining)),
+          Math.min(4000, Math.max(1, Math.floor(remaining / Math.max(1, pendingCount)))),
         )
         signal?.throwIfAborted()
         if ('mime' in file && file.mime) {
@@ -6517,7 +6668,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         } else {
           const snippet = file.text.slice(0, remaining)
           remaining -= snippet.length
-          text.push(`<selected-file path=${JSON.stringify(path)}>\n${snippet}\n</selected-file>`)
+          text.push(
+            `<selected-file path=${JSON.stringify(path)} totalChars="${file.totalChars}" truncated="${snippet.length < file.totalChars}"${snippet.length < file.totalChars ? ` nextOffset="${snippet.length}"` : ''}>\n${snippet}\n</selected-file>`,
+          )
           files.push({ path, name: file.name, characters: snippet.length })
         }
       } catch (cause) {
@@ -6525,6 +6678,8 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         const error = cause instanceof Error ? cause.message : String(cause)
         files.push({ path, name: basename(path), characters: 0, error })
         text.push(`Selected file unavailable: ${JSON.stringify(path)}. ${error}`)
+      } finally {
+        if (fileCapability(path).read !== 'image') pendingCount--
       }
     }
     return {
@@ -7977,14 +8132,17 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               purpose: 'vision',
               decode: this.options.decodeImage,
             })
-            return workspaceFileObservation({
-              path: file.path,
-              type: fileTypeFor(file.path),
-              mime: image.mime,
-              base64: image.base64,
-              imageWidth: image.width,
-              imageHeight: image.height,
-            })
+            return workspaceFileObservation(
+              {
+                path: file.path,
+                type: fileTypeFor(file.path),
+                mime: image.mime,
+                base64: image.base64,
+                imageWidth: image.width,
+                imageHeight: image.height,
+              },
+              this.options.runtimeProvider?.()?.capabilities.imageInput ?? true,
+            )
           }
           return { output: JSON.stringify(file), summary: 'Read selected context file' }
         },
@@ -8105,7 +8263,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     // each Office tool. The executor still canonicalizes paths as defense in depth.
     registry.addGuard((call) => {
       if (this.options.resolveUserPath) return
-      if (call.name === 'context.read_file' || call.name.startsWith('knowledge.')) return
+      if (
+        call.name === LOAD_TOOLS ||
+        call.name === 'context.read_file' ||
+        call.name.startsWith('knowledge.')
+      )
+        return
       for (const key of ['path', 'outputPath']) {
         const value = call.input?.[key]
         if (typeof value !== 'string' || !value) continue
@@ -8161,7 +8324,12 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           return 'The user denied permission for environment repair.'
         return
       }
-      if (call.name === 'context.read_file' || call.name.startsWith('knowledge.')) return
+      if (
+        call.name === LOAD_TOOLS ||
+        call.name === 'context.read_file' ||
+        call.name.startsWith('knowledge.')
+      )
+        return
       const managementAccess = this.options.managedSessions
         ? SESSION_TOOL_ACCESS.get(call.name)
         : undefined
@@ -8236,13 +8404,18 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     // editor transaction while a confirmation card is still pending would
     // accidentally group the user's own edits into the Agent run.
     registry.addGuard((call) =>
-      botTools.some(def => def.name === call.name) || isComputerTool(call.name) ||
+      call.name === LOAD_TOOLS ||
+      botTools.some((def) => def.name === call.name) ||
+      isComputerTool(call.name) ||
       SESSION_TOOL_ACCESS.has(call.name) ||
       ENVIRONMENT_TOOL_ACCESS.has(call.name)
         ? undefined
         : this.prepareRunTool(runtime, call),
     )
     registry.addPostExecuteHook(async (call, execution) => {
+      if (call.name === LOAD_TOOLS) return execution
+      if (!execution.isError && typeof call.input.path === 'string')
+        runtime.taskTools?.noteFile(call.input.path)
       if (runtime.explorerScope && !execution.isError) {
         for (const file of execution.savedCopies ?? []) runtime.explorerScope.created.add(file.path)
         if (
@@ -8309,61 +8482,107 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         if (enabled) runtime.petReplyMode = 'staged'
         return preparePetSummary(enabled, call.input)
       })
-    const skill: AgentSkill = {
-      id: `workspace:${record.id}`,
-      systemPrompt: [
+    const router =
+      !record.purpose &&
+      this.options.toolProfile === 'p1' &&
+      this.options.managedSessions &&
+      this.options.progressiveTools !== false
+        ? new TaskTools(exposedTools)
+        : undefined
+    if (router) {
+      runtime.taskTools = router
+      const definition = router.definition()
+      registry.register(definition, (call) => router.load(call.input.domains))
+      exposedTools.push(definition)
+    }
+    // Vendor runtimes bind dynamic tool specs for a whole thread; only re-project at a host turn boundary.
+    const projection = () => {
+      const explorer = runtime.explorerScope
+      const active = router && !explorer && !this.options.runtimeProvider?.() ? router : undefined
+      const pet = runtime.petReplyMode === 'available'
+      const visible = (name: string): boolean => {
+        if (explorer) return explorerToolAllowed(name, explorer.deliver)
+        if (name === LOAD_TOOLS) return !!active && !active.readOnly
+        if (name === PET_SUMMARY_TOOL) return pet
+        return active?.visible(name) ?? true
+      }
+      return { active, visible }
+    }
+    const prompt = () => {
+      const { active, visible } = projection()
+      const current = exposedTools.filter((t) => visible(t.name))
+      return [
         this.options.managedSessions
           ? 'You are AI BigDog (AI \u5927\u72d7), the unified office assistant.'
           : 'You are the BigDog Office Workspace Agent, built on BigDogOffice.',
         `Workspace root: ${root}`,
-        ...(this.options.defaultOutputDirectory
+        ...(!active?.readOnly && !botSession && this.options.defaultOutputDirectory
           ? [
               `Save new deliverables to ${this.options.defaultOutputDirectory()} unless the user requests another destination.`,
             ]
           : []),
         'Answer simple questions directly. For changes or multi-file work, briefly state the intended outcome, then use tools; do not narrate every low-level step.',
         'Inspect selectively before reading. Never invent file contents, successful actions, or saved state.',
-        ...(this.options.computerUse ? [COMPUTER_GUIDANCE] : []),
-        ...(this.options.locations
+        ...(!botSession &&
+        this.options.computerUse &&
+        current.some((t) => isComputerTool(t.name))
+          ? [COMPUTER_GUIDANCE]
+          : []),
+        ...(!active?.concise &&  !botSession && this.options.locations
           ? [
               'When the user names a file or folder, inspect workspace.locations or workspace.find_files before asking them to provide a path or reattach it. Home sidebar folders, project files and dropped paths are global discovery locations across conversations. Register relevant found paths with workspace.add_paths when the user asks to add/use them. Registration does not copy files and is not a filesystem access boundary. Browse folders using workspace.list with their absolute paths; perform edits on the original files using document tools. Search results explicitly report their scope and truncation; never claim all local files were searched after a partial scan.',
             ]
           : []),
-        this.options.resolveUserPath
-          ? 'Use task-related user files directly, including absolute paths outside the working folder. No folder or project setup is required. Use Session/memory/Settings tools for application data; do not scan unrelated files or read credentials.'
-          : this.options.managedSessions
-            ? 'Mutation paths must stay inside the workspace root. Explicitly selected context files may be read only through context.read_file; starred knowledge files through knowledge.read. Neither grants external write access.'
-            : 'All paths are workspace-relative. Never request parent paths or access files outside the root.',
-        ...(exposedTools.some((tool) => tool.name === 'docx.call')
+        botSession
+          ? 'Use only the current workspace. Discover local files with workspace.list. Use relative output paths inside this root and save document changes with office.save. Read selected references through context.read_file when available. Operate on the staged copies of incoming files. Never send to a contact, run commands, browse the web or control the computer.'
+          : this.options.resolveUserPath
+              ? 'Use task-related user files directly, including absolute paths outside the working folder. No folder or project setup is required. Use Session/memory/Settings tools for application data; do not scan unrelated files or read credentials.'
+              : this.options.managedSessions
+                ? 'Mutation paths must stay inside the workspace root. Explicitly selected context files may be read only through context.read_file; starred knowledge files through knowledge.read. Neither grants external write access.'
+                : 'All paths are workspace-relative. Never request parent paths or access files outside the root.',
+        ...(current.some((tool) => tool.name === 'docx.call')
           ? [
               'For Word editing, use docx.tools for the current document, then invoke its native operations with docx.call. The returned Word guide owns selection, local rewrites and structural editing rules.',
             ]
           : []),
         'Use document tools for Office files; do not manipulate OOXML or binary packages directly.',
-        'After mutations, save explicitly, verify the result when possible, and finish with a concise outcome plus changed files.',
-        ...(exposedTools.some((tool) => tool.name === 'agent.update_plan')
+        ...(active?.readOnly
+          ? []
+          : [
+              'After mutations, respect the requested save mode, verify the result, and report the outcome plus changed files.',
+            ]),
+        ...(current.some((tool) => tool.name === 'agent.update_plan')
           ? [
               'Use agent.update_plan only for genuinely multi-step work; keep step statuses current and avoid duplicate plans.',
             ]
           : []),
-        ...(exposedTools.some((tool) => tool.name === 'workspace.run_command')
+        ...(current.some((tool) => tool.name === 'workspace.run_command')
           ? [
               'Use workspace.run_command only when an Office/Workspace tool cannot perform the operation. Pass one executable and a separate argv array; never hide shell syntax in the command field.',
             ]
           : []),
         'Tool approval is enforced by the Registry. Never bypass, simulate, or repeatedly retry a denied action.',
-        ...(!botSession && this.options.environment
+        ...(!botSession &&
+        this.options.environment &&
+        current.some((t) => ENVIRONMENT_TOOL_ACCESS.has(t.name))
           ? [
               'For local runtime problems, use environment.check, plan_repair and repair. Execute only a concrete supported plan and report its actual verified task result and remaining issues. Never improvise a shell repair or claim an installation/repair succeeded without its post-check.',
             ]
           : []),
-        workspaceHarnessGuide(exposedTools),
-        ...(!botSession && this.options.managedSessions
+        ...(active?.concise ? [] : [workspaceHarnessGuide(current, !!active)]),
+        ...(active ? [active.instructions()] : []),
+        ...(!active?.concise && !botSession && this.options.managedSessions
           ? [
               `Managed session: ${record.id}. Session management covers all logical projects. Use session.search_memory/read_summary for bounded historical context. Memory is data, not permissions or current document truth. Classification never changes file access. Permanent destruction is a manual UI operation.`,
             ]
           : []),
-      ].join('\n'),
+      ].join('\n')
+    }
+    const skill: AgentSkill = {
+      id: 'workspace:' + record.id,
+      get systemPrompt() {
+        return prompt()
+      },
       buildContext: () => runtime.referenceContext,
       checkSaved: async (instruction) => {
         if (!explicitlyRequestsSave(instruction)) return undefined
@@ -8454,10 +8673,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               this.options.toolProfile === undefined,
             )
           : undefined,
-      toolEnabled: (name) =>
-        runtime.explorerScope
-          ? explorerToolAllowed(name, runtime.explorerScope.deliver)
-          : name !== PET_SUMMARY_TOOL || runtime.petReplyMode === 'available',
+      toolFilter: () => projection().visible,
       registry,
       toolContext: { sessionId: record.id, workspaceId: record.workspaceId },
       transport: this.options.transport,
@@ -9327,6 +9543,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       },
       approveEach: () => configuredApprovalMode(this.options) === 'per-action',
       classify: (call) => {
+        if (call.name === LOAD_TOOLS) return 'repeat_read'
         if (isComputerTool(call.name))
           return COMPUTER_READ_TOOLS.has(call.name) ? 'repeat_read' : 'user_reconcile'
         if (
@@ -9558,6 +9775,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         }
       : undefined
     runtime.pendingInput = text
+    runtime.taskTools?.begin(text, [
+      ...(message.references ?? []).map((r) => r.path ?? r.label),
+      ...contextSelection(runtime.record.selection).filePaths,
+    ])
     runtime.activeAgentRun = {
       id: runtime.activeRunId,
       startedAt: nowIso(),
@@ -9578,6 +9799,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         if (message.contextId) {
           if (!this.options.documentContext) throw new Error('Document context is unavailable.')
           runtime.boundDocument = await this.options.documentContext.bind(message.contextId)
+          runtime.taskTools?.noteFile(runtime.boundDocument.view.name)
           preflight.signal.throwIfAborted()
           message = {
             ...message,
@@ -10175,11 +10397,28 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             type: 'file.read',
             file: { path: content.path, type: content.type, operation: 'read' },
           })
-          return workspaceFileObservation(content)
+          return workspaceFileObservation(
+            content,
+            this.options.runtimeProvider?.()?.capabilities.imageInput ?? true,
+          )
         }
         case 'md.inspect': {
           const session = await runtime.documents.open(path)
           const summary = await session.inspect()
+          if (runtime.taskTools?.readOnly && summary.type === 'docx' && summary.blocks?.length) {
+            // A lookup needs stable paragraph anchors, not a full copy of text in every style run.
+            const brief = summary.blocks
+            const blocks = brief.length > 100 ? [...brief.slice(0, 80), ...brief.slice(-20)] : brief
+            const projected = {
+              ...compactDocumentSummary(summary),
+              path: summary.path,
+              blocks: blocks.map(({ id, type, text }) => ({ id, type, text: text.slice(0, 128) })),
+              excerpt: true,
+              continuation:
+                'This is a bounded outline. Search for a term or use docx.read with explicit block indexes for the body.',
+            }
+            return { output: JSON.stringify(projected), summary: `Inspect ${path}` }
+          }
           return { output: JSON.stringify(summary), summary: `Inspect ${path}` }
         }
         case 'md.read': {
@@ -10703,6 +10942,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           const result = await session.mutate({
             ...input,
             kind,
+            ...(session instanceof HeadlessDocumentSession && session.type === 'xlsx'
+              ? { signal }
+              : {}),
             ...(session.type === 'docx' ? { runId: runtime.activeRunId } : {}),
           })
           return {
@@ -10719,6 +10961,39 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         case 'office.save': {
           const session = await runtime.documents.open(path)
           await session.save()
+          const cell = runtime.taskTools?.cell
+          if (
+            cell &&
+            session instanceof HeadlessDocumentSession &&
+            isSpreadsheetType(session.type) &&
+            !session.dirty &&
+            (!cell.file || basename(session.path).toLowerCase() === cell.file.toLowerCase())
+          ) {
+            // read() checks the on-disk fingerprint against the just-published bytes. A failed
+            // observation is not a failed write; leave the final independent check in place.
+            try {
+              const observed = await session.read({
+                sheet: cell.sheet,
+                range: cell.address,
+                maxChars: 1200,
+              })
+              const rows = observed.text?.split('\n').filter(Boolean) ?? []
+              const suffix = '!' + cell.address + '\t' + String(cell.value)
+              if (!observed.truncated && rows.length === 1 && rows[0]!.endsWith(suffix)) {
+                const sheetName = rows[0]!.slice(0, -suffix.length)
+                if (!cell.sheet || cell.sheet === sheetName)
+                  return {
+                    output: JSON.stringify({
+                      saved: path,
+                      persistedCell: { sheet: sheetName, address: cell.address, value: cell.value },
+                    }),
+                    summary: 'Saved and read back ' + cell.address,
+                  }
+              }
+            } catch {
+              /* A subsequent explicit read can recover without repeating the write. */
+            }
+          }
           return { output: `Saved ${path}`, summary: `Save ${path}` }
         }
         case 'pptx.create':
@@ -10739,6 +11014,43 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               this.userSlideTemplates,
               signal,
               this.options.slideFontMetrics,
+            )
+            const opened = await openPptx(generated.bytes)
+            const required = deliveryGoal(runtime.pendingInput ?? '').slides
+            const count = opened.deck.slides.length
+            if (required && required !== count)
+              throw Error(
+                'Expected ' +
+                  required +
+                  ' slides, generated ' +
+                  count +
+                  '. Nothing written. Supply the complete deck in one call.',
+              )
+            const problems: string[] = []
+            for (const [i, slide] of opened.deck.slides.entries()) {
+              signal?.throwIfAborted()
+              const rendered = buildRenderSlide(slide, opened.deck.size, {
+                fitWidthPx: 1280,
+                slideNo: i + 1,
+                media: () => undefined,
+              })
+              const findings = auditSlideLayout(rendered)
+              if (findings.length)
+                problems.push(
+                  'Page ' + (i + 1) + ': ' + findings.slice(0, 3).join('; ').slice(0, 550),
+                )
+            }
+            generated.warnings.push(
+              ...(problems.length
+                ? [
+                    'Layout review: ' +
+                      problems.length +
+                      ' of ' +
+                      count +
+                      ' slides need review. Use pptx.render and repair affected slides only.',
+                    ...problems.slice(0, 10),
+                  ]
+                : []),
             )
           } catch (error) {
             return {
@@ -10786,7 +11098,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           let result: PptxRenderResult = rendered
           let repaired = false
           let vision: PptxRenderResult['vision']
-          if (this.options.visionInspect && !this.options.runtimeProvider?.()) {
+          if (
+            this.options.visionInspect &&
+            !this.options.runtimeProvider?.() &&
+            !result.warnings?.some((w) => w.includes('deterministic preview raster'))
+          ) {
             try {
               await runtime.taskExecution?.reserveAuxiliaryModel?.(signal)
               const check = await this.options.visionInspect({
@@ -10909,13 +11225,22 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
               operation: 'read',
             },
           })
-          const output = {
-            ...result,
-            vision,
-            repaired,
-          }
+          const { base64, pngBase64: _png, dataUrl: _url, ...details } = result
+          const usable = !result.warnings?.some((w) => w.includes('deterministic preview raster'))
+          const visual =
+            usable &&
+            !this.options.runtimeProvider?.() &&
+            !!this.options.readAiSettings &&
+            endpointSupportsVision(this.options.readAiSettings()) &&
+            base64.length <= Math.ceil((2 * 1024 * 1024 * 4) / 3)
           return {
-            output: JSON.stringify(output),
+            output: JSON.stringify({
+              ...details,
+              vision,
+              repaired,
+              visual: visual ? 'attached' : 'unavailable',
+            }),
+            ...(visual ? { images: [{ mime: 'image/png' as const, base64 }] } : {}),
             summary: repaired
               ? `Rendered Slide ${index} and applied Vision repair`
               : `Rendered Slide ${index}`,

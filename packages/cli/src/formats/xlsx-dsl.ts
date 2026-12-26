@@ -12,16 +12,8 @@ import type {
   WorkbookSnapshot,
   WorksheetState,
 } from '@genoffice/xlsx-gateway/domain/workbook.types'
-import type {
-  CellFormatPatch,
-  FillPatch,
-  StyleColorInput,
-} from '@genoffice/xlsx-gateway/domain/workbook-dsl'
-import {
-  normalizeStyleColor,
-  type FillSpec,
-  type StyleColor,
-} from '@genoffice/xlsx-gateway/domain/style-color'
+import { normalizeOoxmlPartPrefix } from '@genoffice/xlsx-gateway/gateway/xlsx-namespace'
+import { patchToStyleEdit } from '@genoffice/xlsx-gateway/gateway/format-range'
 import {
   readBasicWorkbook,
   type CellEdit,
@@ -56,6 +48,8 @@ const OP_REJECTED: ErrorHints = {
   reason: 'op_rejected',
   suggestion: 'fix the op against `bigdogoffice guide sheets`, then resend the whole batch',
 }
+export { patchToStyleEdit }
+
 /** Pins a rejection to one op so a non-atomic `sheet apply` can drop that op and rerun the rest. */
 function pinned(
   index: number,
@@ -835,8 +829,12 @@ interface WorkbookMeta extends WorkbookFileState {
  */
 async function readWorkbookMeta(source: Buffer): Promise<WorkbookMeta> {
   const zip = await loadUserZip(source)
-  const workbook = (await zip.file('xl/workbook.xml')?.async('string')) ?? ''
-  const rels = (await zip.file('xl/_rels/workbook.xml.rels')?.async('string')) ?? ''
+  const workbook = normalizeOoxmlPartPrefix(
+    (await zip.file('xl/workbook.xml')?.async('string')) ?? '',
+  )
+  const rels = normalizeOoxmlPartPrefix(
+    (await zip.file('xl/_rels/workbook.xml.rels')?.async('string')) ?? '',
+  )
   const targets = new Map(
     parseRelationships(rels)
       .filter((r) => r.id !== undefined && !r.external)
@@ -851,7 +849,7 @@ async function readWorkbookMeta(source: Buffer): Promise<WorkbookMeta> {
   const states = new Map<string, SheetFileState>()
   for (const sheet of sheets) {
     if (!sheet.path) continue
-    const xml = await zip.file(sheet.path)?.async('string')
+    const xml = normalizeOoxmlPartPrefix((await zip.file(sheet.path)?.async('string')) ?? '')
     if (!xml) continue
     const refs = [...xml.matchAll(/<mergeCell\b[^>]*\bref="([^"]+)"/g)].map((m) => m[1]!)
     if (refs.length) merges.set(sheet.name, refs)
@@ -1064,43 +1062,6 @@ function buildSheetPlan(
   }
 }
 
-/** DSL format patch → the gateway's style delta (the app does this via Univer's style model). */
-export function patchToStyleEdit(p: CellFormatPatch): WorkbookStyleEdit {
-  const out: Record<string, unknown> = {}
-  for (const k of ['bold', 'italic', 'underline', 'strikethrough', 'wrapText'] as const) {
-    if (p[k] !== undefined) out[k] = p[k] ?? false
-  }
-  if (p.fontFamily) out.fontFamily = p.fontFamily
-  if (typeof p.fontSize === 'number') out.fontSize = p.fontSize
-  if (p.fontColor !== undefined) out.fontColor = styleColor(p.fontColor)
-  if (p.fill !== undefined) out.fill = p.fill === null ? null : fillSpec(p.fill)
-  else if (p.fillColor !== undefined) out.fillColor = styleColor(p.fillColor)
-  if (p.numberFormat !== undefined) out.numberFormat = p.numberFormat ?? 'General'
-  if (p.horizontalAlign) out.horizontalAlignment = p.horizontalAlign
-  if (p.verticalAlign) out.verticalAlignment = p.verticalAlign
-  if (p.indent !== undefined) out.indent = p.indent ?? 0
-  if (p.textRotation !== undefined) {
-    const r = p.textRotation
-    // DSL: -90 (clockwise) … 90 (counterclockwise) or 'vertical'; OOXML: 0-90 ccw, 91-180 = clockwise + 90, 255 stacked
-    out.textRotation = r === null ? 0 : r === 'vertical' ? 255 : r >= 0 ? r : 90 - r
-  }
-  if (p.border) {
-    const edge =
-      p.border.type === 'none'
-        ? null
-        : {
-            style: 'thin' as const,
-            ...(p.border.color ? { color: normalizeStyleColor(p.border.color) } : {}),
-          }
-    const sides =
-      p.border.type === 'all' || p.border.type === 'none'
-        ? ['Top', 'Bottom', 'Left', 'Right']
-        : [p.border.type[0]!.toUpperCase() + p.border.type.slice(1)]
-    for (const side of sides) out[`border${side}`] = edge
-  }
-  return out as WorkbookStyleEdit
-}
-
 // fill and fillColor share one xf slot and the stylesheet prefers fill, so a later
 // patch must evict the other key instead of sitting beside it
 function mergeStyleEdits(base: WorkbookStyleEdit, patch: WorkbookStyleEdit): WorkbookStyleEdit {
@@ -1108,29 +1069,6 @@ function mergeStyleEdits(base: WorkbookStyleEdit, patch: WorkbookStyleEdit): Wor
   if (patch.fill !== undefined) delete merged.fillColor
   else if (patch.fillColor !== undefined) delete merged.fill
   return merged
-}
-
-function styleColor(color: StyleColorInput | null): StyleColor | null {
-  return color === null ? null : normalizeStyleColor(color)
-}
-
-function fillSpec(fill: FillPatch): FillSpec {
-  if ('gradient' in fill) {
-    return {
-      gradient: {
-        ...fill.gradient,
-        stops: fill.gradient.stops.map((stop) => ({
-          position: stop.position,
-          color: normalizeStyleColor(stop.color),
-        })),
-      },
-    }
-  }
-  return {
-    pattern: fill.pattern,
-    fg: normalizeStyleColor(fill.fg),
-    ...(fill.bg === undefined ? {} : { bg: normalizeStyleColor(fill.bg) }),
-  }
 }
 
 function describeError(err: unknown): string {
