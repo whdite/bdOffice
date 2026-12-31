@@ -1,3 +1,4 @@
+import { bundledCliVersionFor } from './cli-version.mjs'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { app, clipboard, dialog, ipcMain, type BrowserWindow } from 'electron'
@@ -65,6 +66,7 @@ export interface IntegrationsDeps {
   skillPath: string
   /** packages/cli/package.json (its version is the CLI version) */
   cliPackageJson: string
+  packagedAppVersion?: string
   /** skills/recommended (repo dir in dev, Resources/cli/skills/recommended packaged) */
   recommendedSkillsDir: string
 }
@@ -139,7 +141,7 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
         launcherDir: deps.cliDir,
         discovery: discovery(),
         ephemeral: app.isPackaged && isEphemeralInstall(process.resourcesPath, process.env),
-        version: cliVersion(deps.cliPackageJson),
+        version: cliVersion(deps.cliPackageJson, deps.packagedAppVersion),
       },
       profiles: featuredProfiles(skill, l, process.env, deps.cliDir),
       mcpLaunch: bundledMcpLaunch(deps.cliDir),
@@ -391,9 +393,11 @@ export function registerIntegrationsIpc(deps: IntegrationsDeps): void {
   )
 }
 
-function cliVersion(packageJson: string): string {
+function cliVersion(packageJson: string, appVersion?: string): string {
   try {
-    return String(JSON.parse(readFileSync(packageJson, 'utf-8')).version ?? '')
+    return (
+      bundledCliVersionFor(JSON.parse(readFileSync(packageJson, 'utf-8')).version, appVersion) ?? ''
+    )
   } catch {
     return ''
   }

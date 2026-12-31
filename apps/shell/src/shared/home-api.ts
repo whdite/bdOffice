@@ -1,3 +1,4 @@
+import type { OfficePerformanceMode } from '@genoffice/office-core'
 import type { TelemetryStatus } from './telemetry-protocol'
 import type {
   AiChatResponse,
@@ -464,6 +465,9 @@ export interface HomeApi {
   /** persist that ceiling; the editors take it at once */
   setCsvImportLimit(mb: number): Promise<void>
   /** whether long-idle background tabs release their renderer once many are open (default on) */
+  isMemorySaverActive?(): Promise<boolean>
+  getPerformanceMode?(): Promise<OfficePerformanceMode>
+  setPerformanceMode?(mode: OfficePerformanceMode): Promise<void>
   getTabSleepEnabled(): Promise<boolean>
   setTabSleepEnabled(on: boolean): Promise<void>
   /** whether the documents open at the last close reopen at launch (default off) */
@@ -774,6 +778,9 @@ export const HOME_CHANNELS = {
   setAutoSaveDefault: 'home:set-auto-save-default',
   getCsvImportLimit: 'home:get-csv-import-limit',
   setCsvImportLimit: 'home:set-csv-import-limit',
+  isMemorySaverActive: 'home:is-memory-saver-active',
+  getPerformanceMode: 'home:get-performance-mode',
+  setPerformanceMode: 'home:set-performance-mode',
   getTabSleepEnabled: 'home:get-tab-sleep-enabled',
   setTabSleepEnabled: 'home:set-tab-sleep-enabled',
   getStayOnHome: 'home:get-stay-on-home',

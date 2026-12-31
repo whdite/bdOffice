@@ -3189,6 +3189,67 @@ textarea:focus {
   font-size: 12px;
 }
 
+.chart-format-pane.scatter-trend-panel {
+  right: auto;
+  bottom: auto;
+  width: min(270px, calc(100vw - 12px));
+  padding: 9px 10px;
+  gap: 6px;
+}
+
+.scatter-trend-panel .scatter-trend-editor > strong {
+  display: none;
+}
+
+.scatter-trend-panel .scatter-trend-editor {
+  border-top: none;
+  padding-top: 0;
+}
+
+/* Regression controls stay inside the chart pane and use its theme. */
+.chart-format-pane .scatter-trend-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  padding: 7px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+}
+
+.scatter-trend-editor output {
+  display: block;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
+.scatter-trend-editor button {
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: inherit;
+  cursor: pointer;
+}
+
+.scatter-trend-editor button:hover {
+  border-color: var(--excel-green);
+}
+
+.scatter-trend-editor button.scatter-trend-add {
+  background: var(--excel-green);
+  color: white;
+  border-color: transparent;
+}
+
+.scatter-trend-editor [role='alert'],
+.scatter-trend-editor [role='status'] {
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 .chart-format-pane input[type='range'] {
   width: 110px;
 }

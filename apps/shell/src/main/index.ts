@@ -1,3 +1,12 @@
+import {
+  OfficeCore,
+  coreMode,
+  installDesktopCore,
+  isOfficePerformanceMode,
+  officeResources,
+  officePerformanceMode,
+  setOfficePerformanceMode,
+} from '@genoffice/office-core'
 import {publishSaveWitness as publishCopyWitness, witnessBytes as copyWitness} from '@genoffice/electron-utils/save-witness'
 import {WORKFLOW_CALL,WORKFLOW_STOP,officeWorkflow,workflowFailure} from '../shared/office-tools'
 import {runOfficeWorkflow,type WorkflowHost} from '@genoffice/pipelines/office/workflow'
@@ -30,6 +39,7 @@ import { TaskStore } from './agent-tasks/store'
 import { ModelUsageStore } from './model-usage'
 import { setModelUsageRecorder } from '@genoffice/ai-provider'
 import { EnvironmentService } from './environment/service'
+import { probeBundledCli } from './environment/cli-health'
 import { LocalEnvironmentAdapter } from './environment/local-adapter'
 import { registerEnvironmentIpc } from './environment/ipc'
 import { ComputerUseService, IsolatedCuaClient } from '@bigdogoffice/computer-use'
@@ -650,6 +660,27 @@ const SIDECAR_BIN = app.isPackaged
       process.platform === 'win32' ? 'bigdogoffice-xlsx-sidecar.exe' : SIDECAR_EXE,
     )
   : join(APPS_ROOT, 'sheets', 'native', 'xlsx-engine', 'target', 'release', SIDECAR_EXE)
+
+// Share the distributed executable, never the live workbook process. Only
+// bounded outcome codes are logged, at most once per category on this boot.
+const coreDiagnostics = new Set<string>()
+const stopOfficeCore = installDesktopCore(
+  new OfficeCore({
+    executable: SIDECAR_BIN,
+    mode: coreMode(),
+    onDiagnostic(event) {
+      const code = [
+        event.kind,
+        event.kind === 'policy' ? event.rule : event.format,
+        event.code,
+      ].join('.')
+      if (coreDiagnostics.has(code)) return
+      coreDiagnostics.add(code)
+      console.warn('[office-core]', code)
+    },
+  }),
+)
+app.once('quit', stopOfficeCore)
 
 configureDocsRuntime({
   preloadPath: join(DOCS_OUT, 'preload', 'index.js'),
@@ -4562,6 +4593,12 @@ async function rebuildOwnedSearchIndex(): Promise<void> {
   indexer.refresh()
 }
 
+function bundledCliPackageJson(): string {
+  return app.isPackaged
+    ? join(process.resourcesPath, 'cli', 'package.json')
+    : join(APPS_ROOT, '..', 'packages', 'cli', 'package.json')
+}
+
 function getEnvironmentService(): EnvironmentService {
   if (environmentService) return environmentService
   const profile = app.getPath('userData')
@@ -4595,17 +4632,12 @@ function getEnvironmentService(): EnvironmentService {
       .filter(([, url]) => !url)
       .map(([path]) => join(path!, 'renderer', 'index.html')),
     connection: () => connectionSetupService.inspect(),
-    probeCli: async () => {
-      const result = await bundledCliRunner().run(['--version'], { timeoutMs: 10_000 })
-      const packageFile = app.isPackaged
-        ? join(process.resourcesPath, 'cli', 'package.json')
-        : join(APPS_ROOT, '..', 'packages', 'cli', 'package.json')
-      const expected = (JSON.parse(readFileSync(packageFile, 'utf8')) as { version?: unknown })
-        .version
-      const versions: string[] =
-        result.stdout.match(/\b\d+\.\d+\.\d+(?:[-+][0-9a-zA-Z.-]+)?\b/g) ?? []
-      return result.code === 0 && typeof expected === 'string' && versions.includes(expected)
-    },
+    probeCli: () =>
+      probeBundledCli(
+        layout,
+        bundledCliPackageJson(),
+        app.isPackaged ? app.getVersion() : undefined,
+      ),
     probeNative: probeNativeEnvironment,
     index: async () => {
       const file = join(profile, 'file-index.db')
@@ -5581,6 +5613,14 @@ function createShellWindow(): void {
                 : tm('untitledSheet'),
     // the tab strip is interface chrome, so its height follows the scale
     () => currentUiScale,
+    undefined,
+    undefined,
+    (wc) =>
+      isPendingOpen(wc.id) ||
+      activeFileWorkflows.has(wc) ||
+      !!editorJobs.get(wc)?.jobs.hasPendingWork ||
+      !!assistantTaskService?.hasRunningTasks ||
+      !!workspaceAgentRuntime?.hasRunningSessions,
   )
   tabManager = manager
   manager.setClosedListener((closed) => recentlyClosed.push(closed))
@@ -7280,6 +7320,15 @@ function registerHomeIpc(): void {
     setDelimitedImportLimit(mb * 1024 * 1024)
   })
 
+  ipcMain.handle(HOME_CHANNELS.isMemorySaverActive, () => officeResources().economy)
+  ipcMain.handle(HOME_CHANNELS.getPerformanceMode, () => officePerformanceMode())
+  ipcMain.handle(HOME_CHANNELS.setPerformanceMode, (event, mode: unknown) => {
+    if (event.sender !== shellWindow?.webContents || !isOfficePerformanceMode(mode))
+      throw new Error('Invalid performance mode request.')
+    writeAppSettings(APP_SETTINGS_PATH(), { performanceMode: mode })
+    setOfficePerformanceMode(mode)
+    tabManager?.performanceModeChanged()
+  })
   ipcMain.handle(HOME_CHANNELS.getTabSleepEnabled, () => tabSleepEnabled())
   ipcMain.handle(HOME_CHANNELS.setTabSleepEnabled, (_event, on: unknown) => {
     if (typeof on !== 'boolean') return
@@ -10083,9 +10132,8 @@ registerIntegrationsIpc({
   skillPath: app.isPackaged
     ? join(process.resourcesPath, 'cli', 'skills', 'bigdogoffice', 'SKILL.md')
     : join(APPS_ROOT, '..', 'skills', 'bigdogoffice', 'SKILL.md'),
-  cliPackageJson: app.isPackaged
-    ? join(process.resourcesPath, 'cli', 'package.json')
-    : join(APPS_ROOT, '..', 'packages', 'cli', 'package.json'),
+  cliPackageJson: bundledCliPackageJson(),
+  ...(app.isPackaged ? { packagedAppVersion: app.getVersion() } : {}),
   recommendedSkillsDir,
 })
 registerTabsIpc()
@@ -10253,6 +10301,7 @@ async function runHeadlessExportEntry(
 app.whenReady().then(async () => {
   // the editors take the ceiling before anything can be opened: the headless
   // export opens documents too
+  setOfficePerformanceMode(readAppSettings(APP_SETTINGS_PATH()).performanceMode)
   setDelimitedImportLimit(currentCsvImportLimitMb() * 1024 * 1024)
   installRendererProtocol({
     docs: join(DOCS_OUT, 'renderer'),

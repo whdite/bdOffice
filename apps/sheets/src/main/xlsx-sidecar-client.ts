@@ -1,3 +1,4 @@
+import { officeResources } from '@genoffice/office-core'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { createInterface, type Interface } from 'node:readline'
 
@@ -84,6 +85,7 @@ export class XlsxSidecarClient {
       path,
       locale,
       ...(progressive ? { progressive } : {}),
+      ...(officeResources().economy ? { memorySaver: true } : {}),
       ...(shortDateFormat === undefined ? {} : { shortDateFormat }),
     })
   }

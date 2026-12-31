@@ -9,19 +9,34 @@ export function useVisibleThumbs(
   rootRef: RefObject<HTMLElement | null>,
   itemSelector: string,
   deps: readonly unknown[],
-  initial = 24,
+  initial = 12,
+  // Percentage margins are relative to the viewport width even vertically.
+  // A widescreen projector could keep several hundred invisible canvases alive.
+  margin = '240px 0px',
 ): ReadonlySet<number> {
   const [visible, setVisible] = useState<ReadonlySet<number>>(
     () => new Set(Array.from({ length: initial }, (_, i) => i)),
   )
   useEffect(() => {
     const root = rootRef.current
-    if (!root || typeof IntersectionObserver === 'undefined') return
+    if (!root) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(
+        new Set(
+          Array.from(root.querySelectorAll<HTMLElement>(itemSelector), (el) =>
+            Number(el.dataset.index),
+          ).filter(Number.isFinite),
+        ),
+      )
+      return
+    }
     // The first callback after (re)observing reports every item, so it rebuilds the set from
     // scratch instead of inheriting indices from a previous DOM (collapsed section, other deck)
     let fresh = true
+    let alive = true
     const io = new IntersectionObserver(
       (entries) => {
+        if (!alive) return
         setVisible((prev) => {
           const next = fresh ? new Set<number>() : new Set(prev)
           fresh = false
@@ -34,10 +49,13 @@ export function useVisibleThumbs(
           return next
         })
       },
-      { root, rootMargin: '150% 0px' },
+      { root, rootMargin: margin },
     )
     for (const el of root.querySelectorAll(itemSelector)) io.observe(el)
-    return () => io.disconnect()
+    return () => {
+      alive = false
+      io.disconnect()
+    }
   }, deps)
   return visible
 }

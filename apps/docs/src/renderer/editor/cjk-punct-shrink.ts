@@ -11,6 +11,7 @@ import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view'
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model'
 import { SettledParagraphCache, noteFloatTransaction } from './settled-measure'
 import { sameLine } from './justify-shrink'
+import { pageGapKey } from './pagination-gap-key'
 import { watchPixelRatio } from '../pixel-ratio'
 import {
   ANY_STANDARD_LINE_END,
@@ -561,7 +562,14 @@ function charAdvancePx(font: string, ch: string): number {
 
 class CjkPunctShrinkView {
   private lastSig = ''
-  private results = new SettledParagraphCache<MeasuredShrink[]>(shiftShrinks, (r) => r.length === 0)
+  private results = new SettledParagraphCache<MeasuredShrink[]>(
+    shiftShrinks,
+    (r) => r.length === 0,
+    // A full negative advance is safe only after confirming the stop stayed
+    // at a line end. The last pass of an oscillating paragraph cannot prove
+    // that. Keep bounded compression, never cache a speculative zero width.
+    (r) => r.filter((entry) => !entry.hang),
+  )
   private seenSigs = new Set<string>()
   /** per paragraph: the offsets of the line-start brackets trimmed last pass, and of those pinned */
   private trimmed = new WeakMap<ProseMirrorNode, Set<number>>()
@@ -571,11 +579,13 @@ class CjkPunctShrinkView {
   private rejectedHangs = new WeakMap<ProseMirrorNode, Set<number>>()
   private unwatchPixelRatio: () => void
   private onCompositionEnd = () => {
+    this.schedulePageCheck()
     this.retries = 0
     this.scheduleRetry()
   }
   private frozen = false
   private retryRaf = 0
+  private pageCheckRaf = 0
   private retries = 0
   private resizeObserver?: ResizeObserver
   private lastDomWidth = -1
@@ -633,7 +643,67 @@ class CjkPunctShrinkView {
     this.lastSig = ''
   }
 
+  // Natural measurement deliberately hides pagination widgets. A page turn
+  // can change the wrap *after* a paragraph settled, making a zero-advance
+  // margin stop land in the middle of a line. Inspect only split paragraphs
+  // against the final DOM, never modify document content or the undo stack.
+  private checkPaginatedHangs() {
+    this.pageCheckRaf = 0
+    const { view } = this
+    if (view.isDestroyed || !view.dom.isConnected || view.composing) return
+    const active = cjkPunctShrinkPluginKey.getState(view.state)
+    const gaps = pageGapKey.getState(view.state)
+    if (!active || active === DecorationSet.empty || !gaps || gaps === DecorationSet.empty) return
+    const zoom = view.dom.getBoundingClientRect().width / view.dom.offsetWidth
+    if (!Number.isFinite(zoom) || zoom <= 0) return
+    const checked = new Set<number>()
+    let changed = false
+    const boxAt = (pos: number) => {
+      const { node, offset } = view.domAtPos(pos, 1)
+      if (node.nodeType !== Node.TEXT_NODE || offset >= (node as Text).length) return
+      const r = charRange()
+      r.setStart(node, offset)
+      r.setEnd(node, offset + 1)
+      return r.getBoundingClientRect()
+    }
+    for (const gap of gaps.find(undefined, undefined, (spec) => spec.gapKind === 'inline')) {
+      const at = view.state.doc.resolve(gap.from)
+      if (!at.parent.isTextblock || checked.has(at.start())) continue
+      checked.add(at.start())
+      for (const mark of active.find(at.start(), at.end(), (spec) => spec.hang === true)) {
+        if (mark.to >= at.end() || mark.from < at.start() || mark.to !== mark.from + 1) continue
+        const next = view.state.doc.resolve(mark.to).nodeAfter
+        if (!next?.isText || !next.text || /^\s/u.test(next.text)) continue
+        const a = boxAt(mark.from),
+          b = boxAt(mark.to)
+        if (!a || !b || !sameLine(a, b) || b.left - a.left >= mark.spec.natural * zoom * 0.45)
+          continue
+        let blocked = this.rejectedHangs.get(at.parent)
+        if (!blocked) this.rejectedHangs.set(at.parent, (blocked = new Set()))
+        const offset = mark.from - at.before()
+        if (blocked.has(offset)) continue
+        blocked.add(offset)
+        this.results.forget(at.parent)
+        changed = true
+      }
+    }
+    if (changed) {
+      this.restartConvergence()
+      this.measure()
+    }
+  }
+
+  private schedulePageCheck() {
+    if (!this.pageCheckRaf)
+      this.pageCheckRaf = requestAnimationFrame(() => this.checkPaginatedHangs())
+  }
+
   update(view: EditorView, prevState: EditorState) {
+    if (
+      pageGapKey.getState(view.state) !== pageGapKey.getState(prevState) ||
+      cjkPunctShrinkPluginKey.getState(view.state) !== cjkPunctShrinkPluginKey.getState(prevState)
+    )
+      this.schedulePageCheck()
     if (view.state.doc !== prevState.doc) {
       // untouched paragraphs keep their settled results (keyed on node identity)
       this.restartConvergence()
@@ -654,6 +724,7 @@ class CjkPunctShrinkView {
     document.removeEventListener(PHASED_CONTENT_SETTLED_EVENT, this.onPhasedSettled)
     this.resizeObserver?.disconnect()
     if (this.retryRaf) cancelAnimationFrame(this.retryRaf)
+    if (this.pageCheckRaf) cancelAnimationFrame(this.pageCheckRaf)
   }
 
   private scheduleRetry() {
@@ -761,7 +832,7 @@ class CjkPunctShrinkView {
           // Word probe 2026-11-18: half an em, whatever the alignment or the document's compression
           style: s.lineStart ? 'margin-left:-0.5em' : shrinkStyle(s.ch, s.perChar, s.baseLs),
         },
-        { hang: s.hang === true },
+        { hang: s.hang === true, natural: s.perChar - s.baseLs },
       ),
     )
     view.dispatch(
@@ -962,9 +1033,15 @@ class CjkPunctShrinkView {
     if (lines.length === 0) return []
 
     const active = cjkPunctShrinkPluginKey.getState(view.state)
-    const decorated = (c: CharBox) => (active?.find(c.from, c.from + 1).length ?? 0) > 0
-    const hungDecorated = (c: CharBox) =>
-      (active?.find(c.from, c.from + 1) ?? []).some((d) => d.spec.hang === true)
+    // DecorationSet.find also includes spans touching either edge and
+    // point widgets. Adjacent commas must not inherit each other's hang.
+    const decorated = (c: CharBox, hangOnly = false) =>
+      active
+        ?.find(c.from, c.from + 1)
+        .some(
+          (d) => d.from === c.from && d.to === c.from + 1 && (!hangOnly || d.spec.hang === true),
+        ) ?? false
+    const hungDecorated = (c: CharBox) => decorated(c, true)
     // A 10.5 pt bitmap glyph at 125% can be 14.4 CSS px while canvas
     // measures 14. A full negative advance may pull the following character
     // onto the same line. Reject that position before convergence can freeze
@@ -1044,7 +1121,7 @@ class CjkPunctShrinkView {
       hangModels.push({
         natural,
         avail,
-        hungWidth: isClose(last) && decorated(last) ? last.width : null,
+        hungWidth: isClose(last) && hungDecorated(last) ? last.width : null,
         candWidths: k === lines.length - 1 ? [] : candWidths,
         candEndsWithStop: candLast !== null && isClose(candLast),
       })

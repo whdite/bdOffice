@@ -807,7 +807,6 @@ body .app-frame {
   pointer-events: none;
   z-index: -1;
   border-radius: 50%;
-  will-change: transform, opacity;
   transition:
     opacity 320ms ease,
     filter 320ms ease;
@@ -821,7 +820,7 @@ body .app-frame {
     transparent 74%
   );
   filter: blur(22px);
-  animation: hero-aura-drift 14s ease-in-out infinite alternate;
+  animation: hero-aura-drift 7s ease-in-out 2 alternate;
 }
 .app-frame .home-hero::after {
   inset: -18% 28% -14% 0;
@@ -832,7 +831,7 @@ body .app-frame {
     transparent 76%
   );
   filter: blur(26px);
-  animation: hero-aura-drift 18s ease-in-out infinite alternate-reverse;
+  animation: hero-aura-drift 9s ease-in-out 2 alternate-reverse;
 }
 .app-frame .home-hero:has(.home-command-input:focus)::before {
   opacity: 1;
@@ -870,7 +869,7 @@ body .app-frame {
   background-clip: text;
   -webkit-background-clip: text;
   color: transparent;
-  animation: hero-greeting-flow 10s ease-in-out infinite alternate;
+  animation: hero-greeting-flow 5s ease-in-out 2 alternate;
 }
 :root[data-desktop-palette='ink'] .app-frame .hero-greeting {
   background-image: linear-gradient(
@@ -968,7 +967,7 @@ body .app-frame {
   height: 120%;
   color: color-mix(in srgb, var(--accent) 44%, transparent);
   transition: color 260ms ease;
-  animation: hero-orbit-breathe 9s ease-in-out infinite;
+  animation: hero-orbit-breathe 9s ease-in-out 1;
 }
 .app-frame .desk-hero-art .home-hero-dog {
   position: relative;
@@ -976,7 +975,7 @@ body .app-frame {
   max-width: 100%;
   filter: drop-shadow(0 10px 16px var(--desk-art-shadow));
   transition: filter 320ms ease;
-  animation: hero-dog-float 6.2s ease-in-out infinite;
+  animation: hero-dog-float 6.2s ease-in-out 2;
 }
 .app-frame .home-hero:has(.home-command-input:focus) .desk-hero-art {
   transform: translateY(-3px) scale(1.025);
@@ -1522,4 +1521,14 @@ body .app-frame {
 .app-frame .recents :is(.row-menu, .folder-menu) button:hover:not(:disabled) {
   color: var(--accent);
   background: var(--desk-selected);
+}
+
+/* visibility:hidden leaves CSS animations ticking under the editor. Only
+ * suppress the launch artwork, never progress indicators or editing state. */
+.app-frame-content[data-hero-motion='off'] .home-hero::before,
+.app-frame-content[data-hero-motion='off'] .home-hero::after,
+.app-frame-content[data-hero-motion='off'] .hero-greeting,
+.app-frame-content[data-hero-motion='off'] .desk-hero-art > svg,
+.app-frame-content[data-hero-motion='off'] .desk-hero-art .home-hero-dog {
+  animation: none;
 }

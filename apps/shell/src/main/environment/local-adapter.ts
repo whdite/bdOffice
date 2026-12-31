@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { access, lstat, mkdir, readFile, realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { CliHealthCode } from './cli-health'
 import { writeLauncherFile } from '../cli-link'
 import type { RepairActionId, EnvironmentCheck } from '../../shared/environment-api'
 import type { EnvironmentAdapter, EnvironmentInspection, RepairResource } from './service'
@@ -32,7 +33,7 @@ export interface LocalEnvironmentOptions {
   connection(): Promise<{ usable: boolean }>
   index(): Promise<{ ready: boolean; repairable: boolean; version: string }>
   rebuildIndex(): Promise<void>
-  probeCli?(): Promise<boolean>
+  probeCli(): Promise<CliHealthCode>
   probeNative?(): Promise<boolean>
   probeComputer?(): Promise<{ available: boolean }>
 }
@@ -40,7 +41,7 @@ export interface LocalEnvironmentOptions {
 /** Fixed local resources only. Neither IPC nor model tools can supply paths or shell commands. */
 export class LocalEnvironmentAdapter implements EnvironmentAdapter {
   private readonly directories: string[]
-  private cliProbe: Promise<boolean> | null = null
+  private cliProbe: Promise<CliHealthCode> | null = null
   private nativeProbe: Promise<boolean> | null = null
   constructor(private readonly options: LocalEnvironmentOptions) {
     this.directories = [
@@ -136,11 +137,15 @@ export class LocalEnvironmentAdapter implements EnvironmentAdapter {
     }
   }
   async inspect(): Promise<EnvironmentInspection> {
-    const [storage, discovery, cliPresent, nativePresent, renderers, connection, index] =
+    const [storage, discovery, cliCode, nativePresent, renderers, connection, index] =
       await Promise.all([
         this.storage(),
         this.discovery(),
-        existsFile(this.options.cliEntry),
+        // The probe checks both executable files and retains the actual
+        // access error. A boolean existence check would mask EACCES as missing.
+        (this.cliProbe ??= Promise.resolve()
+          .then(() => this.options.probeCli())
+          .catch(() => 'cli_start_failed' as const)),
         existsFile(this.options.nativeBinary),
         Promise.all(this.options.rendererFiles.map(existsFile)),
         this.options.connection().catch(() => ({ usable: false })),
@@ -148,10 +153,7 @@ export class LocalEnvironmentAdapter implements EnvironmentAdapter {
           .index()
           .catch(() => ({ ready: false, repairable: false, version: 'index_unavailable' })),
       ])
-    const cliReady =
-      cliPresent &&
-      (!this.options.probeCli ||
-        (await (this.cliProbe ??= this.options.probeCli().catch(() => false))))
+    const cliReady = cliCode === 'cli_ready'
     const nativeReady =
       nativePresent &&
       (!this.options.probeNative ||
@@ -184,7 +186,7 @@ export class LocalEnvironmentAdapter implements EnvironmentAdapter {
         id: 'bundled_cli',
         required: true,
         status: cliReady ? 'ok' : 'blocked',
-        code: cliReady ? 'cli_ready' : cliPresent ? 'cli_start_failed' : 'cli_missing',
+        code: cliCode,
       },
       {
         id: 'cli_discovery',

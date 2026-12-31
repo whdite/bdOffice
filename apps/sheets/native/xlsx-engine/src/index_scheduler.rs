@@ -70,6 +70,7 @@ impl IndexScheduler {
         workers: Vec<IndexWorker>,
         visible: Vec<usize>,
         cancelled: Arc<AtomicBool>,
+        memory_saver: bool,
     ) -> Arc<Self> {
         let cores = thread::available_parallelism().map_or(1, |count| count.get());
         let spare = (cores.saturating_sub(2) / 2).max(1);
@@ -84,8 +85,14 @@ impl IndexScheduler {
             }),
             visible,
             cancelled,
-            full_slots: spare.clamp(2, 4),
-            budget_slots: spare.min(PREFETCH_CACHE_BUDGET / MIN_PREFETCH_BYTES_PER_SHEET),
+            // Keep one dependency lane even when speculative indexing is
+            // disabled. A user-requested sheet always bypasses this limit.
+            full_slots: if memory_saver { 1 } else { spare.clamp(2, 4) },
+            budget_slots: if memory_saver {
+                0
+            } else {
+                spare.min(PREFETCH_CACHE_BUDGET / MIN_PREFETCH_BYTES_PER_SHEET)
+            },
         })
     }
 
@@ -209,8 +216,12 @@ impl IndexScheduler {
             .iter()
             .position(|&sheet| sheet == active)
             .unwrap_or(0);
-        let mut neighbours: Vec<_> = self
-            .visible
+        let visible = if self.budget_slots == 0 {
+            &[][..]
+        } else {
+            self.visible.as_slice()
+        };
+        let mut neighbours: Vec<_> = visible
             .iter()
             .copied()
             .enumerate()
@@ -243,7 +254,7 @@ impl IndexScheduler {
             }
         }
 
-        if schedule.budget_allocated {
+        if self.budget_slots == 0 || schedule.budget_allocated {
             return;
         }
         schedule.budget_allocated = true;

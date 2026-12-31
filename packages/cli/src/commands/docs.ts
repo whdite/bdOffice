@@ -25,7 +25,7 @@ import {
 import { previewChars } from '../preview'
 import { checkDocument, DOCS_CHECKS } from '../formats/docx-check'
 import { listSections } from '../formats/docx-sections'
-import { readInput, resolveInput, resolveOutput, writeOutput } from '../fs'
+import { readInput, resolveInput, resolveOutput, writeOfficeOutput } from '../fs'
 import { readOpsInput } from '../ops-input'
 import type { CommandContext, CommandDef } from '../registry'
 import { checkResult } from '../check'
@@ -262,7 +262,7 @@ async function nativeTool(
       const out = flagString(args, 'out')
       if (!out) throw new CliError(EXIT.usage, 'Supply an output path for the edited model.')
       const output = resolveOutput(out, ctx, { fresh: true, force: flagBool(args, 'force') })
-      writeOutput(output, await saveDocument(doc))
+      await writeOfficeOutput(output, await saveDocument(doc))
     }
     return { summary: result.summary, detail: { result } }
   } finally {
@@ -347,7 +347,7 @@ async function apply(
       // in-place edits overwrite by design; --out onto another existing file needs --force
       fresh: flagString(args, 'out') !== undefined,
     })
-    writeOutput(output, await saveDocument(doc))
+    await writeOfficeOutput(output, await saveDocument(doc))
     return batchResult(
       {
         summary: `applied ${results.length} of ${ops.length} ops to ${basename(output)}`,
@@ -440,7 +440,7 @@ async function compare(
     readInput(revisedPath),
     { author, date, granularity, ignore },
   )
-  writeOutput(output, bytes)
+  await writeOfficeOutput(output, bytes)
   return {
     summary:
       `${basename(originalPath)} vs ${basename(revisedPath)}: ` +

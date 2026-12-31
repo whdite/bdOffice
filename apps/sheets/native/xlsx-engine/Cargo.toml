@@ -11,6 +11,7 @@ publish = false
 single-thread = []
 
 [dependencies]
+bigdog-office-core = { path = "../../../../packages/office-core/native" }
 base64 = "0.22.1"
 calamine = { version = "=0.38.0", path = "vendor/calamine" }
 cfb = "0.15"

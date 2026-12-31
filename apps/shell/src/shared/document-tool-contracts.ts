@@ -1,7 +1,12 @@
 /** Pure Agent boundary validation, shared by live editors and closed-file sessions. */
 import { WORD_OPERATIONS } from '@genoffice/agent-core'
 import { validateToolInput } from './tool-input-schema'
-import { CHART_TYPES, WORKBOOK_FORMAT_SCHEMA } from './workbook-tool-schema'
+import {
+  CHART_TYPES,
+  CREATE_CHART_TYPES,
+  CHART_TRENDLINES_SCHEMA,
+  WORKBOOK_FORMAT_SCHEMA,
+} from './workbook-tool-schema'
 import { DOCX_STYLE_SCHEMA } from './docx-tool-schema'
 type Command = Record<string, unknown>
 const has = (command: Command, key: string) => command[key] !== undefined
@@ -62,13 +67,39 @@ export function documentCommandError(type: string, command: Command): string | n
       return `Conflicting aliases: ${supplied.join(', ')}. Supply one unambiguous value.`
   }
   if (type === 'xlsx' || type === 'xlsm') {
-    if (has(command, 'chartType') && !CHART_TYPES.includes(String(command.chartType)))
+    const chartTypes = kind === 'create_chart' ? CREATE_CHART_TYPES : CHART_TYPES
+    if (has(command, 'chartType') && !chartTypes.includes(String(command.chartType)))
       return 'Unsupported chartType.'
+    if (has(command, 'trendlines')) {
+      if (
+        (kind !== 'create_chart' && kind !== 'edit_chart') ||
+        (kind === 'create_chart' && command.chartType !== 'scatter') ||
+        (kind === 'edit_chart' && has(command, 'chartType'))
+      )
+        return 'Trendlines require a scatter chart. Supply the existing chartPath without changing its type.'
+      const error = validateToolInput(CHART_TRENDLINES_SCHEMA, command.trendlines, 'trendlines')
+      if (error) return error
+      const entries = Object.entries(command.trendlines as Record<string, unknown>)
+      if (entries.length > CHART_TRENDLINES_SCHEMA.maxProperties)
+        return 'Too many trendline series.'
+      const indexPattern = new RegExp(CHART_TRENDLINES_SCHEMA.propertyNames.pattern)
+      for (const [index, lines] of entries) {
+        if (!indexPattern.test(index)) return 'Use a zero-based series index for trendlines.'
+        const error = validateToolInput(
+          CHART_TRENDLINES_SCHEMA.additionalProperties,
+          lines,
+          'trendlines.' + index,
+        )
+        if (error) return error
+      }
+    }
     if (kind === 'insert_sheet')
       return nonempty(command.name) ? null : 'Provide the new worksheet name.'
     if (kind === 'edit_chart') {
       if (!nonempty(command.chartPath)) return 'Provide chartPath from workbook inspection.'
-      return ['title', 'chartType', 'legend', 'seriesColors'].some((key) => has(command, key))
+      return ['title', 'chartType', 'legend', 'seriesColors', 'trendlines'].some((key) =>
+        has(command, key),
+      )
         ? null
         : 'Provide at least one chart property to change.'
     }

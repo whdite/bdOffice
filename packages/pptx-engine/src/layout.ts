@@ -10,7 +10,12 @@
 import { nextSlideId } from './slide-ids'
 import type { PackageArchive } from './zip'
 import { resolveTarget, relsPathFor } from './zip'
-import { escapeXmlAttr, hasContentTypeOverride, maxRelationshipIdNumber } from './xml-utils'
+import {
+  bindPartNamespaces,
+  escapeXmlAttr,
+  hasContentTypeOverride,
+  maxRelationshipIdNumber,
+} from './xml-utils'
 import type { SlideDeck } from './types'
 
 // ── Layout placeholder summary ─────────────────────────────────────────────
@@ -283,7 +288,7 @@ export function prepareInsertSlideWithLayout(
     ),
   )
 
-  archive.entries.set(presPath, Buffer.from(nextPres, 'utf8'))
+  archive.entries.set(presPath, Buffer.from(bindPartNamespaces(nextPres), 'utf8'))
 
   return newPath
 }

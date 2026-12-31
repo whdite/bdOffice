@@ -38,9 +38,10 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
+    "@genoffice/file-parse": "*",
+    "@genoffice/office-core": "*",
     "officecrypto-tool": "^0.0.19",
     "parse5": "^8.0.1",
-    "undici": "^6.29.2",
-    "@genoffice/file-parse": "*"
+    "undici": "^6.29.2"
   }
 }

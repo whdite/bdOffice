@@ -10,6 +10,13 @@ use xlsx_sidecar::protocol::{
 };
 
 fn main() {
+    // A separate process mode shares the packaged binary, never workbook sessions.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--office-core")) {
+        if bigdog_office_core::serve(io::stdin().lock(), io::stdout().lock()).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if !THREADS {
         serve_sequentially();
         return;

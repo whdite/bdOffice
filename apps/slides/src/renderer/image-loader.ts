@@ -74,8 +74,17 @@ async function rasterizeMetafile(url: string): Promise<string | null> {
   return metafileToDataUrl(bytes, mime, { maxSidePx: MAX_METAFILE_RASTER_PX })
 }
 
-export function createImageLoader(apply: ApplyImages, batchSize = 16, delayMs = 100) {
-  const loaded = new Map<string, HTMLImageElement>()
+export function createImageLoader(
+  apply: ApplyImages,
+  batchSize = 16,
+  delayMs = 100,
+  concurrency = typeof navigator !== 'undefined' && navigator.hardwareConcurrency <= 4 ? 3 : 8,
+) {
+  const loaded = new Set<string>()
+  const queue = new Set<string>()
+  const limit = Number.isFinite(concurrency) ? Math.max(1, Math.floor(concurrency)) : 8
+  let wanted: ReadonlySet<string> | undefined
+  let settled: (() => void) | undefined
   const loading = new Set<string>()
   const failed = new Set<string>()
   const buf = new Map<string, HTMLImageElement>()
@@ -93,43 +102,96 @@ export function createImageLoader(apply: ApplyImages, batchSize = 16, delayMs = 
     apply(entries)
   }
 
-  return {
-    /** urls still decoding — 0 means every image the deck asked for has settled */
-    pending(): number {
-      return loading.size
-    },
-    load(urls: Iterable<string>) {
-      for (const u of urls) {
-        if (loaded.has(u) || loading.has(u) || failed.has(u)) continue
+  const pending = () => loading.size + queue.size
+  let draining = false
+  const pump = () => {
+    if (disposed || draining) return
+    draining = true
+    try {
+      while (queue.size && loading.size < limit) {
+        const u = queue.values().next().value!
+        queue.delete(u)
         loading.add(u)
         const img = new Image()
+        const relevant = () => !disposed && (!wanted || wanted.has(u))
         const done = (ok: boolean) => {
-          loading.delete(u)
-          if (ok) {
-            loaded.set(u, img)
-            if (!disposed) buf.set(u, img)
-          } else failed.add(u)
-          if (buf.size >= batchSize || loading.size === 0) flush()
+          if (!loading.delete(u)) return
+          if (relevant()) {
+            if (ok) {
+              loaded.add(u)
+              buf.set(u, img)
+            } else failed.add(u)
+          }
+          if (buf.size >= batchSize || !pending()) flush()
           else if (!timer && buf.size > 0) timer = setTimeout(flush, delayMs)
+          if (!pending()) settled?.()
+          pump()
         }
         img.onload = () => done(true)
         img.onerror = () => done(false)
         if (METAFILE_RE.test(u) || LAZY_METAFILE_RE.test(u)) {
           void rasterizeMetafile(u)
             .then((png) => {
-              if (png) img.src = png
+              if (png && relevant()) img.src = png
               else done(false)
             })
             .catch(() => done(false))
-        } else {
-          setImageSource(img, u)
+        } else setImageSource(img, u)
+      }
+    } finally {
+      draining = false
+    }
+  }
+  const enqueue = (urls: Iterable<string>) => {
+    if (disposed) return
+    for (const u of urls) if (!loaded.has(u) && !loading.has(u) && !failed.has(u)) queue.add(u)
+    pump()
+  }
+  return {
+    pending,
+    load(urls: Iterable<string>) {
+      wanted = undefined
+      enqueue(urls)
+    },
+    /** Replace the active window. In-flight images may finish, but late
+     * replies for the previous deck cannot repopulate the cache. */
+    sync(urls: ReadonlySet<string>) {
+      if (disposed) return
+      wanted = urls
+      queue.clear()
+      for (const u of loaded)
+        if (!urls.has(u)) {
+          loaded.delete(u)
+          buf.delete(u)
         }
+      for (const u of failed) if (!urls.has(u)) failed.delete(u)
+      enqueue(urls)
+      if (!pending()) {
+        flush()
+        settled?.()
       }
     },
-    // Only guards setState after unmount; in-flight loads keep filling `loaded`
+    whenIdle() {
+      if (!pending() || disposed) return Promise.resolve()
+      return new Promise<void>((resolve) => {
+        const previous = settled
+        settled = () => {
+          settled = undefined
+          previous?.()
+          resolve()
+        }
+      })
+    },
     dispose() {
       disposed = true
       if (timer) clearTimeout(timer)
+      queue.clear()
+      loaded.clear()
+      failed.clear()
+      buf.clear()
+      loading.clear()
+      wanted = undefined
+      settled?.()
     },
   }
 }

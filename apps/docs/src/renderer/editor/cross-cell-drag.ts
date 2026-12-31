@@ -1,26 +1,9 @@
 /**
- * Word-style continuous text selection across table cells (genspark-ai/genoffice#2329).
- *
- * prosemirror-tables hijacks every drag that starts inside a cell: its
- * document-level mousemove listener dispatches a `CellSelection` the moment
- * the pointer enters another cell, and even a drag aimed *out* of the table
- * collapses into a one-cell selection. The text selection therefore "stops at
- * the cell boundary" and jumps to whole cells. Word instead extends the text
- * selection continuously — partial content of each crossed cell, structure
- * untouched.
- *
- * Chromium extends a native text selection across cell boundaries on its own;
- * the only thing in the way is that hijack. This extension tracks drags that
- * start inside a cell's text and, once the pointer leaves that cell,
- * `stopImmediatePropagation()`s the document-level mousemove in the capture
- * phase, before it reaches prosemirror-tables' bubble listener, with a
- * `posAtCoords` dispatch as the clamp-proof fallback. Drags that stay inside
- * the anchor cell pass through untouched, as do shift-clicks (prosemirror-
- * tables' extend-to-cell flow) and ctrl/⌘ clicks (multi-select).
- *
- * A cross-cell selection then behaves like Word's: deleting or typing over it
- * clears the covered text per cell and keeps every cell it crossed, and an
- * IME composition over it starts on a collapsed caret.
+ * Keep text drags continuous where the document order matches the gesture.
+ * A multi-row sub-rectangle must go through the native table editor: a text
+ * range from B2 to B6 would include C2, A3, C3, etc. (bdOffice#14).
+ * Same-cell drags, complete reading-order spans and drags out of a table
+ * keep the original text selection, including its structure-safe edits.
  */
 import { Extension } from '@tiptap/core'
 import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model'
@@ -32,7 +15,14 @@ import {
   type Transaction,
 } from '@tiptap/pm/state'
 import type { EditorView } from '@tiptap/pm/view'
-import { CellSelection, columnResizingPluginKey } from '@tiptap/pm/tables'
+import {
+  CellSelection,
+  TableMap,
+  cellAround,
+  inSameTable,
+  tableEditingKey,
+  columnResizingPluginKey,
+} from '@tiptap/pm/tables'
 
 /** the nearest table cell (or header cell) a resolved position sits in */
 function cellAncestor($pos: ResolvedPos): PmNode | null {
@@ -138,6 +128,22 @@ export function holdCellSelectionOnRightPress(view: EditorView, event: MouseEven
 const escapeHtml = (text: string): string =>
   text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
+/** The table map accounts for header cells, column spans and merged rows.
+ * Compare absolute table positions as identical subtrees may share nodes. */
+export function needsCellRectangle(doc: PmNode, anchor: number, head: number): boolean {
+  if (anchor === head || Math.min(anchor, head) < 0 || Math.max(anchor, head) > doc.content.size)
+    return false
+  const first = cellAround(doc.resolve(Math.min(anchor, head)))
+  const last = cellAround(doc.resolve(Math.max(anchor, head)))
+  if (!first || !last || first.pos === last.pos || !inSameTable(first, last)) return false
+  const map = TableMap.get(first.node(-1))
+  const start = first.start(-1)
+  const a = map.findCell(first.pos - start),
+    b = map.findCell(last.pos - start)
+  if (a.top === b.top) return false
+  return a.left === b.left || a.left !== 0 || b.right !== map.width
+}
+
 const dragKey = new PluginKey('crossCellDrag')
 
 export const CrossCellDrag = Extension.create({
@@ -147,8 +153,6 @@ export const CrossCellDrag = Extension.create({
     /// the drag this extension owns, armed by a plain mousedown inside a
     /// cell; null whenever no drag is in flight
     let drag: {
-      anchorCell: Element
-      anchorPos: number
       onMove: (event: MouseEvent) => void
       onUp: () => void
       root: Document
@@ -158,6 +162,8 @@ export const CrossCellDrag = Extension.create({
       if (!drag) return
       drag.root.removeEventListener('mousemove', drag.onMove, true)
       drag.root.removeEventListener('mouseup', drag.onUp, true)
+      drag.root.removeEventListener('dragstart', drag.onUp, true)
+      drag.root.defaultView?.removeEventListener('blur', drag.onUp)
       drag = null
     }
 
@@ -170,6 +176,7 @@ export const CrossCellDrag = Extension.create({
     return [
       new Plugin({
         key: dragKey,
+        view: () => ({ destroy: cleanup }),
         props: {
           handleDOMEvents: {
             mousedown: (view, event) => {
@@ -193,30 +200,37 @@ export const CrossCellDrag = Extension.create({
               const root = view.dom.ownerDocument ?? document
               const onMove = (move: MouseEvent): void => {
                 if (!(move.buttons & 1)) return cleanup()
-                // pass the event through while the pointer stays in the cell
-                // the drag started in; once it crosses into another cell (or
-                // the gutter, or outside the table) stop it before it reaches
-                // prosemirror-tables' bubble listener, which would otherwise
-                // swap the text selection for a cell-selection rectangle
-                if (cellFromTarget(view, move.target) === anchorCell) return
-                move.stopImmediatePropagation()
-                // keep the selection crossing even where the native drag would
-                // clamp: the head follows the pointer, the anchor stays put
-                const coords = view.posAtCoords({ left: move.clientX, top: move.clientY })
-                if (!coords || coords.pos === anchorPos) return
-                if (anchorPos > view.state.doc.content.size) return
-                const { anchor, head } =
-                  coords.pos >= anchorPos
-                    ? { anchor: anchorPos, head: coords.pos }
-                    : { anchor: coords.pos, head: anchorPos }
-                view.dispatch(
-                  view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)),
+                const currentCell = cellFromTarget(view, move.target)
+                const selecting = tableEditingKey.getState(view.state) != null
+                if (currentCell === anchorCell && !selecting) return
+                const hit = view.posAtCoords({ left: move.clientX, top: move.clientY })
+                if (!hit || anchorPos > view.state.doc.content.size) return
+                // Let prosemirror-tables select, extend and clean up its own
+                // CellSelection. Alt-drag retains explicit cross-cell text.
+                if (
+                  !mouse.altKey &&
+                  currentCell &&
+                  currentCell !== anchorCell &&
+                  needsCellRectangle(view.state.doc, anchorPos, hit.pos)
                 )
+                  return
+                move.stopImmediatePropagation()
+                const tr = view.state.tr
+                if (selecting) tr.setMeta(tableEditingKey, -1)
+                if (hit.pos === anchorPos && !selecting) return
+                const target = TextSelection.between(
+                  view.state.doc.resolve(anchorPos),
+                  view.state.doc.resolve(hit.pos),
+                )
+                if (selecting || !view.state.selection.eq(target))
+                  view.dispatch(tr.setSelection(target))
               }
               const onUp = (): void => cleanup()
-              drag = { anchorCell, anchorPos, onMove, onUp, root }
+              drag = { onMove, onUp, root }
               root.addEventListener('mousemove', onMove, true)
               root.addEventListener('mouseup', onUp, true)
+              root.addEventListener('dragstart', onUp, true)
+              root.defaultView?.addEventListener('blur', onUp)
               return false
             },
             compositionstart: (view) => {

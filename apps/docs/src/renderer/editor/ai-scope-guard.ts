@@ -1,3 +1,4 @@
+import type { CellSpan } from './cell-selection-ranges'
 import { Extension, type Editor } from '@tiptap/core'
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state'
 import { AttrStep, type Step } from '@tiptap/pm/transform'
@@ -16,9 +17,11 @@ import { PHASED_APPEND } from './streaming-tail-guard'
  * while `enforcing` is on: the panel turns it on around each tool call, so the
  * user's own typing elsewhere is never blocked.
  */
+type GuardedRange = CellSpan & { cells?: readonly CellSpan[] }
+
 export interface AiScopeGuardStorage {
   /** the scope in the current document, or null when no scoped run is set up */
-  range: { from: number; to: number } | null
+  range: GuardedRange | null
   /** refuse edits outside `range` (only while an AI tool runs) */
   enforcing: boolean
   /** edits refused so far; a caller compares it around a change to tell a refused edit */
@@ -43,8 +46,20 @@ function stepInside(step: Step, range: { from: number; to: number }): boolean {
   return false
 }
 
+function mapScope(
+  range: GuardedRange,
+  map: { map(pos: number, assoc: number): number },
+): GuardedRange {
+  const mapSpan = (span: CellSpan) => {
+    const from = map.map(span.from, -1)
+    return { from, to: Math.max(from, map.map(span.to, 1)) }
+  }
+  if (!range.cells) return mapSpan(range)
+  return { ...mapSpan(range), cells: range.cells.map(mapSpan) }
+}
+
 /** every step of `tr` stays inside `range` (mapped step by step through the transaction) */
-export function aiScopeAllows(tr: Transaction, range: { from: number; to: number }): boolean {
+export function aiScopeAllows(tr: Transaction, range: GuardedRange): boolean {
   if (!tr.docChanged) return true
   // a whole-document load (reload, AI rollback) and the streamed tail of a phased open are not edits
   if (tr.getMeta(PERM_REGIONS_LOAD) || tr.getMeta(PHASED_APPEND)) return true
@@ -53,9 +68,14 @@ export function aiScopeAllows(tr: Transaction, range: { from: number; to: number
   let current = range
   for (let i = 0; i < tr.steps.length; i++) {
     const step = tr.steps[i]!
-    if (!stepInside(step, current)) return false
+    if (
+      current.cells
+        ? !current.cells.some((cell) => stepInside(step, cell))
+        : !stepInside(step, current)
+    )
+      return false
     const map = step.getMap()
-    current = { from: map.map(current.from, -1), to: map.map(current.to, 1) }
+    current = mapScope(current, map)
   }
   return true
 }
@@ -80,13 +100,9 @@ export const AiScopeGuardExtension = Extension.create<object, AiScopeGuardStorag
         appendTransaction: (trs) => {
           const range = storage.range
           if (!range) return null
-          let { from, to } = range
-          for (const tr of trs) {
-            if (!tr.docChanged) continue
-            from = tr.mapping.map(from, -1)
-            to = tr.mapping.map(to, 1)
-          }
-          storage.range = { from, to: Math.max(from, to) }
+          let current = range
+          for (const tr of trs) if (tr.docChanged) current = mapScope(current, tr.mapping)
+          storage.range = current
           return null
         },
       }),
@@ -95,7 +111,13 @@ export const AiScopeGuardExtension = Extension.create<object, AiScopeGuardStorag
 })
 
 /** set up the scope for a run: the span of top-level blocks `startIndex`..`endIndex` (inclusive) */
-export function setAiScope(editor: Editor, startIndex: number, endIndex: number, exact?: { from: number; to: number } | null): void {
+export function setAiScope(
+  editor: Editor,
+  startIndex: number,
+  endIndex: number,
+  exact?: CellSpan | null,
+  cells?: readonly CellSpan[],
+): void {
   const storage = editor.storage.aiScopeGuard
   if (!storage) return
   const doc = editor.state.doc
@@ -107,6 +129,13 @@ export function setAiScope(editor: Editor, startIndex: number, endIndex: number,
     if (index === endIndex) to = offset + node.nodeSize
     index++
   })
+  if (cells) {
+    const valid =
+      from >= 0 && to >= from && cells.every((c) => c.from >= from && c.to <= to && c.from <= c.to)
+    storage.range = { from, to, cells: valid ? cells : [] }
+    storage.enforcing = false
+    return
+  }
   storage.range = from >= 0 && to >= from
     ? exact && exact.from >= from && exact.to <= to ? exact : { from, to }
     : null

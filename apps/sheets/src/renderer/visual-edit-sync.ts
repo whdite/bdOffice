@@ -4,6 +4,7 @@
  * the App component passes a VisualSyncContext built fresh per call so refs
  * and state never go stale.
  */
+import { chartNumbers } from '@genoffice/xlsx-gateway/domain/chart-trendline'
 import { parseRange } from '@genoffice/xlsx-gateway/domain/cell-address'
 import { chartCategoryVector, seriesOrientation } from './chart-category-vector'
 import {
@@ -215,12 +216,13 @@ async function runChartDataSync(ctx: VisualSyncContext): Promise<void> {
         if (read?.pendingFormula) {
           holdUntilCalculated(series.valuesRef)
         } else if (read) {
-          const values = read.vector.map((value) => {
-            const numeric = typeof value === 'number' ? value : Number(String(value ?? '').trim())
-            return Number.isFinite(numeric) ? numeric : 0
-          })
-          if (JSON.stringify(values) !== JSON.stringify(series.values)) {
+          const { values, blanks } = chartNumbers(read.vector)
+          if (
+            JSON.stringify(values) !== JSON.stringify(series.values) ||
+            JSON.stringify(blanks) !== JSON.stringify(series.blanks ?? [])
+          ) {
             entry.values = values
+            entry.blanks = blanks
             entry.valuesRef = series.valuesRef
           }
         }

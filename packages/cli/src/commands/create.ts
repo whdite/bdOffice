@@ -1,7 +1,14 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { basename, dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { flagBool, flagString } from '../args'
-import { assertAllowed, resolveInput, resolveOutput, writeOutput } from '../fs'
+import {
+  assertAllowed,
+  resolveInput,
+  resolveOutput,
+  watchFileRevision,
+  writeOfficeOutput,
+} from '../fs'
+import { atomicWriteFile } from '@genoffice/electron-utils/atomic-write'
 import { applyOps, blankDeck, inlineLocalFiles, parseOps, saveDeck } from '../formats/pptx'
 import {
   auditDeckBytes,
@@ -16,7 +23,7 @@ import {
   blankWorkbook,
   cellEditsFromTable,
   csvTable,
-  writeWorkbook,
+  prepareWorkbook,
   type CsvTableOptions,
   type TableInput,
 } from '../formats/xlsx'
@@ -156,7 +163,7 @@ export const createCommand: CommandDef = {
     }
     if (type === 'docx') {
       const r = await createDocx(args, ctx)
-      writeOutput(output, r.bytes)
+      await writeOfficeOutput(output, r.bytes)
       return { summary: `created ${basename(output)}`, outputPath: output, detail: r.detail }
     }
     if (type === 'xlsx') {
@@ -171,7 +178,7 @@ export const createCommand: CommandDef = {
       flagString(args, 'spec') !== undefined
         ? await createPptxFromSpec(args, ctx)
         : await createPptx(args, ctx)
-    writeOutput(output, result.bytes)
+    await writeOfficeOutput(output, result.bytes)
     const detail: Record<string, unknown> = { ...result.detail }
     // The deck is already on disk: a preview or audit failure must not turn the
     // command into an error that hides outputPath.
@@ -315,7 +322,8 @@ async function createXlsx(
   if (!first)
     throw new CliError(EXIT.usage, `${from}: no sheets`, undefined, { reason: 'invalid_argument' })
   const edits = tables.flatMap((t) => cellEditsFromTable(t.name, t.rows, t.formats, t.literal))
-  let r = await writeWorkbook(await blankWorkbook(first.name), edits, output, {
+  const current = await watchFileRevision(output)
+  let { bytes, outcome: r } = await prepareWorkbook(await blankWorkbook(first.name), edits, {
     plan: additionPlan(
       first.name,
       rest.map((t) => t.name),
@@ -323,15 +331,15 @@ async function createXlsx(
   })
   if (flagBool(args, 'header')) {
     const ops = tables.flatMap((t) => headerOps(t))
-    const dsl = await runWorkbookDsl(readFileSync(output), ops, first.name, ctx, {
-      sourcePath: output,
-    })
-    const w = await writeWorkbook(readFileSync(output), dsl.edits, output, {
+    // set_freeze and set_filter operate on the prepared snapshot only.
+    const dsl = await runWorkbookDsl(bytes, ops, first.name, ctx)
+    const { bytes: formatted, outcome: w } = await prepareWorkbook(bytes, dsl.edits, {
       plan: dsl.sheetPlan,
       structuralOps: dsl.structuralOps,
       renames: dsl.renames,
       gateway: dsl.gateway,
     })
+    bytes = formatted
     r = {
       ...r,
       warning: r.warning ?? w.warning,
@@ -341,6 +349,7 @@ async function createXlsx(
     for (const note of w.notes ?? []) ctx.warn(note)
   }
 
+  await atomicWriteFile(output, bytes, current)
   if (r.warning) ctx.warn({ code: 'formulas_not_cached', message: r.warning })
   if (r.formulaError) ctx.warn({ code: 'formula_errors', message: r.formulaError })
   if (r.dependentsWarning)

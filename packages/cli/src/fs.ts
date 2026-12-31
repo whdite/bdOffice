@@ -1,3 +1,4 @@
+import { currentOfficeCore, officeFormat, watchFileRevision } from '@genoffice/office-core'
 import { randomBytes } from 'node:crypto'
 import {
   chmodSync,
@@ -150,6 +151,20 @@ export function writeOutput(abs: string, bytes: Uint8Array | string): void {
     rmSync(tmp, { force: true })
     throw err
   }
+}
+
+export { watchFileRevision } from '@genoffice/office-core'
+
+// The command has already authorized its target. Recheck local identity
+// after the async verifier so a late receipt cannot overwrite a newer file.
+export async function writeOfficeOutput(abs: string, bytes: Uint8Array): Promise<void> {
+  const core = currentOfficeCore()
+  if (core && core.mode !== 'off' && officeFormat(abs)) {
+    const recheck = await watchFileRevision(abs)
+    await core.beforePublish(abs, bytes)
+    await recheck()
+  }
+  writeOutput(abs, bytes)
 }
 
 export interface OutputOptions {

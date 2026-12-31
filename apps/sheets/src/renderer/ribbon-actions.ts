@@ -287,13 +287,22 @@ export function handleRibbonCommand(ctx: RibbonCommandContext, command: string):
     ctx.setMessage(command.slice('error:'.length))
     return
   }
-  if (command === 'chart-select-data' || command === 'chart-format-pane') {
+  if (
+    command === 'chart-select-data' ||
+    command === 'chart-format-pane' ||
+    command === 'chart-trendlines'
+  ) {
     const editKey = ctx.selectedVisual
       ? (ctx.selectedVisual.chartPath ?? ctx.selectedVisual.id)
       : undefined
     if (editKey) {
       ctx.setChartDialog({
-        kind: command === 'chart-select-data' ? 'select-data' : 'format',
+        kind:
+          command === 'chart-select-data'
+            ? 'select-data'
+            : command === 'chart-trendlines'
+              ? 'trendlines'
+              : 'format',
         editKey,
       })
     }

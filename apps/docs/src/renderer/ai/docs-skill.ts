@@ -102,7 +102,13 @@ export function createDocsSkill(
       frozen = { scope: getSelectionScope(editor), doc: editor.state.doc }
       scoped = selectionOnly?.() === true && frozen.scope.isRange
       if (scoped) {
-        setAiScope(editor, frozen.scope.startIndex, frozen.scope.endIndex, partialSelection(editor, frozen.scope))
+        setAiScope(
+          editor,
+          frozen.scope.startIndex,
+          frozen.scope.endIndex,
+          partialSelection(editor, frozen.scope),
+          frozen.scope.cells,
+        )
         return buildSelectionOnlyContext(editor, frozen.scope)
       }
       clearAiScope(editor)

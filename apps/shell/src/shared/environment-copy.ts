@@ -82,7 +82,16 @@ const EN = {
     cli_ready: 'The built-in Office command starts and matches this installation version.',
     cli_missing: 'Built-in Office files are missing. Check updates or reinstall the app.',
     cli_start_failed:
-      'The built-in Office command did not pass its startup/version check. Check updates or installation.',
+      'The built-in Office launcher could not start. Check the application installation.',
+    cli_metadata_invalid: 'The Office command version information is invalid. Check for updates.',
+    cli_runtime_failed:
+      'The launcher started but the Office engine could not load. Check for updates.',
+    cli_permission_denied:
+      'The system denied access to the built-in Office command. Check application permissions.',
+    cli_timed_out: 'The built-in Office command did not respond in time. Try the check again.',
+    cli_invalid_response: 'The built-in Office command returned an invalid version response.',
+    cli_version_mismatch:
+      'The Office command version does not match this build. Restart after the update.',
     launcher_ready: 'External tools can discover this BigDog installation.',
     launcher_needs_update:
       'The app-owned discovery record is missing or stale. It can be updated automatically.',
@@ -206,7 +215,13 @@ const ZH: Copy = {
     storage_unavailable: '存储无法访问或路径冲突，请检查权限；自动修复不会替换已有数据。',
     cli_ready: '内置办公命令启动与版本检查通过。',
     cli_missing: '内置办公文件缺失，请检查更新或重新安装应用。',
-    cli_start_failed: '内置办公命令未通过启动或版本检查，请检查更新或安装状态。',
+    cli_start_failed: '内置办公命令启动器未能启动，请检查应用安装状态。',
+    cli_metadata_invalid: '内置办公命令的版本信息无效，请检查更新。',
+    cli_runtime_failed: '启动器可用，但办公命令引擎加载失败，请检查更新或安装完整性。',
+    cli_permission_denied: '系统拒绝了内置办公命令的访问或执行请求，请检查应用权限。',
+    cli_timed_out: '内置办公命令响应超时，请稍后重新检查。',
+    cli_invalid_response: '内置办公命令未返回有效的版本信息，请检查应用安装状态。',
+    cli_version_mismatch: '内置办公命令版本与当前构建不符，请在更新完成后重启应用。',
     launcher_ready: '外部工具可以发现当前大狗安装。',
     launcher_needs_update: '应用自有的命令发现记录缺失或过期，可以自动更新。',
     custom_launcher: '保留已有自定义入口，需要时可在集成中管理。',

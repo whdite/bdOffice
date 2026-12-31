@@ -1,3 +1,4 @@
+import { checkOfficeOutput } from '@genoffice/office-core'
 import { randomBytes } from 'node:crypto'
 import {
   closeSync,
@@ -64,19 +65,32 @@ async function commitStagedFile(
   filePath: string,
   writeInPlace: () => Promise<void>,
   witness?: ReturnType<typeof witnessBytes>,
+  beforeCommit?: () => Promise<void> | void,
 ): Promise<void> {
-  let usedFallback = false
+  // This is a precondition, not a rename error. Never enter the in-place
+  // fallback, publish a witness or discard an older rescue file on rejection.
+  let usedFallback: boolean
+  let recheck: (() => Promise<void>) | undefined
   try {
-    await renameWithRetry(tmp, filePath)
-  } catch {
+    recheck = await checkOfficeOutput(filePath, { staged: tmp })
+    await beforeCommit?.()
+    usedFallback = !(await renameWithRetry(tmp, filePath, recheck))
+    if (usedFallback) await recheck?.()
+  } catch (error) {
+    await unlink(tmp).catch(() => {})
+    throw error
+  }
+  if (usedFallback) {
     try {
-      await writeInPlace()
+      // A caller can reuse its buffer while waiting for verification. The
+      // inspected stage, and only that stage, supplies a verified fallback.
+      if (recheck) await copyFileInPlace(tmp, filePath)
+      else await writeInPlace()
     } catch (error) {
       // Keep the staged bytes when the rescue copy cannot be written.
       await keepRescueCopy(filePath, tmp)
       throw error
     }
-    usedFallback = true
   }
   publishSaveWitness(filePath, witness)
   if (usedFallback) await unlink(tmp).catch(() => {})
@@ -123,7 +137,11 @@ function syncFileBestEffortSync(path: string): void {
  * network mounts (gvfs SMB refuses with EEXIST, genoffice#1877); either way the
  * save falls back to an in-place write rather than failing.
  */
-export async function atomicWriteFile(filePath: string, data: Buffer): Promise<void> {
+export async function atomicWriteFile(
+  filePath: string,
+  data: Buffer,
+  beforeCommit?: () => Promise<void> | void,
+): Promise<void> {
   const witness = supportsSaveWitness(filePath) ? witnessBytes(data) : undefined
   const tmp = tempPathBeside(filePath)
   try {
@@ -133,16 +151,22 @@ export async function atomicWriteFile(filePath: string, data: Buffer): Promise<v
     await unlink(tmp).catch(() => {})
     throw error
   }
-  await commitStagedFile(tmp, filePath, () => writeFile(filePath, data), witness)
+  await commitStagedFile(tmp, filePath, () => writeFile(filePath, data), witness, beforeCommit)
 }
 
-async function renameWithRetry(tmp: string, filePath: string): Promise<void> {
+async function renameWithRetry(
+  tmp: string,
+  filePath: string,
+  recheck?: () => Promise<void>,
+): Promise<boolean> {
   for (let attempt = 0; ; attempt += 1) {
+    // Never treat a revision mismatch as a retryable filesystem error.
+    await recheck?.()
     try {
       await rename(tmp, filePath)
-      return
+      return true
     } catch (error) {
-      if (!isRetryableRename(error) || attempt >= RENAME_RETRY_DELAYS_MS.length) throw error
+      if (!isRetryableRename(error) || attempt >= RENAME_RETRY_DELAYS_MS.length) return false
       await sleep(RENAME_RETRY_DELAYS_MS[attempt] ?? 0)
     }
   }
@@ -170,20 +194,23 @@ export async function atomicCopyFile(source: string, filePath: string): Promise<
  * mid-stream keeps the previous file on disk instead of a truncated one
  * (genoffice#2123).
  */
-export async function atomicWriteVia(
+export async function atomicWriteVia<T>(
   filePath: string,
-  write: (tempPath: string) => Promise<void>,
-): Promise<void> {
+  write: (tempPath: string) => Promise<T>,
+  beforeCommit?: () => Promise<void> | void,
+): Promise<T> {
   const tmp = tempPathBeside(filePath)
+  let result: T
   try {
-    await write(tmp)
+    result = await write(tmp)
     await syncFileBestEffort(tmp)
   } catch (error) {
     await unlink(tmp).catch(() => {})
     throw error
   }
   const witness = supportsSaveWitness(filePath) ? await witnessStagedFile(tmp) : undefined
-  await commitStagedFile(tmp, filePath, () => copyFileInPlace(tmp, filePath), witness)
+  await commitStagedFile(tmp, filePath, () => copyFileInPlace(tmp, filePath), witness, beforeCommit)
+  return result
 }
 
 /**

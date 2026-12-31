@@ -62,7 +62,12 @@ import {
   type NewTableOptions,
 } from './insert'
 import { BLANK_SLIDE_XML } from './blank'
-import { escapeXmlAttr, hasContentTypeOverride, maxRelationshipIdNumber } from './xml-utils'
+import {
+  bindPartNamespaces,
+  escapeXmlAttr,
+  hasContentTypeOverride,
+  maxRelationshipIdNumber,
+} from './xml-utils'
 import { elementSpid } from './animation'
 import { stripStaleEmbeddedFonts } from './embedded-fonts'
 import { ensureCreationId, matchesElementRef } from './identity'
@@ -85,7 +90,6 @@ import type {
 } from './types'
 import { patchTableStyleXml, ensureTableStyleXml, type TableStyleEdit } from './table-edit'
 import {
-  CHART_REL_TYPE,
   cloneChartPart,
   cloneSlideChartParts,
   isChartRelType,
@@ -871,6 +875,7 @@ export function commitSaved(opened: OpenedPptx): void {
       delete el.dirtySrcRect
       delete el.dirtyPPr
     }
+    slide.bodyPrefix = bindPartNamespaces(slide.bodyPrefix, true)
     slide.originalXml = xml
     delete slide.structureDirty
     archive.entries.set(slide.path, Buffer.from(xml, 'utf8'))
@@ -923,7 +928,9 @@ function buildZip(opened: OpenedPptx): JSZip {
  * through as original bytes. With no dirty elements the result == originalXml.
  */
 export function patchSlideXml(slide: Slide): string {
-  const parts: string[] = [slide.bodyPrefix]
+  const parts: string[] = [
+    slideIsDirty(slide) ? bindPartNamespaces(slide.bodyPrefix, true) : slide.bodyPrefix,
+  ]
   for (const el of slide.elements) {
     parts.push(patchedElementXml(el))
     if (el.anchor.gapAfter) parts.push(el.anchor.gapAfter)
@@ -2080,7 +2087,7 @@ function registerNewSlide(opened: OpenedPptx, sourceIndex: number, newPath: stri
   const nextPres = srcTag
     ? pres.replace(srcTag, () => `${srcTag}${newSldId}`)
     : pres.replace('</p:sldIdLst>', () => `${newSldId}</p:sldIdLst>`)
-  archive.entries.set(presPath, Buffer.from(nextPres, 'utf8'))
+  archive.entries.set(presPath, Buffer.from(bindPartNamespaces(nextPres), 'utf8'))
 
   const slide = parseSlideFromArchive(archive, newPath)
   if (!slide) return null

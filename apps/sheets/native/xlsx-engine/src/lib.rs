@@ -268,7 +268,7 @@ impl WorkbookSessions {
         short_date_format: Option<&str>,
         cancelled: &AtomicBool,
     ) -> Result<WorkbookMetadata, SidecarError> {
-        self.open_with_options(path, locale, short_date_format, false, cancelled)
+        self.open_with_options(path, locale, short_date_format, false, false, cancelled)
     }
 
     pub(crate) fn open_with_options(
@@ -277,6 +277,7 @@ impl WorkbookSessions {
         locale: &str,
         short_date_format: Option<&str>,
         progressive: bool,
+        memory_saver: bool,
         cancelled: &AtomicBool,
     ) -> Result<WorkbookMetadata, SidecarError> {
         // Before any work: the host may have cancelled before this ran at all.
@@ -358,7 +359,8 @@ impl WorkbookSessions {
             untrusted_extents.push(can_stream && header.is_none());
             headers.push(header);
         }
-        let parallelism = if THREADS && sources.len() > 1 {
+        // On constrained devices avoid concurrent decompression buffers.
+        let parallelism = if THREADS && !memory_saver && sources.len() > 1 {
             thread::available_parallelism().map_or(1, |count| count.get().min(4))
         } else {
             1
@@ -630,7 +632,12 @@ impl WorkbookSessions {
             .enumerate()
             .filter_map(|(index, sheet)| (!sheet.hidden).then_some(index))
             .collect();
-        let scheduler = IndexScheduler::new(workers, visible, Arc::clone(&sources.cancelled));
+        let scheduler = IndexScheduler::new(
+            workers,
+            visible,
+            Arc::clone(&sources.cancelled),
+            memory_saver,
+        );
         let mut session = WorkbookSession {
             path: sources.path.clone(),
             sheets: sheets.clone(),

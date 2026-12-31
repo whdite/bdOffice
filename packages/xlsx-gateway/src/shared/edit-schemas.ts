@@ -1,4 +1,5 @@
 // Zod schemas and limits shared by the xlsx gateway and the sheets app IPC surface.
+import { chartTrendlineEditsSchema } from './chart-trendlines'
 import { z } from 'zod'
 
 import { PATTERN_TYPES } from '../domain/style-color'
@@ -169,6 +170,7 @@ export const workbookChartEditSchema = z
     chartPath: z.string().regex(/^xl\/charts\/[A-Za-z0-9._-]+\.xml$/),
     title: z.string().max(CHART_TEXT_WIRE_MAX).optional(),
     chartType: z.enum(['column', 'bar', 'line', 'area', 'pie', 'doughnut']).optional(),
+    trendlines: chartTrendlineEditsSchema.optional(),
     seriesColors: z.record(z.string().regex(/^[0-9]{1,3}$/), hexColorSchema).optional(),
     /// 'none' removes the legend; a side re-positions (creating it if needed).
     legend: z.enum(['none', 'right', 'bottom', 'top', 'left']).optional(),
@@ -228,6 +230,7 @@ export const workbookChartEditSchema = z
           .object({
             name: z.string().max(CHART_TEXT_WIRE_MAX),
             values: z.array(z.number().finite()).max(1_000),
+            blanks: z.array(z.number().int().min(0).max(999)).max(1_000).optional(),
             valuesRef: z.string().max(512).optional(),
             categories: z.array(z.string().max(CHART_CATEGORY_WIRE_MAX)).max(1_000).optional(),
             categoriesRef: z.string().max(512).optional(),
@@ -253,6 +256,7 @@ export const workbookChartEditSchema = z
             name: z.string().max(CHART_TEXT_WIRE_MAX).optional(),
             valuesRef: z.string().max(512).optional(),
             values: z.array(z.number().finite()).max(1_000).optional(),
+            blanks: z.array(z.number().int().nonnegative().max(999)).max(1_000).optional(),
             categoriesRef: z.string().max(512).optional(),
             categories: z.array(z.string().max(CHART_CATEGORY_WIRE_MAX)).max(1_000).optional(),
           })
@@ -273,6 +277,7 @@ export const workbookChartEditSchema = z
     (edit) =>
       edit.title !== undefined ||
       edit.chartType !== undefined ||
+      edit.trendlines !== undefined ||
       (edit.seriesColors && Object.keys(edit.seriesColors).length > 0) ||
       (edit.pointColors && Object.keys(edit.pointColors).length > 0) ||
       edit.legend !== undefined ||

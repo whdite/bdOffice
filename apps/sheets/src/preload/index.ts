@@ -1,3 +1,4 @@
+import type { ChartTrendline } from '@genoffice/xlsx-gateway/shared/chart-trendlines'
 import { editorFilesBridge } from '@genoffice/ui/editor-actions-api'
 import type { AiPanelPrefs } from '@genoffice/ui'
 import { MEASUREMENT_UNIT_CHANNELS } from '@genoffice/ui/measurement'
@@ -150,7 +151,8 @@ const desktopApi: DesktopApi = {
     ipcRenderer.on('app:chrome-pressed', listener)
     return () => ipcRenderer.removeListener('app:chrome-pressed', listener)
   },
-  reportOpenOutcome: (status, detail) => ipcRenderer.send('app:document-open-outcome', { status, detail }),
+  reportOpenOutcome: (status, detail) =>
+    ipcRenderer.send('app:document-open-outcome', { status, detail }),
   async selectWorkbook() {
     const result: unknown = await ipcRenderer.invoke(IPC_CHANNELS.selectWorkbook)
     if (result === null) return null
@@ -3194,6 +3196,7 @@ function parseSaveRequest(input: WorkbookSaveRequest): WorkbookSaveRequest {
         (typeof chartEdit.title !== 'string' || chartEdit.title.length > 255)) ||
       (chartEdit.chartType !== undefined &&
         !['column', 'bar', 'line', 'area'].includes(String(chartEdit.chartType))) ||
+      (chartEdit.trendlines !== undefined && !isChartTrendlineEdit(chartEdit.trendlines)) ||
       (chartEdit.seriesColors !== undefined && !isSeriesColors(chartEdit.seriesColors))
     ) {
       throw new Error('Invalid workbook chart edit.')
@@ -4617,6 +4620,7 @@ function parseChart(input: unknown): NonNullable<WorkbookVisualObject['chart']> 
     ) {
       throw new Error('Invalid workbook chart series.')
     }
+    const trendlines = parseChartTrendlines(entry.trendlines)
     const pointColors = parseChartPointColors(entry.pointColors)
     const pointLabels = parseChartPointLabels(entry.pointLabels)
     const pointExplosions = parseChartPointExplosions(entry.pointExplosions)
@@ -4631,6 +4635,7 @@ function parseChart(input: unknown): NonNullable<WorkbookVisualObject['chart']> 
       ...(entry.categoryFormat === undefined ? {} : { categoryFormat: entry.categoryFormat }),
       ...(entry.color === undefined ? {} : { color: entry.color }),
       ...(entry.trendline === undefined ? {} : { trendline: entry.trendline }),
+      ...(trendlines === undefined ? {} : { trendlines }),
       ...(entry.valuesRef === undefined ? {} : { valuesRef: entry.valuesRef }),
       ...(entry.categoriesRef === undefined ? {} : { categoriesRef: entry.categoriesRef }),
       ...(pointColors === undefined ? {} : { pointColors }),
@@ -4792,6 +4797,47 @@ function parseChartValueAxis(input: unknown): { min?: number; max?: number } | u
     ...(input.min === undefined ? {} : { min: input.min }),
     ...(input.max === undefined ? {} : { max: input.max }),
   }
+}
+
+// This sandbox cannot require Zod or workspace packages. Keep the runtime
+// boundary dependency-free. The main process applies the full edit schema.
+function parseChartTrendlines(input: unknown): ChartTrendline[] | undefined {
+  if (input === undefined) return undefined
+  if (!Array.isArray(input) || input.length > 12) throw Error('Invalid chart trendlines.')
+  return input.map((line): ChartTrendline => {
+    if (!isRecord(line)) throw Error('Invalid trendline.')
+    const { type, order, period, showEquation, showRSquared, intercept, forward, backward } = line
+    if (
+      type === undefined ||
+      !isOptionalEnum(type, ['linear', 'log', 'exp', 'power', 'poly', 'movingAvg'] as const) ||
+      (order !== undefined &&
+        (!isPositiveInteger(order) || order < 2 || order > 6 || type !== 'poly')) ||
+      (period !== undefined &&
+        (!isPositiveInteger(period) || period < 2 || period > 255 || type !== 'movingAvg')) ||
+      (showEquation !== undefined && typeof showEquation !== 'boolean') ||
+      (showRSquared !== undefined && typeof showRSquared !== 'boolean') ||
+      !isOptionalFiniteNumber(intercept) ||
+      !isOptionalFiniteNumber(forward) ||
+      (forward ?? 0) < 0 ||
+      !isOptionalFiniteNumber(backward) ||
+      (backward ?? 0) < 0
+    )
+      throw Error('Invalid chart trendline parameters.')
+    return { type, order, period, showEquation, showRSquared, intercept, forward, backward }
+  })
+}
+
+function isChartTrendlineEdit(input: unknown): boolean {
+  if (!isRecord(input)) return false
+  const entries = Object.entries(input)
+  return (
+    entries.length > 0 &&
+    entries.length <= 256 &&
+    entries.every(
+      ([index, lines]) =>
+        /^(0|[1-9]\d{0,2})$/.test(index) && parseChartTrendlines(lines) !== undefined,
+    )
+  )
 }
 
 function parseChartPointColors(

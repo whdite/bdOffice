@@ -228,3 +228,56 @@ export function createI18n<D extends Record<string, string>>(dicts: LangDicts<D>
 
 export * from './font-names'
 export * from './common-ribbon'
+
+/**
+ * Renderers keep synchronous Chinese/English dictionaries (also used by the
+ * CLI and the initial spreadsheet menus). Other shards are local chunks.
+ * Resolve only the requested language and coalesce concurrent menu loads.
+ */
+export function createEditorI18n<D extends Record<string, string>>(
+  defaults: { zh: D; en: Record<keyof D, string> },
+  load: (lang: Exclude<Lang, 'zh' | 'en'>) => Promise<Record<keyof D, string>>,
+) {
+  const dictionaries = Object.fromEntries(
+    LANGS.map((l) => [l, l === 'zh' ? defaults.zh : defaults.en]),
+  ) as LangDicts<D>
+  const pending = new Map<Lang, Promise<void>>()
+  function ensure(lang: Lang): Promise<void> {
+    if (lang === 'zh' || lang === 'en' || !isLang(lang) || dictionaries[lang] !== defaults.en)
+      return Promise.resolve()
+    const current = pending.get(lang)
+    if (current) return current
+    const work = load(lang)
+      .then((dictionary) => {
+        dictionaries[lang] = dictionary
+      })
+      .catch(() => {
+        // Editing must remain available when a locale chunk is missing.
+        console.warn('[i18n] Language pack unavailable, using English:', lang)
+      })
+      .finally(() => pending.delete(lang))
+    pending.set(lang, work)
+    return work
+  }
+  function follow(
+    subscribe: (handler: (lang: Lang) => void) => () => void,
+    update: (lang: Lang) => void,
+  ) {
+    let epoch = 0
+    const stop = subscribe((next) => {
+      const revision = ++epoch
+      if (next === 'zh' || next === 'en' || dictionaries[next] !== defaults.en) {
+        update(next)
+        return
+      }
+      void ensure(next).then(() => {
+        if (revision === epoch) update(next)
+      })
+    })
+    return () => {
+      epoch++
+      stop()
+    }
+  }
+  return { translate: createI18n(dictionaries), ensure, follow }
+}

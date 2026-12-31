@@ -176,6 +176,26 @@ pub struct DrawingAnchor {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChartTrendline {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub period: Option<u32>,
+    pub show_equation: bool,
+    #[serde(rename = "showRSquared")]
+    pub show_r_squared: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intercept: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forward: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub backward: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ChartSeries {
     pub name: String,
     /// `c:tx/c:strRef/c:f` when the series name is a cell reference whose
@@ -197,6 +217,8 @@ pub struct ChartSeries {
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trendline: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub trendlines: Vec<ChartTrendline>,
     /// `c:f` range references, so the renderer can offer data-range editing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values_ref: Option<String>,

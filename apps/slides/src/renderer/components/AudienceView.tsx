@@ -10,85 +10,38 @@
  * Navigation input (clicks/→ etc.) is sent back for presenter arbitration (audienceNav); Esc ends
  * the whole show.
  */
-import React, { useEffect, useRef, useState } from 'react'
-import type { RenderFill, RenderNode, RenderSlide } from '@genoffice/pptx-render'
-import type { AnimationItem, ShapeKey, ShowSyncState, TransitionKind } from '../../shared/ipc'
+import { useSlideImages } from '../use-slide-images'
+import { imagePages } from '../slide-image-urls'
+import { useShowMetadata } from '../show-metadata'
+import { useShowWheel } from '../show-wheel'
+import React, { useEffect, useRef, useState, useMemo } from 'react'
+import type { RenderSlide } from '@genoffice/pptx-render'
+import type { ShowSyncState, TransitionKind } from '../../shared/ipc'
 import { AnimatedSlideStage, useAnimPlayer } from './AnimatedSlide'
 import { ShowMediaLayer } from './ShowMediaLayer'
 import { useI18n } from '../i18n/locale'
 import { MorphStage } from './MorphStage'
 import { InkLayer, type InkStroke } from './ShowInk'
 import { mergeBroadcastUpdate } from '../../shared/slide-update'
-import { setImageSource } from '../image-loader'
 
 const ANIMATED = ['fade', 'push', 'wipe', 'split', 'circle'] as const
-
-/** dataUrl → HTMLImageElement (picture elements/picture fills/background images, recursing into groups and table cells) */
-function useSlideImages(slides: RenderSlide[] | null): Map<string, HTMLImageElement> {
-  const [images, setImages] = useState<Map<string, HTMLImageElement>>(new Map())
-  useEffect(() => {
-    if (!slides || slides.length === 0) return
-    const urls = new Set<string>()
-    const addFillUrl = (fill: RenderFill | undefined) => {
-      if (fill && fill.kind === 'image' && fill.dataUrl) urls.add(fill.dataUrl)
-    }
-    const walk = (nodes: readonly RenderNode[]) => {
-      for (const n of nodes) {
-        if (n.type === 'picture' && n.dataUrl) urls.add(n.dataUrl)
-        if ((n.type === 'shape' || n.type === 'text') && n.fill) addFillUrl(n.fill)
-        if (n.type === 'group' && Array.isArray(n.children)) walk(n.children)
-        if (n.type === 'table' && Array.isArray(n.cells)) {
-          for (const c of n.cells) if (c.fill) addFillUrl(c.fill)
-        }
-      }
-    }
-    for (const s of slides) {
-      addFillUrl(s.background)
-      walk(s.nodes)
-    }
-    let cancelled = false
-    const loaded = new Map<string, HTMLImageElement>()
-    let pending = 0
-    const done = () => {
-      if (--pending === 0 && !cancelled && loaded.size > 0) {
-        setImages((prev) => {
-          const m = new Map(prev)
-          for (const [k, v] of loaded) m.set(k, v)
-          return m
-        })
-      }
-    }
-    urls.forEach((u) => {
-      pending++
-      const img = new Image()
-      img.onload = () => {
-        loaded.set(u, img)
-        done()
-      }
-      img.onerror = done
-      setImageSource(img, u)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [slides])
-  return images
-}
 
 export function AudienceView() {
   const { t } = useI18n()
   const [slides, setSlides] = useState<RenderSlide[] | null>(null)
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight })
-  const images = useSlideImages(slides)
   const [sync, setSync] = useState<ShowSyncState | null>(null)
-  const [allAnims, setAllAnims] = useState<AnimationItem[][] | null>(null)
-  const transRef = useRef<TransitionKind[]>([])
-  const keysRef = useRef<ShapeKey[][]>([])
   const [anim, setAnim] = useState<{ kind: TransitionKind; nonce: number }>({
     kind: 'none',
     nonce: 0,
   })
   const [morph, setMorph] = useState<{ fromIdx: number; toIdx: number; nonce: number } | null>(null)
+  const index = sync?.idx ?? 0
+  const pages = useMemo(
+    () => imagePages(slides ?? [], [index, morph?.fromIdx, index + 1, index - 1]),
+    [slides, index, morph?.fromIdx],
+  )
+  const { images } = useSlideImages(pages)
   const [strokes, setStrokes] = useState<InkStroke[]>([])
   const [laser, setLaser] = useState<{ x: number; y: number } | null>(null)
 
@@ -133,23 +86,14 @@ export function AudienceView() {
     [],
   )
 
-  useEffect(() => {
-    if (!slides) return
-    let cancelled = false
-    void Promise.all(slides.map((_, i) => window.slidesApi.getTransition(i))).then((kinds) => {
-      if (!cancelled) transRef.current = kinds
-    })
-    void Promise.all(slides.map((_, i) => window.slidesApi.getAnimations(i))).then((lists) => {
-      if (!cancelled) setAllAnims(lists)
-    })
-    void Promise.all(slides.map((_, i) => window.slidesApi.getShapeKeys(i))).then((keys) => {
-      if (!cancelled) keysRef.current = keys
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [slides])
-
+  const { current: page, getPage } = useShowMetadata(
+    slides,
+    'audience',
+    index,
+    index + 1,
+    index - 1,
+    morph?.fromIdx,
+  )
   useEffect(() => {
     const offSync = window.slidesApi.onShowSync(setSync)
     const offInk = window.slidesApi.onShowInk((ev) => {
@@ -215,14 +159,14 @@ export function AudienceView() {
   const shownRef = useRef(-1)
   const cursorRef = useRef('')
   useEffect(() => {
-    if (!sync || !slides || !allAnims) return
+    if (!sync || !slides || !page) return
     const cursor = `${sync.idx}:${sync.played}:${sync.playing}`
     if (cursor !== cursorRef.current) {
       cursorRef.current = cursor
       // Same page: media steps reached since the last cursor still fire; a forward page turn
       // fires everything as reached; landing backwards on a played page fires nothing
       player.seek(
-        allAnims[sync.idx] ?? [],
+        page.animations,
         sync.played,
         sync.playing,
         shownRef.current === sync.idx ? 'keep' : sync.fresh ? 'fresh' : 'all',
@@ -233,7 +177,7 @@ export function AudienceView() {
       shownRef.current = sync.idx
       let kind: TransitionKind = 'none'
       if (sync.fresh && from >= 0) {
-        kind = transRef.current[sync.idx] ?? 'none'
+        kind = page.transition
         if (kind === 'random') kind = ANIMATED[Math.floor(Math.random() * ANIMATED.length)]!
       }
       if (kind === 'morph' && from >= 0 && from !== sync.idx) {
@@ -249,7 +193,11 @@ export function AudienceView() {
     }
     // player.seek has a stable reference
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sync, slides, allAnims])
+  }, [sync, slides, page])
+
+  const wheelSurface = useShowWheel(
+    sync && slide ? (direction) => window.slidesApi.audienceNav(direction) : null,
+  )
 
   if (!slide || !sync) {
     return <div className="slideshow" />
@@ -261,6 +209,7 @@ export function AudienceView() {
   return (
     <div
       className="slideshow"
+      ref={wheelSurface}
       onClick={() => window.slidesApi.audienceNav('next')}
       onContextMenu={(e) => {
         e.preventDefault()
@@ -276,8 +225,8 @@ export function AudienceView() {
               <MorphStage
                 from={slides![morph.fromIdx]!}
                 to={slides![morph.toIdx]!}
-                fromKeys={keysRef.current[morph.fromIdx] ?? []}
-                toKeys={keysRef.current[morph.toIdx] ?? []}
+                fromKeys={getPage(morph.fromIdx)?.keys ?? []}
+                toKeys={getPage(morph.toIdx)?.keys ?? []}
                 images={images}
                 width={fitW}
                 onDone={() => setMorph(null)}

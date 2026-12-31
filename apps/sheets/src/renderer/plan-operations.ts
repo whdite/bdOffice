@@ -5,6 +5,7 @@
  * preview plan; runDeterministicPlan does the same for the regex planner.
  * Extracted from App.tsx; App-scope state comes in through PlanContext.
  */
+import { validateScatterTrends } from '@genoffice/xlsx-gateway/domain/chart-trendline'
 import { planPrompt } from '../ai/deterministic-planner'
 import {
   columnIndex,
@@ -19,6 +20,8 @@ import {
   CHART_EDIT_TYPES,
   chartCellLimitError,
   chartDataFromColumns,
+  applyChartStateEdit,
+  buildChartVisual,
   chartDataFromValues,
 } from '@genoffice/xlsx-gateway/domain/chart-visual'
 import type { InMemoryWorkbookAdapter } from '@genoffice/xlsx-gateway/domain/in-memory-workbook'
@@ -170,6 +173,25 @@ export function proposeOperations(
           )
           if (!visual) {
             return { ok: false, error: `Unknown chart: ${operation.chartPath}` }
+          }
+          if (operation.trendlines) {
+            if (!visual.chart || operation.chartType)
+              return { ok: false, error: 'Select a scatter chart without changing its type.' }
+            const current = applyChartStateEdit(
+              visual.chart,
+              state.editJournal.chartEdits.get(operation.chartPath),
+            )
+            try {
+              if (
+                !operation.seriesData?.length &&
+                current.series.every((series) => series.values.length)
+              )
+                validateScatterTrends(current, operation.trendlines)
+              else if (current.chartTypes[0] !== 'scatterChart')
+                throw Error('Trendline editing requires a scatter chart.')
+            } catch (error) {
+              return { ok: false, error: error instanceof Error ? error.message : String(error) }
+            }
           }
           // Save-time chart patching fails closed on non-convertible plots;
           // reject here so the user never sees Apply succeed and ⌘S fail.
@@ -327,8 +349,24 @@ export function proposeOperations(
             const values = targetSheet.getRange(operation.dataRange).getRawValues() as (
               string | number | boolean | null | undefined
             )[][]
+            if (operation.trendlines && operation.chartType !== 'scatter')
+              return { ok: false, error: 'Trendline editing requires a scatter chart.' }
             if (rangeLoaded && !writtenThisBatch) {
-              if (operation.columns) {
+              if (operation.trendlines) {
+                try {
+                  buildChartVisual({
+                    ...operation,
+                    id: 'preview',
+                    sheetName: targetSheet.getSheetName(),
+                    values,
+                  })
+                } catch (error) {
+                  return {
+                    ok: false,
+                    error: error instanceof Error ? error.message : String(error),
+                  }
+                }
+              } else if (operation.columns) {
                 // The named-columns probe refuses a named column with no
                 // numbers outright. Geometry errors cannot fire here — the
                 // letters were just checked against the bounds above.

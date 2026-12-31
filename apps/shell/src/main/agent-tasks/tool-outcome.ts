@@ -1,5 +1,14 @@
 import type { ToolExecution, ToolEffect } from '@genoffice/agent-core'
+import type { Action, QueueState } from '@genoffice/office-core'
 import type { TaskStepStart } from './assistant-store'
+
+// This decision never starts an executor. The store's atomic claim is still
+// required, even when both implementations return 'claim'.
+export function taskDispatch(q: QueueState): Action {
+  if (!q.sessionActive) return 'wait_session'
+  if (q.fileEntry) return q.waitingFile ? 'defer' : 'wait_editor'
+  return q.running || q.sessionBusy ? 'defer' : 'claim'
+}
 
 /** The document adapter's structured write receipt also exists in pre-1.0.4 ledgers.
  * A positive acknowledgement prevents replay. Saved bytes and delivery checks remain separate. */

@@ -1,3 +1,4 @@
+import { officePerformanceMode } from '@genoffice/office-core'
 import { spawn } from 'node:child_process'
 import { decodeChunksUtf8 } from '@genoffice/electron-utils'
 
@@ -39,6 +40,7 @@ export interface CliRunOutcome {
   /** process exit code, or -1 when the process never started/produced output */
   code: number
   json?: CliJsonOk | CliJsonError
+  failure?: 'permission' | 'missing_executable' | 'spawn' | 'timeout'
   stdout: string
   stderr: string
 }
@@ -86,6 +88,12 @@ function parseJson(stdout: string): CliJsonOk | CliJsonError | undefined {
 /** Child output budget: past this the buffers are truncated and the child killed. */
 export const MAX_CLI_OUTPUT_BYTES = 64 * 1024 * 1024
 
+export function cliSpawnFailure(error: unknown): 'permission' | 'missing_executable' | 'spawn' {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'EACCES' || code === 'EPERM') return 'permission'
+  return code === 'ENOENT' ? 'missing_executable' : 'spawn'
+}
+
 export function createCliRunner(paths: CliRunnerPaths): CliRunner {
   return {
     run(args, options = {}) {
@@ -98,7 +106,13 @@ export function createCliRunner(paths: CliRunnerPaths): CliRunner {
         : 120_000
       return new Promise<CliRunOutcome>((resolve) => {
         const child = spawn(paths.executable, [paths.entry, ...args, '--json'], {
-          env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', ...paths.env, ...options.env },
+          env: {
+            ...process.env,
+            ...paths.env,
+            ...options.env,
+            ELECTRON_RUN_AS_NODE: '1',
+            BDO_PERFORMANCE_MODE: officePerformanceMode(),
+          },
           ...(options.cwd ? { cwd: options.cwd } : {}),
           windowsHide: true,
           detached: process.platform !== 'win32',
@@ -183,6 +197,7 @@ export function createCliRunner(paths: CliRunnerPaths): CliRunner {
             code: -1,
             stdout: text.stdout,
             stderr: `${text.stderr}\nbigdogoffice timed out`,
+            failure: 'timeout',
           })
         }, timeoutMs)
         child.stdout?.on('data', (chunk: Buffer) => onChunk(chunk, 'out'))
@@ -194,6 +209,7 @@ export function createCliRunner(paths: CliRunnerPaths): CliRunner {
             code: -1,
             stdout: text.stdout,
             stderr: `${text.stderr}\n${String(err)}`,
+            failure: cliSpawnFailure(err),
           })
         })
         child.on('close', (code) => {

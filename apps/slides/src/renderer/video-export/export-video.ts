@@ -3,6 +3,7 @@
  * animation steps run back to back, recorded narration on the audio track — and encodes the
  * frames into an MP4 next to the deck. Progress and cancellation flow through the dialog.
  */
+import { resolveExportImages } from '../export-images-cache'
 import type { RenderSlide } from '@genoffice/pptx-render'
 import { buildSteps, computeNodeStates } from '../animation-play'
 import type { FrameRenderer } from './frames'
@@ -145,7 +146,9 @@ export async function exportVideo(
     writer = mp4
     // Loaded on demand: the Konva stages pull react-konva into every importer of file-actions otherwise
     const { FrameRenderer } = await import('./frames')
-    const renderer = new FrameRenderer(size.width, size.height, input.images)
+    const images = new Map<string, HTMLImageElement>()
+    let ready = -1
+    const renderer = new FrameRenderer(size.width, size.height, images)
     frames = renderer
     const compose = document.createElement('canvas')
     compose.width = size.width
@@ -201,6 +204,13 @@ export async function exportVideo(
       }
       const tMs = (f * 1000) / VIDEO_FPS
       const seg = segmentAt(segments, tMs)!
+      if (ready !== seg.index) {
+        const required = shown.slice(Math.max(0, seg.index - 1), seg.index + 1)
+        const loaded = await resolveExportImages(required, input.images, images, signal)
+        images.clear()
+        for (const [key, value] of loaded) images.set(key, value)
+        ready = seg.index
+      }
       await feedAudio(seg)
       const tRel = tMs - seg.startMs
       let frame: HTMLCanvasElement
@@ -258,6 +268,7 @@ export async function exportVideo(
     return { ok: true, path: input.path }
   } catch (e) {
     await writer?.abort()
+    if (signal.aborted) return cancelled()
     if (e instanceof EncoderUnsupportedError)
       return { ok: false, unsupported: true, error: e.message }
     return { ok: false, error: String(e) }

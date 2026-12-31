@@ -1,3 +1,4 @@
+import { checkOfficeOutput } from '@genoffice/office-core'
 import { basename, dirname, extname, join, delimiter } from 'node:path'
 import { randomUUID, createHash } from 'node:crypto'
 import {
@@ -132,8 +133,8 @@ const extension = (name: string) => extname(name).toLowerCase().slice(1)
 const errorText = (e: unknown) => (e instanceof Error ? e.message.slice(0, 400) : '操作未完成')
 const hash = (data: Uint8Array) => createHash('sha256').update(data).digest('hex')
 const clean = (s: string) =>
-  basename(s)
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_')
+  Array.from(basename(s), (ch) => (ch.charCodeAt(0) < 32 || /[<>:"/\\|?*]/.test(ch) ? '_' : ch))
+    .join('')
     .replace(/[ .]+$/, '')
 const maxBytes = 160 * 1024 * 1024
 interface Handle extends Source {
@@ -143,7 +144,7 @@ interface Handle extends Source {
 }
 interface Draft {
   id: string
-  outputs: Array<{ row: OfficeRow; data: Uint8Array; pdf?: Uint8Array }>
+  outputs: Array<{ row: OfficeRow; data: Uint8Array; digest: string; pdf?: Uint8Array }>
   sources: Handle[]
   folder: string
   inLibrary: boolean
@@ -178,6 +179,11 @@ export class OfficeJobs {
   private active?: AbortController
   private draft?: Draft
   private expiry?: NodeJS.Timeout
+
+  get hasPendingWork(): boolean {
+    return !!this.active || !!this.draft
+  }
+
   constructor(private readonly host: Host) {}
   // Only the trusted host resolves handles into paths, never the renderer IPC.
   receipt(id: string) {
@@ -549,8 +555,12 @@ export class OfficeJobs {
             preview: r.preview,
           }
           if (!row.name || !r.data.byteLength) throw Error('结果校验失败')
-          draft.rows.push(row)
           const data = inLibrary ? inputs[0]!.data : r.data
+          // Validate the actual bytes the job will publish, including the
+          // original template when adding to a library, before any batch write.
+          const digest = hash(data)
+          await checkOfficeOutput(row.name, data, signal)
+          draft.rows.push(row)
           let pdf: Uint8Array | undefined
           if (draft.outputs.length < 3 && total < 200 * 1024 * 1024) {
             try {
@@ -564,7 +574,7 @@ export class OfficeJobs {
               row.note += '。页面预览未完成，请打开副本核对。' + errorText(e)
             }
           }
-          draft.outputs.push({ row, data, pdf })
+          draft.outputs.push({ row, data, digest, pdf })
           total += data.byteLength
         }
         draft.sources.push(...batch)
@@ -591,9 +601,13 @@ export class OfficeJobs {
     for (const h of draft.sources) await this.current(h)
     signal.throwIfAborted()
     this.clear()
+    // The transform or the previewer may still hold the buffers. Bind the
+    // entire batch to what was inspected before publishing its first file.
+    if (draft.outputs.some(({ data, digest }) => hash(data) !== digest))
+      throw Error('预演后的内容已发生变化，请重新预演。')
     const temp = await mkdtemp(join(folder, '.office-work-'))
     try {
-      for (const { row, data } of draft.outputs) {
+      for (const { row, data, digest } of draft.outputs) {
         delete row.image
         delete row.pages
         delete row.slot
@@ -604,7 +618,7 @@ export class OfficeJobs {
           this.host.progress?.('正在保存 ' + row.name)
           const stage = join(temp, randomUUID() + ext)
           await writeFile(stage, data, { flag: 'wx' })
-          if (hash(await readFile(stage)) !== hash(data)) throw Error('写入后内容不一致')
+          if (hash(await readFile(stage)) !== digest) throw Error('写入后内容不一致')
           for (let n = 0; n < 1000; n++) {
             const name = n ? base + ' (' + n + ')' + ext : row.name
             const target = join(folder, name)
@@ -619,12 +633,12 @@ export class OfficeJobs {
             }
             this.pendingWrites.set(row, target)
             row.name = name
-            if (hash(await readFile(target)) !== hash(data))
-              throw Error('写入后校验未通过，请检查文件')
+            const saved = await readFile(target)
+            if (hash(saved) !== digest) throw Error('写入后校验未通过，请检查文件')
             row.output = (await this.select(target, draft.inLibrary, true)).id
-            if (!draft.inLibrary) this.host.witness?.(target, data)
+            if (!draft.inLibrary) this.host.witness?.(target, saved)
             this.pendingWrites.delete(row)
-            this.digests.set(row, hash(data))
+            this.digests.set(row, digest)
             break
           }
           if (!row.output) throw Error('同名文件过多')

@@ -1,3 +1,4 @@
+import { selectedCellContext } from './selected-cells'
 import type { Editor } from '@tiptap/core'
 import type { AgentToolCall } from '@genoffice/agent-core'
 import { t } from '../i18n/locale'
@@ -69,6 +70,21 @@ export function runScopedTool(
   if (SCOPE_OFF_TOOLS.has(call.name)) return refused(SCOPE_TOOL_ERROR)
   const storage = editor.storage.aiScopeGuard
   if (!storage?.range) return refused(SCOPE_EDIT_ERROR)
+  const cells = storage.range?.cells
+  if (cells && (call.name === 'get_document_context' || call.name === 'read_blocks')) {
+    return {
+      summary: t('aiSumReadBlocks'),
+      mutated: false,
+      output:
+        'Selected cells only. Zero-based row and column.\n' +
+        selectedCellContext(editor.state.doc, cells),
+    }
+  }
+  if (cells && call.name === 'replace_selection')
+    return refused(
+      'Use a table edit on the selected cells. A table cell selection is not one continuous text range.',
+    )
+
   const blockedBefore = storage.blocked
   const docBefore = editor.state.doc
   storage.enforcing = true

@@ -148,7 +148,12 @@ async function describeWorkbook(path: string): Promise<Description> {
   const wb = await workbookSummary(path)
   return {
     headline: `${wb.sheets.length} sheets`,
-    fields: { sheets: wb.sheets, active_sheet: wb.activeSheet, defined_names: wb.definedNames },
+    fields: {
+      sheets: wb.sheets,
+      active_sheet: wb.activeSheet,
+      defined_names: wb.definedNames,
+      ...(wb.charts.length ? { charts: wb.charts } : {}),
+    },
   }
 }
 

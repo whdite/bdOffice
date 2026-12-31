@@ -1,3 +1,4 @@
+import { validateScatterTrends, chartNumbers } from './chart-trendline'
 import {
   copyTargetBounds,
   expandToPrimitiveOps,
@@ -661,11 +662,7 @@ function applyLayoutOp(snapshot: WorkbookSnapshot, op: LayoutOperation): void {
         ...(entry.valuesRange === undefined
           ? {}
           : {
-              values: vector(entry.valuesRange).map((value) => {
-                const numeric =
-                  typeof value === 'number' ? value : Number(String(value ?? '').trim())
-                return Number.isFinite(numeric) ? numeric : 0
-              }),
+              ...chartNumbers(vector(entry.valuesRange)),
             }),
         ...(entry.categoriesRange === undefined
           ? {}
@@ -675,6 +672,7 @@ function applyLayoutOp(snapshot: WorkbookSnapshot, op: LayoutOperation): void {
     const edit: ChartStateEdit = {
       ...(op.title === undefined ? {} : { title: op.title }),
       ...(op.chartType === undefined ? {} : { chartType: op.chartType }),
+      ...(op.trendlines === undefined ? {} : { trendlines: op.trendlines }),
       ...(op.seriesColors === undefined ? {} : { seriesColors: op.seriesColors }),
       ...(op.legend === undefined ? {} : { legend: op.legend }),
       ...(op.dataLabels === undefined ? {} : { dataLabels: op.dataLabels }),
@@ -683,6 +681,7 @@ function applyLayoutOp(snapshot: WorkbookSnapshot, op: LayoutOperation): void {
       ...(series.length > 0 ? { series } : {}),
     }
     const chart = applyChartStateEdit(chartVisual.chart, edit)
+    if (op.trendlines) validateScatterTrends(chart, op.trendlines)
     replaceSheet(snapshot, {
       ...sheet,
       visuals: (sheet.visuals ?? []).map((entry) =>
@@ -701,6 +700,7 @@ function applyLayoutOp(snapshot: WorkbookSnapshot, op: LayoutOperation): void {
         sheetId: sheet.id,
         sheetName: sheet.name,
         chartType: op.chartType,
+        trendlines: op.trendlines,
         dataRange: op.dataRange,
         title: op.title,
         anchorCell: op.anchorCell,

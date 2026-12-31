@@ -28,6 +28,33 @@ export function AppFrame({ initialOnboardingSeen, initialDesktop }: AppFrameProp
     })
   }, [])
   const [homeActive, setHomeActive] = useState(true)
+  const [decorate, setDecorate] = useState(false)
+  useEffect(() => {
+    let generation = 0
+    const refresh = () => {
+      const request = ++generation
+      if (document.hidden) {
+        setDecorate(false)
+        return
+      }
+      void window.aiOffice
+        .isMemorySaverActive?.()
+        .then((saving) => {
+          if (generation === request) setDecorate(!saving)
+        })
+        .catch(() => {
+          if (generation === request) setDecorate(false)
+        })
+    }
+    refresh()
+    document.addEventListener('visibilitychange', refresh)
+    window.addEventListener('bdo-performance-changed', refresh)
+    return () => {
+      generation++
+      document.removeEventListener('visibilitychange', refresh)
+      window.removeEventListener('bdo-performance-changed', refresh)
+    }
+  }, [])
   const [showOnboarding, setShowOnboarding] = useState(!initialOnboardingSeen)
   const [connectionOnly, setConnectionOnly] = useState(false)
   const [telemetryStatus, setTelemetryStatus] = useState<TelemetryStatus | null>(null)
@@ -122,6 +149,9 @@ export function AppFrame({ initialOnboardingSeen, initialDesktop }: AppFrameProp
        * by the main process to cover this area — only Home paints its own content here. */}
       <div
         className="app-frame-content"
+        data-hero-motion={
+          decorate && homeActive && tabsReady && !showOnboarding && !showLog ? 'on' : 'off'
+        }
         inert={showLog || showOnboarding}
         style={{
           visibility: homeActive ? 'visible' : 'hidden',

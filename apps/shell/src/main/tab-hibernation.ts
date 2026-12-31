@@ -1,3 +1,4 @@
+import type { OfficeResources } from '@genoffice/office-core'
 /**
  * Which background tabs to put to sleep. Pure: the tab manager feeds it a
  * snapshot and acts on the ids it returns.
@@ -25,9 +26,28 @@ export interface SleepPolicy {
 }
 
 export const DEFAULT_IDLE_MS = 10 * 60_000
-export const SLEEP_SWEEP_INTERVAL_MS = 60_000
+export const SLEEP_SWEEP_INTERVAL_MS = 15_000
 /** share of physical memory the app's processes may use before idleness stops mattering */
 export const MEMORY_BUDGET_SHARE = 0.3
+
+/** Manual settings override the automatic cap, but never memory pressure.
+ * Count editor processes, not the home launcher, in every mode. */
+export function liveTabPolicy(resources: OfficeResources): SleepPolicy {
+  if (resources.economy)
+    return { maxLiveTabs: resources.total <= 4 * 2 ** 30 ? 1 : 2, idleMs: 45_000 }
+  const capacity = defaultMaxLiveTabs(resources.total)
+  return resources.mode === 'responsive'
+    ? { maxLiveTabs: capacity, idleMs: DEFAULT_IDLE_MS }
+    : { maxLiveTabs: Math.min(8, Math.ceil(capacity * 0.6)), idleMs: 180_000 }
+}
+
+export const WORKBOOK_BURST_MS = 60_000
+export const SPARE_TTL_MS = 30_000
+export const PRESSURE_IDLE_MS = 8_000
+
+export function canPrewarmSheets(resources: OfficeResources, burst: boolean): boolean {
+  return resources.prewarm === 'always' || (resources.prewarm === 'burst' && burst)
+}
 
 /** 4 live tabs on an 8 GB machine, 8 on 16 GB, 12 from 32 GB up */
 export function defaultMaxLiveTabs(totalMemoryBytes: number): number {
@@ -52,12 +72,24 @@ export function pickTabsToSleep(
   now: number,
   overBudget = false,
 ): string[] {
-  const byAge = [...candidates].sort((a, b) => a.lastActiveAt - b.lastActiveAt)
-  if (overBudget) return byAge.slice(0, 1).map((c) => c.id)
-  const excess = liveCount - policy.maxLiveTabs
-  if (excess <= 0) return []
-  return byAge
-    .filter((c) => now - c.lastActiveAt >= policy.idleMs)
-    .slice(0, excess)
-    .map((c) => c.id)
+  const { order, limit } = tabSleepPlan(candidates, liveCount, policy, now, overBudget)
+  return order.slice(0, limit).map((c) => c.id)
+}
+
+/** Plan before asking any renderer for its dirty state. A dirty or busy
+ * candidate does not spend a slot, so the next oldest can be tried. */
+export function tabSleepPlan(
+  candidates: readonly SleepCandidate[],
+  liveCount: number,
+  policy: SleepPolicy,
+  now: number,
+  overBudget = false,
+) {
+  const limit = overBudget ? 1 : Math.max(0, liveCount - policy.maxLiveTabs)
+  const order = limit
+    ? candidates
+        .filter((c) => overBudget || now - c.lastActiveAt >= policy.idleMs)
+        .sort((a, b) => a.lastActiveAt - b.lastActiveAt)
+    : []
+  return { order, limit }
 }

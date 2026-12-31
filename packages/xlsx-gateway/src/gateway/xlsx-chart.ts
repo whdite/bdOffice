@@ -1,3 +1,5 @@
+import { scatterCoordinates } from '../domain/chart-trendline'
+import { scatterPointXml, setScatterTrendlines } from './xlsx-chart-trendlines'
 import type { WorkbookChartEdit } from '../shared/edit-schemas'
 
 /// Surgical edits to a chart part (xl/charts/chartN.xml): title text, chart
@@ -216,7 +218,14 @@ export function applyChartEdit(chartXml: string, edit: WorkbookChartEdit): strin
   if (edit.pointExplosions !== undefined) xml = setPointExplosions(xml, edit.pointExplosions)
   if (edit.series !== undefined) {
     for (const entry of edit.series) {
-      xml = setSeriesData(xml, entry)
+      xml = setSeriesData(xml, entry, !!edit.trendlines?.[entry.index]?.length)
+    }
+  }
+  if (edit.trendlines) {
+    try {
+      xml = setScatterTrendlines(xml, edit.trendlines)
+    } catch (error) {
+      throw new ChartEditError(error instanceof Error ? error.message : 'Invalid chart trendlines.')
     }
   }
   return xml
@@ -662,10 +671,12 @@ function buildSeriesReplacement(
 }
 
 /// numRef with cache when a ref is given, numLit otherwise.
-function numDataXml(ref: string | undefined, values: readonly number[]): string {
-  const points =
-    `<c:ptCount val="${values.length}"/>` +
-    values.map((value, idx) => `<c:pt idx="${idx}"><c:v>${value}</c:v></c:pt>`).join('')
+function numDataXml(
+  ref: string | undefined,
+  values: readonly (number | undefined)[],
+  blanks?: readonly number[],
+): string {
+  const points = `<c:ptCount val="${values.length}"/>` + scatterPointXml(values, blanks)
   return ref !== undefined
     ? `<c:numRef><c:f>${escapeXmlText(ref)}</c:f>` +
         `<c:numCache><c:formatCode>General</c:formatCode>${points}</c:numCache></c:numRef>`
@@ -684,15 +695,9 @@ function buildScatterSeriesReplacement(
       ? ''
       : '<c:spPr><a:ln><a:solidFill>' +
         `<a:srgbClr val="${entry.color.slice(1).toUpperCase()}"/></a:solidFill></a:ln></c:spPr>`
-  const categories = entry.categories?.slice(0, entry.values.length) ?? []
-  const numericCategories = categories.map((value) => Number(value))
-  const categoriesAreNumeric =
-    categories.length === entry.values.length &&
-    categories.length > 0 &&
-    numericCategories.every((value) => Number.isFinite(value))
-  const xValues = categoriesAreNumeric ? numericCategories : entry.values.map((_, idx) => idx)
-  const xVal = `<c:xVal>${numDataXml(categoriesAreNumeric ? entry.categoriesRef : undefined, xValues)}</c:xVal>`
-  const yVal = `<c:yVal>${numDataXml(entry.valuesRef, entry.values)}</c:yVal>`
+  const { xValues, ordinal } = scatterCoordinates(entry.categories ?? [], entry.values.length)
+  const xVal = `<c:xVal>${numDataXml(ordinal ? undefined : entry.categoriesRef, xValues)}</c:xVal>`
+  const yVal = `<c:yVal>${numDataXml(entry.valuesRef, entry.values, entry.blanks)}</c:yVal>`
   return (
     `<c:ser><c:idx val="${index}"/><c:order val="${index}"/>` +
     `<c:tx><c:v>${escapeXmlText(entry.name)}</c:v></c:tx>${spPr}${xVal}${yVal}` +
@@ -860,6 +865,7 @@ function patchAxisInnerTitle(axisInner: string, title: string | null): string {
 function setSeriesData(
   chartXml: string,
   entry: NonNullable<WorkbookChartEdit['series']>[number],
+  fitting = false,
 ): string {
   const isScatter = /<c:scatterChart[\s>]/.test(chartXml)
   const seriesPattern = /<c:ser>[\s\S]*?<\/c:ser>/g
@@ -885,7 +891,12 @@ function setSeriesData(
     }
     if (entry.categories !== undefined) {
       if (isScatter) {
-        next = setScatterXValues(next, entry.categories, entry.categoriesRef)
+        next = setScatterXValues(
+          next,
+          entry.categories,
+          entry.categoriesRef,
+          fitting || /<c:trendline[\s>]/.test(next),
+        )
       } else {
         const catPattern = /<c:cat\/>|<c:cat>[\s\S]*?<\/c:cat>/
         const previousCat = catPattern.exec(next)?.[0] ?? ''
@@ -943,10 +954,7 @@ function setSeriesData(
     }
     if (entry.values !== undefined) {
       const tag = isScatter ? 'yVal' : 'val'
-      const points = entry.values
-        .map((value, idx) => `<c:pt idx="${idx}"><c:v>${value}</c:v></c:pt>`)
-        .join('')
-      // Keep the original number format: the axis-scale renderer reads it.
+      const points = scatterPointXml(entry.values, entry.blanks)
       const valPattern = new RegExp(`<c:${tag}/>|<c:${tag}>[\\s\\S]*?</c:${tag}>`)
       const previousVal = valPattern.exec(next)?.[0] ?? ''
       const formatCode = /<c:formatCode>([^<]*)<\/c:formatCode>/.exec(previousVal)?.[1] ?? 'General'
@@ -979,16 +987,17 @@ function setScatterXValues(
   serXml: string,
   categories: readonly string[],
   categoriesRef: string | undefined,
+  fitting: boolean,
 ): string {
+  // Preserve the original mixed-label conversion for ordinary charts.
+  // A fitted numeric series must leave missing coordinates out of the fit.
+  const { xValues } = scatterCoordinates(categories, categories.length)
+  if (!fitting && !categoriesRef) {
+    for (let i = 0; i < xValues.length; i++) xValues[i] ??= i
+  }
   const points =
     `<c:formatCode>General</c:formatCode><c:ptCount val="${categories.length}"/>` +
-    categories
-      .map((value, idx) => {
-        const numeric = Number(value)
-        const x = value.trim() !== '' && Number.isFinite(numeric) ? numeric : idx
-        return `<c:pt idx="${idx}"><c:v>${x}</c:v></c:pt>`
-      })
-      .join('')
+    scatterPointXml(xValues)
   const xValPattern = /<c:xVal\/>|<c:xVal>[\s\S]*?<\/c:xVal>/
   // Same demotion guard as c:cat/c:val: a ref-less rewrite keeps an
   // existing c:f rather than baking the reference into a literal.
@@ -1222,7 +1231,7 @@ function setSeriesColor(chartXml: string, seriesIndex: number, color: string): s
     if (position !== seriesIndex) return serXml
     found = true
     // The series-level spPr precedes any c:dPt; don't clobber a point's spPr.
-    const dPtAt = serXml.indexOf('<c:dPt>')
+    const dPtAt = serXml.search(/<c:(?:dPt|trendline|errBars|dLbls|marker)[\s/>]/)
     const scope = dPtAt === -1 ? serXml : serXml.slice(0, dPtAt)
     const replaced = scope.replace(/<c:spPr>[\s\S]*?<\/c:spPr>/, () => spPr)
     if (replaced !== scope) return replaced + (dPtAt === -1 ? '' : serXml.slice(dPtAt))
@@ -1295,7 +1304,8 @@ function dPtInsertionIndex(
     insertAt = dPt.index + dPt[0].length
   }
   if (insertAt !== -1) return insertAt
-  const anchor = /<c:dLbls[>/]|<c:cat[>/]|<c:val[>/]|<c:xVal[>/]/.exec(serXml)
+  const anchor =
+    /<c:dLbls[>/]|<c:trendline[>/]|<c:errBars[>/]|<c:cat[>/]|<c:val[>/]|<c:xVal[>/]/.exec(serXml)
   if (!anchor) throw new ChartEditError('Chart series has no data element to anchor a point.')
   return anchor.index
 }

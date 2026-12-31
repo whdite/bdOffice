@@ -1,9 +1,8 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 import type { ReactNode } from 'react'
-import { createI18n, htmlDir, htmlLang, type Lang, type Params } from '@genoffice/i18n'
-import { strings } from './strings'
-
-const translate = createI18n(strings)
+import { htmlDir, htmlLang, type Lang, type Params } from '@genoffice/i18n'
+import type { strings } from './strings'
+import { translate, followLanguage } from './runtime'
 
 export type StringKey = keyof typeof strings.zh
 export type TFunc = (key: StringKey, params?: Params) => string
@@ -82,12 +81,15 @@ export function LocaleProvider({ initial, children }: { initial: Lang; children:
   const [lang, setLang] = useState<Lang>(initial)
   useEffect(
     () =>
-      window.desktop.onLanguageChanged((next) => {
-        setModuleLang(next)
-        document.documentElement.lang = htmlLang(next)
-        document.documentElement.dir = htmlDir(next)
-        setLang(next)
-      }),
+      followLanguage(
+        (handler) => window.desktop.onLanguageChanged(handler),
+        (next) => {
+          setModuleLang(next)
+          document.documentElement.lang = htmlLang(next)
+          document.documentElement.dir = htmlDir(next)
+          setLang(next)
+        },
+      ),
     [],
   )
   return <LocaleContext.Provider value={lang}>{children}</LocaleContext.Provider>

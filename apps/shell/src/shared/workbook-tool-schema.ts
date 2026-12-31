@@ -13,6 +13,35 @@ export const CELL_VALUES_SCHEMA = {
   },
 }
 export const CHART_TYPES = ['column', 'bar', 'line', 'area', 'pie', 'doughnut']
+export const CREATE_CHART_TYPES = [...CHART_TYPES, 'scatter']
+export const CHART_TRENDLINES_SCHEMA = {
+  type: 'object',
+  description:
+    'Scatter only. Zero-based series index -> list of native trendlines, e.g. {"0":[{"type":"linear","showEquation":true,"showRSquared":true}]}. Use [] to clear one series. Omit other series to preserve them.',
+  minProperties: 1,
+  maxProperties: 256,
+  propertyNames: { pattern: '^(0|[1-9][0-9]{0,2})$' },
+  additionalProperties: {
+    type: 'array',
+    maxItems: 12,
+    items: {
+      type: 'object',
+      required: ['type'],
+      additionalProperties: false,
+      properties: {
+        type: { type: 'string', enum: ['linear', 'log', 'exp', 'poly', 'power', 'movingAvg'] },
+        order: { type: 'integer', minimum: 2, maximum: 6 },
+        period: { type: 'integer', minimum: 2, maximum: 255 },
+        showEquation: { type: 'boolean' },
+        showRSquared: { type: 'boolean' },
+        intercept: { type: 'number' },
+        forward: { type: 'number', minimum: 0 },
+        backward: { type: 'number', minimum: 0 },
+      },
+    },
+  },
+}
+
 export const WORKBOOK_FORMAT_SCHEMA = {
   type: 'object',
   minProperties: 1,

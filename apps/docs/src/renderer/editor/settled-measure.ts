@@ -129,14 +129,21 @@ export class SettledParagraphCache<T> {
    * @param stableNow a result that changes nothing about the paragraph's
    *   own decorations (nothing to shrink) cannot alter its layout, so it is
    *   settled after a single pass
+   * @param onUnstable gives an extension one bounded fallback when the final
+   *   result changed and will therefore never be checked against its new DOM
    */
   constructor(
     private shift: (result: T, delta: number) => T,
     private stableNow: (result: T) => boolean = () => false,
+    private onUnstable?: (result: T) => T,
   ) {}
 
   clear(): void {
     this.results.clear()
+  }
+
+  forget(node: ProseMirrorNode): void {
+    this.results.delete(node)
   }
 
   /** once per pass: vertical bands beside which text wraps; drops paragraphs the previous pass never visited */
@@ -191,13 +198,17 @@ export class SettledParagraphCache<T> {
     if (prev?.settled && prev.rectKey === rectKey) {
       return prev.pos === pos ? prev.result : this.shift(prev.result, pos - prev.pos)
     }
-    const result = measureParagraph(el)
+    let result = measureParagraph(el)
     if (result === null) {
       this.results.delete(node)
       return null
     }
-    const key = JSON.stringify(this.shift(result, -pos))
+    let key = JSON.stringify(this.shift(result, -pos))
     const rounds = (prev?.rounds ?? 0) + 1
+    if (rounds >= MAX_PARA_ROUNDS && prev?.key !== key && this.onUnstable) {
+      result = this.onUnstable(result)
+      key = JSON.stringify(this.shift(result, -pos))
+    }
     this.results.set(node, {
       pos,
       key,

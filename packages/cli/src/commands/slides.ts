@@ -12,7 +12,7 @@ import {
   saveDeck,
 } from '../formats/pptx'
 import { previewChars } from '../preview'
-import { readInput, resolveInput, resolveOutput, writeOutput } from '../fs'
+import { readInput, resolveInput, resolveOutput, writeOfficeOutput } from '../fs'
 import { outputDirectory, parseScale, renderToPngs } from '../formats/render'
 import {
   auditDeckBytes,
@@ -460,7 +460,7 @@ async function apply(
     // in-place edits overwrite by design; --out onto another existing file needs --force
     fresh: flagString(args, 'out') !== undefined,
   })
-  writeOutput(output, await saveDeck(opened))
+  await writeOfficeOutput(output, await saveDeck(opened))
   return finish({
     summary: `applied ${applied} of ${ops.length} ops to ${basename(output)}`,
     outputPath: output,
@@ -643,7 +643,7 @@ async function replace(
     force: flagBool(args, 'force'),
     fresh: flagString(args, 'out') !== undefined,
   })
-  writeOutput(output, await saveDeck(opened))
+  await writeOfficeOutput(output, await saveDeck(opened))
   return {
     summary: `replaced slide ${index} of ${basename(output)} from ${basename(specPath)}`,
     outputPath: output,

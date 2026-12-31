@@ -4,6 +4,7 @@
  * App.tsx; the App component wires these into SheetsSkillDeps with a
  * WorkbookReadContext closing over its refs.
  */
+import { applyChartStateEdit } from '@genoffice/xlsx-gateway/domain/chart-visual'
 import type { IRange } from '@univerjs/core'
 import { columnLabel, parseAddress } from '@genoffice/xlsx-gateway/domain/cell-address'
 import { MAX_PATCH_ENTRY_BYTES } from '../../shared/desktop-api'
@@ -26,6 +27,8 @@ export function workbookDrawingState(state: LazyWorkbookState | null) {
     const edit = journal.visualEdits.get(visual.id)
     if (edit?.remove) return []
     const chart = visual.chart
+      ? applyChartStateEdit(visual.chart, journal.chartEdits.get(visual.chartPath ?? visual.id))
+      : undefined
     return [
       {
         id: visual.id,
@@ -37,13 +40,14 @@ export function workbookDrawingState(state: LazyWorkbookState | null) {
         ...(chart
           ? {
               chart: {
-                title: journal.chartEdits.get(visual.chartPath ?? visual.id)?.title ?? chart.title,
+                title: chart.title,
                 types: chart.chartTypes,
                 barDirection: chart.barDirection,
                 series: chart.series.map((s) => ({
                   name: s.name,
                   valuesRef: s.valuesRef,
                   categoriesRef: s.categoriesRef,
+                  ...(s.trendlines?.length ? { trendlines: s.trendlines } : {}),
                 })),
                 edits: journal.chartEdits.get(visual.chartPath ?? visual.id),
               },
@@ -446,6 +450,16 @@ export function getActiveSheetInfo(
         .filter((visual) => visual.kind === 'chart' && (visual.chartPath || visual.chart))
         .map((visual) => ({
           path: visual.chartPath ?? visual.id,
+          chartPath: visual.chartPath ?? visual.id,
+          ...(visual.chart?.types.includes('scatterChart')
+            ? {
+                series: visual.chart.series.map((s, index) => ({
+                  index,
+                  name: s.name,
+                  trendlines: s.trendlines ?? [],
+                })),
+              }
+            : {}),
           title: visual.chart?.title ?? '',
           types: visual.chart?.edits?.chartType ?? visual.chart?.types.join('+') ?? '',
           sheetId: visual.sheetId,
@@ -484,6 +498,16 @@ export function getActiveSheetInfo(
     charts: snapshot.sheets.flatMap((entry) =>
       (entry.visuals ?? []).map((visual) => ({
         path: visual.id,
+        chartPath: visual.id,
+        ...(visual.chart.chartTypes.includes('scatterChart')
+          ? {
+              series: visual.chart.series.map((s, index) => ({
+                index,
+                name: s.name,
+                trendlines: s.trendlines ?? [],
+              })),
+            }
+          : {}),
         title: visual.chart.title,
         types: visual.chart.chartTypes.join('+'),
         sheetId: visual.sheetId,

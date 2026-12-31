@@ -32,7 +32,7 @@ import {
   type KbFileInfo,
   type MindMapTreeNode,
 } from '@genoffice/agent-core'
-import { redactTextBetween, type RedactableNode } from './redact-view'
+import { selectedModelText } from './selected-cells'
 import { imageGenerationAvailable, mediaAnalysisAvailable } from '@genoffice/ai-provider/browser'
 import type { AiSettings, AttachmentAddResult, AttachmentMeta } from '../../shared/ipc'
 import { ATTACHMENT_IMAGE_EXTS } from '../../shared/ipc'
@@ -49,8 +49,6 @@ import {
 } from '@genoffice/ui'
 import type { PmNode } from '../editor/convert'
 import { restoreAgentRound } from '../editor/restore-agent-round'
-import { PERM_REGIONS_LOAD } from '../editor/perm-regions'
-import { SECTION_GUARD_PASS } from '../editor/section-edit-guard'
 import { countWords, findNumId, type NumIds } from './protocol'
 import { DOC_NAV_SCHEME, navigateToBlock, parseDocNavHref } from './doc-nav'
 import {
@@ -1053,16 +1051,10 @@ export function AiPanel({
 
   // scope chip data, recomputed per render (the scope tick above keeps it fresh)
   const liveSelection = editor.state.selection
-  const selectionText = liveSelection.empty
-    ? ''
-    : redactTextBetween(
-        editor.getJSON() as RedactableNode,
-        liveSelection.from,
-        liveSelection.to,
-        '\n',
-      )
-        .replace(/\s+/g, ' ')
-        .trim()
+  const selectionText = useMemo(
+    () => selectedModelText(editor, liveSelection),
+    [editor, liveSelection],
+  )
   const hasScopeSelection = selectionText.length > 0
 
   /** the × on the scope chip: collapse the selection so the run targets the whole document */
@@ -1071,11 +1063,7 @@ export function AiPanel({
   }
 
   const selectionScopeQuote = (): AiScopeQuoteData | undefined => {
-    const { from, to, empty } = editor.state.selection
-    if (empty) return undefined
-    const text = redactTextBetween(editor.getJSON() as RedactableNode, from, to, ' ')
-      .replace(/\s+/g, ' ')
-      .trim()
+    const text = selectedModelText(editor)
     if (!text) return undefined
     const words = countWords(text)
     return {

@@ -1,3 +1,4 @@
+import type { ChartTrendline } from '@genoffice/xlsx-gateway/shared/chart-trendlines'
 import { z } from 'zod'
 import type { AgentToolCall, AgentToolDef } from '@genoffice/agent-core'
 import {
@@ -51,6 +52,8 @@ export interface SheetRef {
 }
 
 export interface ChartRef {
+  readonly chartPath?: string
+  readonly series?: { index: number; name: string; trendlines: ChartTrendline[] }[]
   readonly path: string
   readonly title: string
   readonly types: string
@@ -746,7 +749,8 @@ export function buildWorkbookContext(deps: SheetsSkillDeps): string {
     )
     for (const chart of info.charts) {
       lines.push(
-        `- ${chart.path} | title: ${chart.title || '(none)'} | type: ${chart.types} | sheetId: ${chart.sheetId}`,
+        `- ${chart.path} | title: ${chart.title || '(none)'} | type: ${chart.types} | sheetId: ${chart.sheetId}` +
+          (chart.series?.length ? ` | series: ${JSON.stringify(chart.series.slice(0, 24))}` : ''),
       )
     }
   }

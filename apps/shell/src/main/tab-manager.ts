@@ -1,3 +1,4 @@
+import { officeResources, type OfficeResources } from '@genoffice/office-core'
 import { basename, join } from 'node:path'
 import { realpathSync } from 'node:fs'
 import { app, BrowserWindow, shell, WebContentsView } from 'electron'
@@ -52,10 +53,13 @@ import { rendererUrl, safeExternalUrl } from '@genoffice/electron-utils'
 import type { DocumentTabKind, OpenDocumentTab, TabKind, TabSummary } from '../shared/tabs-api'
 import { isSettledRect, tabStripHeight } from '../shared/tab-drag-geometry'
 import {
-  DEFAULT_IDLE_MS,
-  defaultMaxLiveTabs,
+  canPrewarmSheets,
+  liveTabPolicy,
+  PRESSURE_IDLE_MS,
+  SPARE_TTL_MS,
+  WORKBOOK_BURST_MS,
   MEMORY_BUDGET_SHARE,
-  pickTabsToSleep,
+  tabSleepPlan,
   SLEEP_SWEEP_INTERVAL_MS,
   type SleepPolicy,
 } from './tab-hibernation'
@@ -122,6 +126,9 @@ export class TabManager {
   private spareSheetsView: WebContentsView | null = null
   private spareSheetsAttached = false
   private spareSheetsTimer: ReturnType<typeof setTimeout> | null = null
+  private spareExpiry: ReturnType<typeof setTimeout> | null = null
+  private lastSheetOpen = -Infinity
+  private burstUntil = -Infinity
 
   private workspaceChatWidth = 0
 
@@ -137,6 +144,8 @@ export class TabManager {
      */
     private readonly uiScale: () => number = () => 1,
     private readonly onChromeCovered?: (covered: boolean) => void,
+    private readonly resources: () => OfficeResources = officeResources,
+    private readonly inUse: (contents: WebContents) => boolean = () => false,
   ) {
     // Layout once synchronously for macOS/Windows (bounds are already correct),
     // then once more on the next tick. On Linux/X11, `resize` fires before the
@@ -156,6 +165,7 @@ export class TabManager {
       this.reconcileAfterWindowRestore()
       setImmediate(() => this.reconcileAfterWindowRestore())
     })
+    shellWindow.on('minimize', () => this.discardSpareSheetsView())
     shellWindow.on('closed', () => {
       // Electron leaves child WebContentsView renderers alive after the window closes.
       this.discardSpareSheetsView()
@@ -167,12 +177,26 @@ export class TabManager {
     })
   }
 
+  private allowSpare(): boolean {
+    return (
+      !process.env.GENOFFICE_NO_SPARE_VIEW &&
+      !this.shellWindow.isDestroyed() &&
+      !this.shellWindow.isMinimized?.() &&
+      canPrewarmSheets(this.resources(), Date.now() < this.burstUntil)
+    )
+  }
+
+  performanceModeChanged(): void {
+    if (!this.allowSpare()) this.discardSpareSheetsView()
+    else this.scheduleSpareSheetsView(3000)
+  }
+
   private scheduleSpareSheetsView(delayMs: number): void {
-    if (process.env.GENOFFICE_NO_SPARE_VIEW || this.spareSheetsTimer || this.spareSheetsView) return
+    if (this.spareSheetsTimer || this.spareSheetsView || !this.allowSpare()) return
     if (this.tabs.find((t) => t.id === this.activeId)?.kind !== 'sheets') return
     this.spareSheetsTimer = setTimeout(() => {
       this.spareSheetsTimer = null
-      if (this.spareSheetsView || this.shellWindow.isDestroyed()) return
+      if (this.spareSheetsView || !this.allowSpare()) return
       const active = this.tabs.find((t) => t.id === this.activeId)
       if (active?.kind !== 'sheets') return
       const view = createSheetsView({ includeAiHandlers: false })
@@ -200,11 +224,17 @@ export class TabManager {
         view.webContents.close()
       })
       this.spareSheetsView = view
+      this.spareExpiry = setTimeout(() => {
+        if (this.spareSheetsView === view) this.discardSpareSheetsView()
+      }, SPARE_TTL_MS)
+      this.spareExpiry.unref?.()
     }, delayMs)
   }
 
   /** the spare, if any, and whether it is already a child of the window */
   private takeSpareSheetsView(): { view: WebContentsView; attached: boolean } | null {
+    if (this.spareExpiry) clearTimeout(this.spareExpiry)
+    this.spareExpiry = null
     const view = this.spareSheetsView
     const attached = this.spareSheetsAttached
     this.spareSheetsView = null
@@ -448,6 +478,9 @@ export class TabManager {
   }
 
   openSheetsTab(openPath?: string, options?: { newBlank?: boolean; afterTabId?: string }): string {
+    const now = Date.now()
+    if (now - this.lastSheetOpen < WORKBOOK_BURST_MS) this.burstUntil = now + WORKBOOK_BURST_MS
+    this.lastSheetOpen = now
     if (options?.newBlank) setSheetsNewBlank()
     const spare = this.takeSpareSheetsView()
     const view =
@@ -647,10 +680,14 @@ export class TabManager {
   refreshActiveTargets(): void {
     const target = this.tabs.find((t) => t.id === this.activeId)
     if (!target) return
-    setActiveDocsResolver(target.kind === 'docs' ? () => {
-      const wc = target.view?.webContents
-      return wc && !wc.isDestroyed() ? wc : null
-    } : () => null)
+    setActiveDocsResolver(
+      target.kind === 'docs'
+        ? () => {
+            const wc = target.view?.webContents
+            return wc && !wc.isDestroyed() ? wc : null
+          }
+        : () => null,
+    )
     if (target.kind === 'sheets' && target.view) setActiveSheetsWebContents(target.view.webContents)
     if (target.kind === 'slides' && target.view) setActiveSlidesWebContents(target.view.webContents)
     this.applyMenuFor(target.present ? 'home' : target.kind)
@@ -875,12 +912,21 @@ export class TabManager {
    * HTML fullscreen, and anything with unsaved changes. Resolves true when the
    * tab went to sleep.
    */
-  async sleepTab(id: string): Promise<boolean> {
+  async sleepTab(id: string, enabled: () => boolean = () => true): Promise<boolean> {
     const tab = this.tabs.find((t) => t.id === id)
     if (!tab?.view || !this.canSleep(tab)) return false
-    if (await this.tabIsDirty(tab)) return false
+    const original = tab.view
+    const lastActiveAt = tab.lastActiveAt
+    try {
+      if (await this.tabIsDirty(tab)) return false
+    } catch {
+      // A missing renderer receipt is never permission to destroy a view.
+      return false
+    }
+    if (tab.view !== original || tab.lastActiveAt !== lastActiveAt || !this.tabs.includes(tab))
+      return false
     // re-check: the dirty query yielded, and the user may have switched here meanwhile
-    if (!tab.view || !this.canSleep(tab)) return false
+    if (!tab.view || !enabled() || !this.canSleep(tab)) return false
     const view = tab.view
     tab.view = null
     tab.dormant = true
@@ -901,7 +947,11 @@ export class TabManager {
       tab.kind !== 'home' &&
       tab.kind !== 'help' &&
       !this.closingIds.has(tab.id) &&
-      this.htmlFullScreenId !== tab.id
+      this.htmlFullScreenId !== tab.id &&
+      !!tab.view &&
+      !this.bleedWcIds.has(tab.view.webContents.id) &&
+      !tab.view.webContents.isLoadingMainFrame?.() &&
+      !this.inUse(tab.view.webContents)
     )
   }
 
@@ -935,48 +985,62 @@ export class TabManager {
     policy: SleepPolicy,
     now = Date.now(),
     overBudget = false,
+    minIdleMs = 0,
+    enabled: () => boolean = () => true,
   ): Promise<string[]> {
     const live = this.tabs.filter((t) => this.isLive(t))
-    const candidates: { id: string; lastActiveAt: number }[] = []
-    // dirtiness is resolved here, not in canSleep: it is async for docs, and a
-    // dirty tab left among the candidates would be picked (and refused) on
-    // every sweep, starving the clean tabs behind it
-    for (const t of live) {
-      if (this.canSleep(t) && !(await this.tabIsDirty(t)))
-        candidates.push({ id: t.id, lastActiveAt: t.lastActiveAt })
-    }
+    if (!overBudget && live.length <= policy.maxLiveTabs) return []
+    const candidates = live
+      .filter((t) => now - t.lastActiveAt >= minIdleMs && this.canSleep(t))
+      .map((t) => ({ id: t.id, lastActiveAt: t.lastActiveAt }))
+    const { order, limit } = tabSleepPlan(candidates, live.length, policy, now, overBudget)
     const slept: string[] = []
-    for (const id of pickTabsToSleep(candidates, live.length, policy, now, overBudget)) {
-      if (await this.sleepTab(id)) slept.push(id)
+    for (const candidate of order) {
+      if (!enabled() || this.shellWindow.isDestroyed() || slept.length >= limit) break
+      const current = this.tabs.find((t) => t.id === candidate.id)
+      if (current?.lastActiveAt !== candidate.lastActiveAt) continue
+      if (await this.sleepTab(candidate.id, enabled)) slept.push(candidate.id)
     }
     return slept
   }
 
-  /**
-   * Run the sleep policy every minute while `enabled()` holds. The live-tab
-   * cap follows the machine's memory; the budget check sums every process of
-   * the app against a share of physical memory.
-   */
+  /** Keep checks cheap in the common one-document case. The active
+   * document stays responsive even during a memory pressure event. */
   startSleepSweeper(enabled: () => boolean): () => void {
-    const policy: SleepPolicy = {
-      maxLiveTabs:
-        envNumber('GENOFFICE_TAB_SLEEP_MAX_LIVE') ??
-        defaultMaxLiveTabs(process.getSystemMemoryInfo().total * 1024),
-      idleMs: envNumber('GENOFFICE_TAB_SLEEP_IDLE_MS') ?? DEFAULT_IDLE_MS,
-    }
     let running = false
+    let stopped = false
+    const canRun = () => !stopped && enabled()
     const timer = setInterval(
       () => {
-        if (!enabled() || running || this.shellWindow.isDestroyed()) return
+        if (stopped || running || this.shellWindow.isDestroyed()) return
+        if (this.spareSheetsView && !this.allowSpare()) this.discardSpareSheetsView()
+        if (!canRun() || this.tabs.length < 2) return
+        const profile = this.resources()
+        const normal = liveTabPolicy(profile)
+        const policy = {
+          maxLiveTabs: envNumber('GENOFFICE_TAB_SLEEP_MAX_LIVE') ?? normal.maxLiveTabs,
+          idleMs: envNumber('GENOFFICE_TAB_SLEEP_IDLE_MS') ?? normal.idleMs,
+        }
+        // A single active document cannot be reclaimed. Avoid collecting
+        // process metrics or sending IPC if there is no eligible view.
+        if (!this.tabs.some((t) => this.canSleep(t))) return
+        const over = profile.pressure || appOverMemoryBudget(profile.total)
         running = true
-        void this.sleepIdleTabs(policy, Date.now(), appOverMemoryBudget()).finally(() => {
-          running = false
-        })
+        void this.sleepIdleTabs(policy, Date.now(), over, over ? PRESSURE_IDLE_MS : 0, canRun)
+          .catch(() => {
+            /* A closing window will be revisited on the next sweep. */
+          })
+          .finally(() => {
+            running = false
+          })
       },
       envNumber('GENOFFICE_TAB_SLEEP_SWEEP_MS') ?? SLEEP_SWEEP_INTERVAL_MS,
     )
     timer.unref?.()
-    return () => clearInterval(timer)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
   }
 
   /** told when a tab with a file is closed (not detached), so it can be reopened */
@@ -1206,10 +1270,12 @@ function envNumber(name: string): number | undefined {
   return Number.isFinite(value) && value > 0 ? value : undefined
 }
 
-function appOverMemoryBudget(): boolean {
+function appOverMemoryBudget(totalBytes: number): boolean {
   try {
-    const usedKB = app.getAppMetrics().reduce((sum, m) => sum + m.memory.workingSetSize, 0)
-    return usedKB > process.getSystemMemoryInfo().total * MEMORY_BUDGET_SHARE
+    const usedKB = app
+      .getAppMetrics()
+      .reduce((sum, m) => sum + (m.memory.privateBytes || m.memory.workingSetSize), 0)
+    return usedKB * 1024 > totalBytes * MEMORY_BUDGET_SHARE
   } catch {
     return false
   }

@@ -50,7 +50,12 @@ export function GoToDialog({
                 placeholder={t('dlgGoToRefPlaceholder')}
                 onChange={(event) => setReference(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && reference.trim() !== '') go(reference)
+                  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                  // Closing returns focus to the Go To button. Do not let
+                  // Chromium activate it again with this same Enter key.
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (reference.trim() !== '') go(reference)
                 }}
               />
             </label>

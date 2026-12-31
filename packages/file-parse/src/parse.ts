@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import { docToText } from './doc'
 import { docxToText } from './docx'
-import { pdfToText } from './pdf'
+import { pdfToText, type PdfTextFallback } from './pdf'
 import { pptToText } from './ppt'
 import { pptxToText } from './pptx'
 import { xlsxToText } from './xlsx'
@@ -71,6 +71,7 @@ function sniffBinary(bytes: Buffer): BinaryKind {
 }
 
 export interface ParseFileOptions {
+  pdfFallback?: PdfTextFallback
   /// Character budget for extractors that can stop early (xlsx and docx today).
   maxChars?: number
   /// Prefix each PDF page with `[Page N]` so knowledge-base readers can cite specific pages.
@@ -166,7 +167,10 @@ export async function parseFileToText(
         return {
           ok: true,
           kind: 'text',
-          text: await pdfToText(bytes, { pageMarkers: opts.pdfPageMarkers }),
+          text: await pdfToText(bytes, {
+            pageMarkers: opts.pdfPageMarkers,
+            fallback: opts.pdfFallback,
+          }),
         }
     }
   } catch (e) {

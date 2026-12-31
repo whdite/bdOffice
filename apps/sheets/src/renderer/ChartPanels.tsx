@@ -1,3 +1,5 @@
+import { chartNumbers } from '@genoffice/xlsx-gateway/domain/chart-trendline'
+import { ScatterTrendEditor, ScatterTrendPanel } from './ScatterTrends'
 import { useState } from 'react'
 
 import { Dropdown } from '@genoffice/ui'
@@ -147,18 +149,29 @@ function BoundRange({
 /// Chart format task pane, scoped by the selected chart element.
 export function ChartFormatPane({
   chart,
+  trendsOnly,
   element,
   onEdit,
   onClose,
 }: {
   readonly chart: ChartVisualState
   readonly element: ChartElementRef | null
+  readonly trendsOnly?: boolean
   readonly onEdit: (edit: ChartEditData) => void
   readonly onClose: () => void
 }): React.JSX.Element {
   const { t } = useI18n()
   const { isPie, isDoughnut, isBar, hasAxes } = chartFamily(chart)
   const primary = chart.series[0]
+  const trends = chart.chartTypes.length === 1 && chart.chartTypes[0] === 'scatterChart' && (
+    <ScatterTrendEditor
+      key={element?.kind === 'series' || element?.kind === 'point' ? element.seriesIndex : 0}
+      selected={element?.kind === 'series' || element?.kind === 'point' ? element.seriesIndex : 0}
+      chart={chart}
+      onChange={(trendlines) => onEdit({ trendlines })}
+    />
+  )
+  if (trendsOnly && trends) return <ScatterTrendPanel onClose={onClose}>{trends}</ScatterTrendPanel>
   return (
     <div className="chart-format-pane">
       <header>
@@ -167,6 +180,7 @@ export function ChartFormatPane({
           ✕
         </button>
       </header>
+      {trends}
       {(element?.kind === 'series' || element?.kind === 'point') && (
         <div className="pane-section">
           <strong>{element.kind === 'series' ? t('appSeries') : t('appDataPoint')}</strong>
@@ -445,13 +459,13 @@ export function SelectDataDialog({
         throw new Error(t('appChartNoRepoint'))
       }
       let values = original?.values ?? []
+      let blanks = original?.blanks
       let valuesRef = original?.valuesRef
       if (valuesRange && readVector) {
         const read = await readVector(valuesRange)
-        values = read.vector.map((value) => {
-          const numeric = typeof value === 'number' ? value : Number(String(value ?? '').trim())
-          return Number.isFinite(numeric) ? numeric : 0
-        })
+        const points = chartNumbers(read.vector)
+        values = points.values
+        blanks = points.blanks
         valuesRef = read.ref
       }
       let categories = original?.categories
@@ -467,6 +481,7 @@ export function SelectDataDialog({
         ...(categories === undefined ? {} : { categories }),
         ...(valuesRef === undefined ? {} : { valuesRef }),
         ...(categoriesRef === undefined ? {} : { categoriesRef }),
+        ...(blanks?.length ? { blanks } : {}),
         ...(original?.color === undefined ? {} : { color: original.color }),
         // Combo tags: a fully-tagged set re-derives the chart's plot groups.
         ...(isCombo
@@ -642,7 +657,19 @@ export function SelectDataDialog({
               setError(null)
               buildSeriesSet()
                 .then((seriesSet) => {
-                  onApply({ seriesSet })
+                  // Keep the fit with its source series when Select Data
+                  // changes a range, name or order.
+                  const trends = rows.flatMap((row, index) => {
+                    const lines =
+                      row.source === null ? undefined : chart.series[row.source]?.trendlines
+                    return lines?.length ? [[String(index), lines] as const] : []
+                  })
+                  onApply({
+                    seriesSet,
+                    ...(chart.chartTypes.includes('scatterChart') && trends.length
+                      ? { trendlines: Object.fromEntries(trends) }
+                      : {}),
+                  })
                   onClose()
                 })
                 .catch((reason: unknown) => {

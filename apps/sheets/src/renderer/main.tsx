@@ -24,6 +24,7 @@ import {
   untilCellFontsLoaded,
 } from './cell-font-fallback'
 import { connectMeasurementUnit } from '@genoffice/ui/use-measurement-unit'
+import { prepareLanguage } from './i18n/runtime'
 import { LocaleProvider, setModuleLang } from './i18n/locale'
 import { separatorsForLocale, setNumberSeparators } from './number-separators'
 import type { DocTheme, UiTheme } from '../shared/desktop-api'
@@ -87,6 +88,7 @@ async function bootstrap(): Promise<void> {
   } catch {
     /* dev renderer without the preload bridge */
   }
+  await prepareLanguage(lang)
   setModuleLang(lang)
   document.documentElement.lang = htmlLang(lang)
   document.documentElement.dir = htmlDir(lang)

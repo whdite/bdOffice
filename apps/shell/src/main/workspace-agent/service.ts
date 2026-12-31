@@ -1,3 +1,5 @@
+import { officeResources } from '@genoffice/office-core'
+import { planWorkbookBatch, suggestedWidths, workbookBatchFields } from './workbook-delivery'
 import { slideReadWindow } from './slide-read-window'
 import { checkExplorerCall, explorerToolAllowed, type ExplorerScope } from '../explorer/scope'
 import {
@@ -8,6 +10,13 @@ import {
   workflowExecution,
   workflowFailure,
 } from '@genoffice/agent-core/office-workflows'
+import {
+  checkOfficeOutput,
+  currentOfficeCore,
+  OfficeInspectionError,
+  OfficeRevisionError,
+  readSourceLines,
+} from '@genoffice/office-core'
 import { runOfficeWorkflow, type WorkflowHost } from '@genoffice/pipelines/office/workflow'
 import { sessionPhaseForTask, type AgentSessionPhase } from '@genoffice/agent-core'
 import { botToolsFor, botExtraOfficeTool, botOfficeTool, isBotReadTool, isBotTool } from '../experimental-bot/tools'
@@ -146,7 +155,8 @@ import {
   type ComputerUseService,
 } from '@bigdogoffice/computer-use'
 import { webSearch, searchOptionsFromSettings } from '@genoffice/ai-search'
-import { convertOfficeImport, parseFileToText, pdfPagesToText } from '@genoffice/file-parse'
+import { convertOfficeImport } from '@genoffice/file-parse'
+import { parseFileToText, pdfPagesToText, pdfTextWindow } from './pdf-reading'
 import {
   buildBlankDocx,
   documentDefaultsForText,
@@ -221,7 +231,6 @@ import {
   applyCellEditsToXlsx,
   readBasicWorkbook,
   type SheetFormulaValues,
-  type SheetStructuralOps,
   type CellEdit,
 } from '@genoffice/xlsx-gateway/gateway/xlsx-gateway'
 import { saveWorkbookViaSidecar } from '@genoffice/xlsx-gateway/gateway/xlsx-package-io'
@@ -281,6 +290,8 @@ import {
   CELL_VALUE_SCHEMA,
   CELL_VALUES_SCHEMA,
   CHART_TYPES,
+  CREATE_CHART_TYPES,
+  CHART_TRENDLINES_SCHEMA,
   HEX_COLOR_SCHEMA,
   WORKBOOK_FORMAT_SCHEMA,
 } from '../../shared/workbook-tool-schema'
@@ -566,7 +577,7 @@ async function writeAtomic(path: string, bytes: Uint8Array | string): Promise<vo
   const temp = `${path}.${process.pid}.${randomUUID()}.tmp`
   const targetFingerprint = async () => {
     try {
-      return bytesFingerprint(new Uint8Array(await readFile(path)))
+      return await diskFingerprint(path)
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') return null
       throw error
@@ -595,8 +606,17 @@ async function writeAtomic(path: string, bytes: Uint8Array | string): Promise<vo
 }
 
 /** Create a new file without ever replacing an existing workspace artifact. */
-async function writeNewFile(path: string, bytes: Uint8Array): Promise<void> {
+async function writeNewFile(
+  path: string,
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+  revalidate?: () => Promise<void>,
+): Promise<void> {
+  await checkOfficeOutput(path, bytes, signal)
+  await revalidate?.()
+  signal?.throwIfAborted()
   await mkdir(dirname(path), { recursive: true })
+  signal?.throwIfAborted()
   const handle = await open(path, 'wx')
   try {
     await handle.writeFile(bytes)
@@ -611,9 +631,10 @@ async function writeNewFile(path: string, bytes: Uint8Array): Promise<void> {
 
 /** Serialize writes to the same physical document across Agent Sessions. */
 const documentOperationTails = new Map<string, Promise<void>>()
+const operationKey = (path: string) => (process.platform === 'win32' ? path.toLowerCase() : path)
 
 async function withDocumentOperationLock<T>(path: string, operation: () => Promise<T>): Promise<T> {
-  const key = process.platform === 'win32' ? path.toLowerCase() : path
+  const key = operationKey(path)
   const previous = documentOperationTails.get(key) ?? Promise.resolve()
   let release!: () => void
   const current = new Promise<void>((resolve) => {
@@ -633,6 +654,41 @@ async function withDocumentOperationLock<T>(path: string, operation: () => Promi
 
 function bytesFingerprint(bytes: Uint8Array): string {
   return createHash('sha256').update(bytes).digest('hex')
+}
+
+/** Hash the current file in bounded chunks. This still checks content when
+ * another editor replaces a file with bytes of the same length and date. */
+async function diskFingerprint(path: string): Promise<string> {
+  const file = await open(path, 'r')
+  try {
+    const before = await file.stat({ bigint: true })
+    if (!before.isFile()) throw new Error('The document path is not a file.')
+    const hash = createHash('sha256')
+    const chunk = Buffer.allocUnsafe(Math.max(1, Math.min(Number(before.size), 256 * 1024)))
+    let remaining = before.size
+    while (remaining > 0n) {
+      const { bytesRead } = await file.read(
+        chunk,
+        0,
+        Math.min(chunk.length, Number(remaining)),
+        null,
+      )
+      if (!bytesRead)
+        throw new Error('The document changed on disk while the Agent was editing it.')
+      hash.update(chunk.subarray(0, bytesRead))
+      remaining -= BigInt(bytesRead)
+    }
+    const after = await file.stat({ bigint: true })
+    if (
+      after.size !== before.size ||
+      after.mtimeNs !== before.mtimeNs ||
+      after.ctimeNs !== before.ctimeNs
+    )
+      throw new Error('The document changed on disk while the Agent was editing it.')
+    return hash.digest('hex')
+  } finally {
+    await file.close()
+  }
 }
 
 async function readJson<T>(path: string, fallback: T): Promise<T> {
@@ -1502,6 +1558,7 @@ export interface DocumentSummary {
   sheets?: string[]
   /** Optional richer sheet metadata supplied by a live Sheets renderer. */
   sheetInfo?: Array<{ name: string; rows?: number; columns?: number }>
+  charts?: unknown[]
   /** PPTX inheritance metadata and a bounded element inventory. */
   theme?: {
     name?: string
@@ -1558,7 +1615,7 @@ export interface DocumentReadRequest {
   range?: string
   /** Formatting reads use the official live Sheets style resolver. */
   includeFormatting?: boolean
-  /** 1-based Markdown line window (ignored by other document types). */
+  /** 1-based Markdown or HTML source line window. */
   startLine?: number
   endLine?: number
 }
@@ -1604,7 +1661,7 @@ export interface DocumentSession {
   search(query: string): Promise<WorkspaceSearchResult[]>
   read(request?: DocumentReadRequest): Promise<WorkspaceFileContent>
   mutate(command: DocumentCommand, signal?: AbortSignal): Promise<MutationResult>
-  save(): Promise<void>
+  save(signal?: AbortSignal): Promise<void>
   snapshot(): Promise<DocumentSnapshot>
   /** Materialize the current session, including unsaved live-editor changes. */
   exportBytes?(): Promise<Uint8Array>
@@ -2030,7 +2087,10 @@ async function xlsxEditThroughGateway(
       rawValues.some((row) => !Array.isArray(row) || row.length !== columnCount)
     ) {
       throw new Error(
-        `Spreadsheet values must match the selected range (${rowCount}x${columnCount}).`,
+        `Spreadsheet values must match the selected range (${rowCount}x${columnCount}). Received ${rawValues.length} rows, widths [${rawValues
+          .slice(0, 24)
+          .map((r) => (Array.isArray(r) ? r.length : 0))
+          .join(',')}]. Supply one rectangular matrix or reduce the target range.`,
       )
     }
   }
@@ -2074,6 +2134,24 @@ async function xlsxEditThroughGateway(
       description: 'No spreadsheet cells were selected.',
       next: 'Read the sheet with xlsx.read and provide the exact target range.',
     }
+  if (command.formats !== undefined || command.columnWidths !== undefined) {
+    if (extname(path).toLowerCase() !== '.xlsx')
+      throw Error('Inline style batches require a closed XLSX.')
+    const batch = planWorkbookBatch(sheet.name, edits, command, {
+      startRow: range.start.row,
+      startColumn: range.start.column,
+      endRow: range.end.row,
+      endColumn: range.end.column,
+    })
+    const result = await applyCellEditsToXlsx(source, batch.edits, batch.sizing)
+    return {
+      ok: true,
+      changed: edits.length,
+      description:
+        'Staged ' + edits.length + ' cells with formats and sizing. Save once with office.save.',
+      bytes: new Uint8Array(result.buffer),
+    }
+  }
   if (sidecar) {
     try {
       return await xlsxEditThroughSidecar(source, path, edits, imported, sidecar)
@@ -2326,7 +2404,11 @@ async function createXlsxBytes(input: Record<string, unknown>): Promise<Uint8Arr
     throw new Error('The worksheet name must be 1-31 characters and cannot contain \\/:*?[].')
   }
   const blank = await blankXlsxBuffer(sheet)
-  if (input.rows === undefined) return new Uint8Array(blank)
+  if (input.rows === undefined) {
+    if (input.formats !== undefined || input.columnWidths !== undefined)
+      throw Error('Supply rows with columnWidths and formats.')
+    return new Uint8Array(blank)
+  }
   const rows = input.rows
   if (
     !Array.isArray(rows) ||
@@ -2335,7 +2417,6 @@ async function createXlsxBytes(input: Record<string, unknown>): Promise<Uint8Arr
     !rows.every(
       (row) =>
         Array.isArray(row) &&
-        row.length > 0 &&
         row.length <= 24 &&
         row.every(
           (value) =>
@@ -2348,6 +2429,8 @@ async function createXlsxBytes(input: Record<string, unknown>): Promise<Uint8Arr
     rows.reduce((total, row) => total + row.length, 0) > 2000
   )
     throw new Error('Expected rows of cell values (up to 200 rows, 24 columns and 2,000 cells).')
+  const width = Math.max(...rows.map((r) => r.length))
+  if (!width) throw Error('At least one row must have a cell.')
   const layout = draftTableLayout(rows)
   const edits: CellEdit[] = rows.flatMap((values: CellState['value'][], row) => {
     const style = layout?.rowStyles[row]
@@ -2363,21 +2446,15 @@ async function createXlsxBytes(input: Record<string, unknown>): Promise<Uint8Arr
       style: layout && row < layout.headerRow && column !== 0 ? undefined : style,
     }))
   })
-  const sizing: SheetStructuralOps[] = layout
-    ? [
-        {
-          sheetName: sheet,
-          ops: layout.widths.map((pixels, column) => ({
-            kind: 'set-col-size',
-            start: column,
-            end: column,
-            // Fresh files use the default Calibri 11 maximum digit width (7px).
-            size: Math.round((pixels / 7) * 256) / 256,
-          })),
-        },
-      ]
-    : []
-  return new Uint8Array((await applyCellEditsToXlsx(blank, edits, sizing)).buffer)
+  const defaults = layout?.widths.map((px) => px / 7) ?? suggestedWidths(rows)
+  const batch = planWorkbookBatch(
+    sheet,
+    edits,
+    input,
+    { startColumn: 0, endColumn: width - 1, startRow: 0, endRow: rows.length - 1 },
+    defaults,
+  )
+  return new Uint8Array((await applyCellEditsToXlsx(blank, batch.edits, batch.sizing)).buffer)
 }
 
 function blockText(block: { runs?: Run[]; previewText?: string }): string {
@@ -2571,13 +2648,56 @@ export class HeadlessDocumentSession {
   readonly type: WorkspaceFileType
   private loaded = false
   private loading: Promise<void> | null = null
+  private nativeReads = new Map<string, MutationResult>()
+  private documentReads = new Map<string, WorkspaceFileContent>()
+  private refreshReadVersion() {
+    if (this.readVersion !== this.bytes) {
+      this.documentReads.clear()
+      this.nativeReads.clear()
+      this.readVersion = this.bytes
+    }
+  }
+  private readVersion?: Uint8Array
+  private pdfCache?: { bytes: Uint8Array; pages: string[] }
+  private async pdfText(selected?: readonly number[]) {
+    const bytes = this.bytes
+    if (this.pdfCache?.bytes === bytes) {
+      const { pages } = this.pdfCache
+      return selected?.length ? selected.map((n) => pages[n - 1]!) : pages
+    }
+    const pages = await pdfPagesToText(bytes, selected)
+    if (
+      !selected?.length &&
+      bytes === this.bytes &&
+      pages.reduce((n, p) => n + p.length, 0) <= 2_000_000
+    )
+      this.pdfCache = { bytes, pages }
+    return pages
+  }
+  private async pdfPreview() {
+    const bytes = this.bytes
+    if (this.pdfCache?.bytes === bytes) {
+      const { pages } = this.pdfCache
+      return { pages: pages.slice(0, MAX_CONTEXT_PAGES), totalPages: pages.length }
+    }
+    const window = await pdfTextWindow(bytes, MAX_CONTEXT_PAGES)
+    // Never reuse a partial preview for search, full-document inspection or a
+    // request past the window. The range cache already covers repeat previews.
+    if (
+      window.pages.length === window.totalPages &&
+      this.bytes === bytes &&
+      window.pages.reduce((n, page) => n + page.length, 0) <= 2_000_000
+    )
+      this.pdfCache = { bytes, pages: window.pages }
+    return window
+  }
   private workbookCache: {
     bytes: Uint8Array
     value: Promise<Awaited<ReturnType<typeof readBasicWorkbook>>>
   } | null = null
   private bytes = new Uint8Array()
   private baseline = new Uint8Array()
-  private undoBytes: Uint8Array | null = null
+  private undoBytes: Uint8Array<ArrayBuffer> | null = null
   private docx: ParsedDocFull | null = null
   private pptx: OpenedPptx | null = null
   private changed = false
@@ -2615,12 +2735,18 @@ export class HeadlessDocumentSession {
     if (this.loaded) return
     if (this.loading) return this.loading
     const pending = (async () => {
-      const bytes = new Uint8Array(await readFile(this.path))
+      const buffer = await readFile(this.path)
+      const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+      const fingerprint = bytesFingerprint(bytes)
+      if (this.diskFingerprint && this.diskFingerprint !== fingerprint)
+        throw new Error('The document changed on disk while the Agent was editing it.')
       const docx = this.type === 'docx' ? await parseDocx(bytes) : null
       const pptx = this.type === 'pptx' ? await openPptx(bytes) : null
       this.bytes = bytes
-      this.baseline = new Uint8Array(bytes)
-      this.diskFingerprint = bytesFingerprint(bytes)
+      // Stored snapshots are immutable. Only replace them, never hand a
+      // mutable view to an external edit adapter.
+      this.baseline = bytes
+      this.diskFingerprint = fingerprint
       this.docx = docx
       this.pptx = pptx
       this.loaded = true
@@ -2648,20 +2774,61 @@ export class HeadlessDocumentSession {
     return entry.value
   }
 
-  /** Derived reader data only; unsaved bytes, baseline and undo remain intact. */
-  releaseReadCache(): void {
+  private sourceUsers = 0
+  private unloadAfterRead = false
+  private async usingSource<T>(read: () => Promise<T>): Promise<T> {
+    this.sourceUsers++
+    try {
+      return await read()
+    } finally {
+      if (--this.sourceUsers === 0 && this.unloadAfterRead) {
+        this.unloadAfterRead = false
+        this.releaseReadCache(true)
+      }
+    }
+  }
+
+  get sourceSize(): number {
+    return this.bytes.byteLength
+  }
+
+  /** Keep file identity and the last verified fingerprint even when a
+   * clean model is evicted. A dirty copy or a pending operation owns its bytes. */
+  releaseReadCache(unload = false): void {
+    this.documentReads.clear()
+    this.nativeReads.clear()
+    this.readVersion = undefined
+    this.pdfCache = undefined
     this.workbookCache = null
+    if (unload && this.sourceUsers) this.unloadAfterRead = true
+    if (
+      !unload ||
+      !this.loaded ||
+      this.changed ||
+      this.undoBytes ||
+      this.loading ||
+      this.sourceUsers ||
+      documentOperationTails.has(operationKey(this.path))
+    )
+      return
+    this.loaded = false
+    this.docx = null
+    this.pptx = null
+    this.bytes = this.baseline = new Uint8Array()
   }
 
   /** Prevent a headless session from silently overwriting an external edit. */
   private async assertUnchangedOnDisk(): Promise<void> {
-    const current = new Uint8Array(await readFile(this.path))
-    if (bytesFingerprint(current) !== this.diskFingerprint) {
+    if ((await diskFingerprint(this.path)) !== this.diskFingerprint) {
       throw new Error('The document changed on disk while the Agent was editing it.')
     }
   }
 
   async inspect(): Promise<DocumentSummary> {
+    return this.usingSource(() => this.inspectWithSource())
+  }
+
+  private async inspectWithSource(): Promise<DocumentSummary> {
     await this.load()
     await this.assertUnchangedOnDisk()
     if (this.type === 'docx' && this.docx) {
@@ -2763,6 +2930,17 @@ export class HeadlessDocumentSession {
     if (isSpreadsheetType(this.type)) {
       const imported = await this.workbook()
       const text = xlsxText(imported, {})
+      // Entry names in the ZIP central directory are uncompressed. A
+      // chart-free sheet needs no second native reader or private copy.
+      const charts =
+        this.options.wordFiles?.sheetCharts &&
+        Buffer.from(this.bytes.buffer, this.bytes.byteOffset, this.bytes.byteLength).includes(
+          'xl/charts/',
+        )
+          ? await this.options.wordFiles
+              .sheetCharts(new Uint8Array(this.bytes))
+              .catch(() => undefined)
+          : undefined
       const cellCount = imported.snapshot.sheets.reduce(
         (total, sheet) => total + Object.keys(sheet.cells).length,
         0,
@@ -2773,6 +2951,7 @@ export class HeadlessDocumentSession {
         textLength: text.length,
         cellCount,
         sheets: imported.snapshot.sheets.map((sheet) => sheet.name),
+        ...(charts?.length ? { charts } : {}),
         sheetInfo: imported.snapshot.sheets.map((sheet) => {
           const addresses = Object.keys(sheet.cells)
           const rows = addresses.reduce((max, address) => {
@@ -2805,17 +2984,21 @@ export class HeadlessDocumentSession {
         blocks,
       }
     }
-    const parsed = await parseFileToText(this.path)
-    const pdfPages = this.type === 'pdf' ? await pdfPagesToText(this.bytes) : undefined
+    const pdfPages = this.type === 'pdf' ? await this.pdfText() : undefined
+    const text = pdfPages ? pdfPages.join('\n\n') : (await parseFileToText(this.path)).text
     return {
       path: this.displayPath(),
       type: this.type,
-      textLength: parsed.text?.length ?? 0,
+      textLength: text?.length ?? 0,
       ...(pdfPages ? { pages: pdfPages.length, pageCount: pdfPages.length } : {}),
     }
   }
 
   async search(query: string): Promise<WorkspaceSearchResult[]> {
+    return this.usingSource(() => this.searchWithSource(query))
+  }
+
+  private async searchWithSource(query: string): Promise<WorkspaceSearchResult[]> {
     await this.load()
     await this.assertUnchangedOnDisk()
     const normalizedQuery = String(query ?? '').trim()
@@ -2889,7 +3072,7 @@ export class HeadlessDocumentSession {
         }))
     }
     if (this.type === 'pdf') {
-      const pages = await pdfPagesToText(this.bytes)
+      const pages = await this.pdfText()
       const needle = normalizedQuery.toLocaleLowerCase()
       return pages
         .map((text, index) => ({ text, page: index + 1 }))
@@ -2921,8 +3104,27 @@ export class HeadlessDocumentSession {
   }
 
   async read(request: DocumentReadRequest = {}): Promise<WorkspaceFileContent> {
+    return this.usingSource(() => this.readWithSource(request))
+  }
+
+  private async readWithSource(request: DocumentReadRequest = {}): Promise<WorkspaceFileContent> {
     await this.load()
     await this.assertUnchangedOnDisk()
+    this.refreshReadVersion()
+    const key = JSON.stringify(request)
+    const previous = this.documentReads.get(key)
+    if (previous) return structuredClone(previous)
+    const version = this.bytes
+    const content = await this.readCurrent(request)
+    if (version === this.bytes && key.length <= 2048 && JSON.stringify(content).length <= 80000) {
+      if (this.documentReads.size >= 16)
+        this.documentReads.delete(this.documentReads.keys().next().value!)
+      this.documentReads.set(key, structuredClone(content))
+    }
+    return content
+  }
+
+  private async readCurrent(request: DocumentReadRequest): Promise<WorkspaceFileContent> {
     const requestedMaxChars =
       typeof request.maxChars === 'number' && Number.isFinite(request.maxChars)
         ? request.maxChars
@@ -3004,12 +3206,15 @@ export class HeadlessDocumentSession {
       const imported = await this.workbook()
       const selective = Boolean(request.sheet || request.range || request.query)
       if (request.includeFormatting) {
-        if (!request.sheet || !request.range)
-          throw Error('Provide the sheet and an explicit range for formatting.')
+        if (!request.sheet) throw Error('Provide the sheet to inspect formats.')
         const reader = this.options.wordFiles
         if (!reader?.sheetFormats)
           throw Error('Open the workbook in Sheets to read resolved cell formatting.')
-        const formatted = await reader.sheetFormats(this.bytes, request.sheet, request.range)
+        const formatted = await reader.sheetFormats(
+          new Uint8Array(this.bytes),
+          request.sheet,
+          request.range,
+        )
         return {
           path: this.displayPath(),
           type: this.type,
@@ -3034,23 +3239,25 @@ export class HeadlessDocumentSession {
     }
     if (this.type === 'pdf') {
       const allPages = request.pages?.length ? request.pages : undefined
-      if (allPages) {
-        const count = (await PDFDocument.load(this.bytes)).getPageCount()
-        if (allPages.some((page) => !Number.isInteger(page) || page < 1 || page > count))
-          throw new Error(`Requested PDF pages must be between 1 and ${count}.`)
-      }
-      const completePages = allPages ? undefined : await pdfPagesToText(this.bytes)
       const query = String(request.query ?? '')
         .trim()
         .toLocaleLowerCase()
-      const limit = query ? undefined : MAX_CONTEXT_PAGES
-      const requestedPages = allPages
-        ? allPages
-        : (completePages ?? []).slice(0, limit).map((_page, index) => index + 1)
-      const pages = allPages
-        ? await pdfPagesToText(this.bytes, requestedPages)
-        : (completePages ?? []).slice(0, limit)
-      const pageNumbers = requestedPages
+      let pages: string[]
+      let totalPages: number
+      if (allPages) {
+        totalPages = (await PDFDocument.load(this.bytes)).getPageCount()
+        if (allPages.some((page) => !Number.isInteger(page) || page < 1 || page > totalPages))
+          throw new Error(`Requested PDF pages must be between 1 and ${totalPages}.`)
+        pages = await this.pdfText(allPages)
+      } else if (query) {
+        pages = await this.pdfText()
+        totalPages = pages.length
+      } else {
+        const preview = await this.pdfPreview()
+        pages = preview.pages
+        totalPages = preview.totalPages
+      }
+      const pageNumbers = allPages ?? pages.map((_page, index) => index + 1)
       const matches = pages
         .map((page, index) => ({ page, number: pageNumbers[index]! }))
         .filter(({ page }) => !query || page.toLocaleLowerCase().includes(query))
@@ -3064,22 +3271,31 @@ export class HeadlessDocumentSession {
         text: text.slice(0, maxChars),
         truncated:
           text.length > maxChars ||
-          (!allPages &&
-            (query ? matches.length : (completePages?.length ?? 0)) > MAX_CONTEXT_PAGES),
+          (!allPages && (query ? matches.length : totalPages) > MAX_CONTEXT_PAGES),
         coverage: {
-          totalPages: completePages?.length,
+          totalPages,
           scannedPages: pages.length,
           emptyTextPages: pages.filter((page) => !page.trim()).length,
           ...(query ? { matchedPages: matches.length } : {}),
           ...(!allPages &&
           text.length <= maxChars &&
-          (query ? matches.length : (completePages?.length ?? 0)) > MAX_CONTEXT_PAGES
+          (query ? matches.length : totalPages) > MAX_CONTEXT_PAGES
             ? { nextPage: query ? matches[MAX_CONTEXT_PAGES]!.number : MAX_CONTEXT_PAGES + 1 }
             : {}),
         },
       }
     }
     if (this.type === 'md') {
+      if (request.startLine !== undefined || request.endLine !== undefined) {
+        const start = request.startLine ?? 1
+        const result = await readSourceLines(this.bytes, start, request.endLine ?? start, maxChars)
+        return {
+          path: this.displayPath(),
+          type: this.type,
+          text: result.text,
+          truncated: result.truncated,
+        }
+      }
       return {
         path: this.displayPath(),
         type: this.type,
@@ -3112,13 +3328,29 @@ export class HeadlessDocumentSession {
         ))
     ) {
       await this.load()
-      return this.runWordTool(command)
+      await this.assertUnchangedOnDisk()
+      this.refreshReadVersion()
+      const key = JSON.stringify([command.name, command.args ?? {}])
+      const cached = this.nativeReads.get(key)
+      if (cached) return { ...cached }
+      const result = await this.runWordTool(command)
+      if (
+        result.ok &&
+        !result.changed &&
+        result.description.length <= 65536 &&
+        key.length <= 4096
+      ) {
+        if (this.nativeReads.size >= 24)
+          this.nativeReads.delete(this.nativeReads.keys().next().value!)
+        this.nativeReads.set(key, result)
+      }
+      return result
     }
     await this.options.assertWritable?.(this.path, 'mutate')
     await this.load()
     await this.assertUnchangedOnDisk()
-    const beforeBytes = new Uint8Array(this.bytes)
-    const beforeUndoBytes = this.undoBytes ? new Uint8Array(this.undoBytes) : null
+    const beforeBytes = this.bytes
+    const beforeUndoBytes = this.undoBytes
     const beforeChanged = this.changed
     const beforeDiskFingerprint = this.diskFingerprint
     try {
@@ -3147,7 +3379,7 @@ export class HeadlessDocumentSession {
       }
     try {
       const { result, bytes } = await this.options.wordFiles.execute(
-        this.bytes,
+        new Uint8Array(this.bytes),
         String(command.name),
         command.args as Record<string, unknown>,
         command.signal as AbortSignal | undefined,
@@ -3225,7 +3457,7 @@ export class HeadlessDocumentSession {
         }
         if (!replacements.size)
           return { ok: true, changed: 0, description: 'Formatting is already unchanged.' }
-        this.undoBytes = new Uint8Array(this.bytes)
+        this.undoBytes = this.bytes
         this.bytes = new Uint8Array(
           await saveDocx(this.docx, docxSaveBlocks(this.docx, replacements)),
         )
@@ -3279,7 +3511,7 @@ export class HeadlessDocumentSession {
             }
           }
         }
-        this.undoBytes = new Uint8Array(this.bytes)
+        this.undoBytes = this.bytes
         const next: GeneratedBlock = {
           type: 'paragraph',
           runs: [{ text: replacement }],
@@ -3303,7 +3535,7 @@ export class HeadlessDocumentSession {
         }
       if (find === replacement)
         return { ok: true, changed: 0, description: 'Text is already unchanged.' }
-      this.undoBytes = new Uint8Array(this.bytes)
+      this.undoBytes = this.bytes
       const replacements = new Map<number, GeneratedBlock>()
       for (const block of blocks)
         replacements.set(block.docxIndex, generatedDocxBlock(block, replacement, find))
@@ -3331,7 +3563,7 @@ export class HeadlessDocumentSession {
             next: 'Inspect the deck with office.inspect and use an existing 1-based slide number.',
           }
         }
-        this.undoBytes = new Uint8Array(this.bytes)
+        this.undoBytes = this.bytes
         try {
           const generated = await createPptxBytes(command)
           const source = await openPptx(generated.bytes)
@@ -3453,7 +3685,7 @@ export class HeadlessDocumentSession {
         }
       }
       // A failed lookup must not consume the previous edit's undo point.
-      this.undoBytes = new Uint8Array(this.bytes)
+      this.undoBytes = this.bytes
       this.bytes = new Uint8Array(await savePptx(this.pptx!))
       this.changed = true
       this.options.onChanged?.(this.path, true)
@@ -3464,7 +3696,7 @@ export class HeadlessDocumentSession {
       const { text, ...result } = draft
       if (!result.ok) return markdownReceipt(draft)
       if (!result.changed) return result
-      this.undoBytes = new Uint8Array(this.bytes)
+      this.undoBytes = this.bytes
       this.bytes = utf8Bytes(text)
       this.changed = true
       this.options.onChanged?.(this.path, true)
@@ -3512,7 +3744,7 @@ export class HeadlessDocumentSession {
           },
         ]
       }
-      this.undoBytes = new Uint8Array(this.bytes)
+      this.undoBytes = this.bytes
       const applied = await applySaveRequest(this.bytes, request)
       this.bytes = new Uint8Array(applied.bytes)
       this.changed = true
@@ -3531,7 +3763,7 @@ export class HeadlessDocumentSession {
           effect: 'not_applied',
           description: 'The XLSX backend is unavailable.',
         }
-      const before = new Uint8Array(this.bytes)
+      const before = this.bytes
       let result: XlsxEditResult
       if (
         this.type === 'xlsx' &&
@@ -3540,7 +3772,7 @@ export class HeadlessDocumentSession {
       ) {
         try {
           result = await this.options.wordFiles.sheetOperation(
-            before,
+            new Uint8Array(before),
             command,
             command.signal as AbortSignal | undefined,
           )
@@ -3562,7 +3794,7 @@ export class HeadlessDocumentSession {
             next: 'Inspect the workbook. If this operation is unsupported, save any pending edits before opening it in Sheets.',
           }
         }
-      } else result = await this.options.xlsxEdit(this.path, command, this.bytes)
+      } else result = await this.options.xlsxEdit(this.path, command, new Uint8Array(this.bytes))
       if (result.ok) {
         this.undoBytes = before
         if (result.bytes instanceof Uint8Array) {
@@ -3591,23 +3823,42 @@ export class HeadlessDocumentSession {
     }
   }
 
-  async save(): Promise<void> {
-    return withDocumentOperationLock(this.path, () => this.saveUnlocked())
+  async save(signal?: AbortSignal): Promise<void> {
+    return withDocumentOperationLock(this.path, () => this.saveUnlocked(signal))
   }
 
-  private async saveUnlocked(): Promise<void> {
+  private async saveUnlocked(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
     await this.options.assertWritable?.(this.path, 'save')
     await this.load()
     await this.assertUnchangedOnDisk()
     if (this.changed) {
-      if (this.type === 'docx' || this.type === 'pptx') {
-        await writeAtomic(this.path, this.bytes)
-        if (this.type === 'pptx' && this.pptx) commitSaved(this.pptx)
-      } else {
-        await writeAtomic(this.path, this.bytes)
+      if (this.type === 'xlsx' && this.options.wordFiles?.recalculate) {
+        const book = await this.workbook()
+        if (book.snapshot.sheets.some((sh) => Object.values(sh.cells).some((c) => !!c.formula))) {
+          const updated = await this.options.wordFiles.recalculate(
+            new Uint8Array(this.bytes),
+            signal,
+          )
+          await this.options.assertWritable?.(this.path, 'save')
+          await this.assertUnchangedOnDisk()
+          signal?.throwIfAborted()
+          this.bytes = new Uint8Array(updated.bytes)
+        }
       }
+      signal?.throwIfAborted()
+      if (this.type === 'docx' || this.type === 'pptx' || this.type === 'xlsx') {
+        await checkOfficeOutput(this.path, this.bytes, signal)
+        // Both the session identity and the disk version can change while
+        // waiting for the independent package reader.
+        await this.options.assertWritable?.(this.path, 'save')
+        await this.assertUnchangedOnDisk()
+        signal?.throwIfAborted()
+      }
+      await writeAtomic(this.path, this.bytes)
+      if (this.type === 'pptx' && this.pptx) commitSaved(this.pptx)
     }
-    this.baseline = new Uint8Array(this.bytes)
+    this.baseline = this.bytes
     this.diskFingerprint = bytesFingerprint(this.bytes)
     this.undoBytes = null
     this.changed = false
@@ -3615,16 +3866,28 @@ export class HeadlessDocumentSession {
   }
 
   async snapshot(): Promise<DocumentSnapshot> {
+    return this.usingSource(() => this.snapshotWithSource())
+  }
+
+  private async snapshotWithSource(): Promise<DocumentSnapshot> {
     await this.load()
     return {
       path: this.displayPath(),
       type: this.type,
-      bytesBase64: Buffer.from(this.bytes).toString('base64'),
+      bytesBase64: Buffer.from(
+        this.bytes.buffer,
+        this.bytes.byteOffset,
+        this.bytes.byteLength,
+      ).toString('base64'),
       createdAt: nowIso(),
     }
   }
 
   async exportBytes(): Promise<Uint8Array> {
+    return this.usingSource(() => this.exportBytesWithSource())
+  }
+
+  private async exportBytesWithSource(): Promise<Uint8Array> {
     await this.load()
     await this.assertUnchangedOnDisk()
     return new Uint8Array(this.bytes)
@@ -3636,7 +3899,7 @@ export class HeadlessDocumentSession {
       if (!this.undoBytes) return
       await this.load()
       await this.assertUnchangedOnDisk()
-      this.bytes = new Uint8Array(this.undoBytes)
+      this.bytes = this.undoBytes
       if (this.type === 'docx') this.docx = await parseDocx(this.bytes)
       if (this.type === 'pptx') this.pptx = await openPptx(this.bytes)
       await this.saveUnlocked()
@@ -3651,7 +3914,7 @@ export class HeadlessDocumentSession {
     await this.options.assertWritable?.(this.path, 'rollback')
     await this.load()
     if (this.changed) await this.assertUnchangedOnDisk()
-    this.bytes = new Uint8Array(this.baseline)
+    this.bytes = this.baseline
     if (this.type === 'docx') this.docx = await parseDocx(this.bytes)
     if (this.type === 'pptx') this.pptx = await openPptx(this.bytes)
     if (isSpreadsheetType(this.type) && this.changed) {
@@ -3685,7 +3948,7 @@ export class HeadlessDocumentSession {
       if (this.type === 'docx') this.docx = await parseDocx(this.bytes)
       if (this.type === 'pptx') this.pptx = await openPptx(this.bytes)
       await writeAtomic(this.path, this.bytes)
-      this.baseline = new Uint8Array(this.bytes)
+      this.baseline = this.bytes
       this.diskFingerprint = bytesFingerprint(this.bytes)
       this.undoBytes = null
       this.changed = false
@@ -3694,6 +3957,10 @@ export class HeadlessDocumentSession {
   }
 
   async renderSlide(slide: number): Promise<PptxRenderResult> {
+    return this.usingSource(() => this.renderSlideWithSource(slide))
+  }
+
+  private async renderSlideWithSource(slide: number): Promise<PptxRenderResult> {
     if (this.type !== 'pptx') throw new Error('renderSlide is only available for PPTX sessions.')
     await this.load()
     await this.assertUnchangedOnDisk()
@@ -3721,7 +3988,7 @@ export class HeadlessDocumentSession {
       const normalized = normalizePptxVisionRepairPatches(patches, allowed)
       if (!normalized.length)
         return { ok: false, changed: 0, description: 'No safe Vision repair patches.' }
-      const before = new Uint8Array(this.bytes)
+      const before = this.bytes
       try {
         // Ratios are based on the rendered slide and map directly to the deck's
         // EMU dimensions; never write viewport pixels into an OOXML transform.
@@ -3794,6 +4061,14 @@ export class HeadlessDocumentSession {
   }
 
   async extractPdfImages(
+    page?: number,
+    maxImages = 8,
+    scale = 1,
+  ): Promise<Array<{ page: number; image: number; rect: number[]; pngBase64: string }>> {
+    return this.usingSource(() => this.extractPdfImagesWithSource(page, maxImages, scale))
+  }
+
+  private async extractPdfImagesWithSource(
     page?: number,
     maxImages = 8,
     scale = 1,
@@ -4021,6 +4296,7 @@ export class LiveDocumentSession implements DocumentSession {
 
 export class DocumentSessionManager {
   private readonly sessions = new Map<string, DocumentSession>()
+  private recentSources: string[] = []
 
   constructor(
     private readonly workspace: WorkspaceFileService,
@@ -4114,17 +4390,26 @@ export class DocumentSessionManager {
   async open(path: string): Promise<DocumentSession> {
     const session = await this.get(path)
     // A project-wide search can visit hundreds of workbooks. Keep the parsed
-    // reader only for the latest document, not every document ever visited.
+    // reader for the latest document and bound the clean source working set.
+    const economy = officeResources().economy
+    const recent = [session.id, ...this.recentSources.filter((id) => id !== session.id)].slice(
+      0,
+      economy ? 2 : 4,
+    )
+    this.recentSources = recent
+    const maxBytes = economy ? 4 * 1024 * 1024 : 8 * 1024 * 1024
     for (const other of this.sessions.values()) {
-      if (other !== session && other instanceof HeadlessDocumentSession) other.releaseReadCache()
+      if (other === session || !(other instanceof HeadlessDocumentSession)) continue
+      other.releaseReadCache(!recent.includes(other.id) || other.sourceSize > maxBytes)
     }
     if (session instanceof HeadlessDocumentSession) await session.load()
     return session
   }
 
   releaseReadCaches(): void {
+    this.recentSources = []
     for (const session of this.sessions.values()) {
-      if (session instanceof HeadlessDocumentSession) session.releaseReadCache()
+      if (session instanceof HeadlessDocumentSession) session.releaseReadCache(true)
     }
   }
 
@@ -4555,7 +4840,11 @@ function toolDef(
         uniqueItems: true,
         items: { type: 'integer', minimum: 1 },
       }
-    if (key === 'chartType') properties[key] = { type: 'string', enum: CHART_TYPES }
+    if (key === 'chartType')
+      properties[key] = {
+        type: 'string',
+        enum: name === 'xlsx.create_chart' ? CREATE_CHART_TYPES : CHART_TYPES,
+      }
     if (key === 'legend') properties[key] = { enum: ['none', 'right', 'bottom', 'top', 'left'] }
   }
   if (['xlsx.edit', 'xlsx.write_range', 'xlsx.set_formula'].includes(name)) {
@@ -4625,26 +4914,37 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
       outputPath: { type: 'string', minLength: 1 },
       format: {
         type: 'string',
-        enum: ['pdf', 'docx', 'html', 'xlsx', 'pptx', ...(process.platform === 'win32' ? ['wps', 'et', 'dps'] : [])],
+        enum: [
+          'pdf',
+          'docx',
+          'html',
+          'xlsx',
+          'pptx',
+          ...(process.platform === 'win32' ? ['wps', 'et', 'dps'] : []),
+        ],
       },
     },
   ),
-  toolDef('agent.update_plan', 'Create or update the visible task plan for this Agent run.', {
-    steps: {
-      type: 'array',
-      maxItems: 20,
-      items: {
-        type: 'object',
-        properties: {
-          id: { type: 'string' },
-          title: { type: 'string' },
-          status: { type: 'string', enum: ['pending', 'running', 'completed', 'failed'] },
+  toolDef(
+    'agent.update_plan',
+    'Update visible progress only when useful. Valid status values are pending, running, completed, failed. If validation fails, proceed directly with the document tools instead of repeating the plan.',
+    {
+      steps: {
+        type: 'array',
+        maxItems: 20,
+        items: {
+          type: 'object',
+          properties: {
+            id: { type: 'string' },
+            title: { type: 'string' },
+            status: { type: 'string', enum: ['pending', 'running', 'completed', 'failed'] },
+          },
+          required: ['title', 'status'],
+          additionalProperties: false,
         },
-        required: ['title', 'status'],
-        additionalProperties: false,
       },
     },
-  }),
+  ),
   toolDef(
     'workspace.list',
     'List ordinary files and folders, including images and unknown formats. Each file has preview/open/read/edit capabilities. types accepts extensions or groups such as image, text, readable, openable. On the local host, absolute authorized paths are supported. Recursion applies to the selected folder. Up to 500 entries; narrow path for large folders.',
@@ -4769,9 +5069,46 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   }),
   toolDef(
     'docx.create',
-    'Create and save a new Word file. Supply markdown for headings, paragraphs, lists and tables, or html for a restricted Word fragment. For a simple new draft without a required template, title and paragraphs provide native default formatting. Use markdown/html for rich content and explicit formatting.',
+    'Create and save a new Word file. For revisions to a COPY prefer copyFrom with replacements and insertions in the same call. Do not retype the document or overwrite the source. For new work supply markdown for headings, paragraphs, lists and tables, or html for a restricted Word fragment. For a simple new draft without a required template, title and paragraphs provide native default formatting. Use markdown/html for rich content and explicit formatting.',
     {
       path: { type: 'string' },
+      copyFrom: {
+        type: 'string',
+        minLength: 1,
+        description:
+          'Existing DOCX. Omit edits for an exact copy. Mutually exclusive with draft fields.',
+      },
+      replacements: {
+        type: 'array',
+        maxItems: 128,
+        description:
+          'Case-sensitive literal changes including table text. Optional 0-based native blockIndex limits scope. Every find must match.',
+        items: {
+          type: 'object',
+          properties: {
+            find: { type: 'string', minLength: 1 },
+            replace: { type: 'string' },
+            blockIndex: { type: 'integer', minimum: 0 },
+          },
+          required: ['find', 'replace'],
+          additionalProperties: false,
+        },
+      },
+      insertions: {
+        type: 'array',
+        maxItems: 128,
+        description:
+          'Plain paragraphs after 0-based original native block indexes, in supplied order.',
+        items: {
+          type: 'object',
+          properties: {
+            afterBlockIndex: { type: 'integer', minimum: 0 },
+            text: { type: 'string', minLength: 1 },
+          },
+          required: ['afterBlockIndex', 'text'],
+          additionalProperties: false,
+        },
+      },
       markdown: { type: 'string' },
       html: { type: 'string' },
       title: { type: 'string' },
@@ -4792,7 +5129,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   ),
   toolDef(
     'docx.tools',
-    'Read the native Word operation schemas and editing guide for this file. Use before docx.call for rich documents, tables, selection, formatting or Word parts.',
+    'Read the native Word guide once before docx.call for rich edits. For a new structured copy use docx.create with copyFrom, no guide lookup required.',
     { path: { type: 'string' } },
   ),
   toolDef(
@@ -4990,17 +5327,22 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     },
   ),
   toolDef('pptx.save', 'Save a mutated PPTX document.', { path: { type: 'string' } }),
-  toolDef('xlsx.inspect', 'Inspect workbook sheets and populated cell count.', {
-    path: { type: 'string' },
-  }),
+  toolDef(
+    'xlsx.inspect',
+    'Inspect sheets, cell counts, chart paths and trendlines. Use a returned chart path for xlsx.edit_chart.',
+    {
+      path: { type: 'string' },
+    },
+  ),
   toolDef('xlsx.list_sheets', 'List worksheet names in a workbook.', { path: { type: 'string' } }),
   toolDef(
     'xlsx.create',
-    'Create a new XLSX at a new path. Pass rows with a header and data for a small table with default formatting, up to 2000 cells. Strings beginning with = are formulas. Omit rows for a blank workbook or to use the custom spreadsheet editing workflow.',
+    'Create and save one new XLSX in one call. Send rows (including = formulas), formats and columnWidths together, e.g. formats:[{range:"A1:C1",format:{bold:true,fillColor:"#102040"}}]. Up to 200 rows, 24 columns, 2000 cells. Use [] for a spacer row. Formula caches are refreshed before publication by the desktop worker.',
     {
       path: { type: 'string' },
       sheet: { type: 'string' },
       sheetName: { type: 'string' },
+      ...workbookBatchFields,
       rows: {
         type: 'array',
         maxItems: 200,
@@ -5036,14 +5378,19 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     path: { type: 'string' },
     query: { type: 'string' },
   }),
-  toolDef('xlsx.edit', 'Apply a semantic spreadsheet edit through the BigDogOffice XLSX backend.', {
-    path: { type: 'string' },
-    sheet: { type: 'string' },
-    range: { type: 'string' },
-    value: {},
-    values: { type: 'array' },
-    formula: { type: 'string' },
-  }),
+  toolDef(
+    'xlsx.edit',
+    'Stage a spreadsheet edit. XLSX and the live Sheets editor accept formats and columnWidths within the same rectangle. Use office.save once after editing.',
+    {
+      ...workbookBatchFields,
+      path: { type: 'string' },
+      sheet: { type: 'string' },
+      range: { type: 'string' },
+      value: {},
+      values: { type: 'array' },
+      formula: { type: 'string' },
+    },
+  ),
   toolDef(
     'xlsx.write_range',
     'Write values into a rectangular worksheet range through the BigDogOffice XLSX backend.',
@@ -5068,12 +5415,13 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
   toolDef('xlsx.save', 'Save a mutated XLSX workbook.', { path: { type: 'string' } }),
   toolDef(
     'xlsx.create_chart',
-    'Create a chart with the Workbook DSL in an open sheet or staged XLSX file.',
+    'Create a chart on a worksheet. For scatter use numeric X in the first column and Y series after it. Optional trendlines are native chart elements.',
     {
       path: { type: 'string' },
       sheet: { type: 'string' },
       dataRange: { type: 'string' },
       chartType: { type: 'string' },
+      trendlines: CHART_TRENDLINES_SCHEMA,
       title: { type: 'string' },
       anchorCell: { type: 'string' },
     },
@@ -5085,6 +5433,7 @@ export const WORKSPACE_TOOL_DEFS: AgentToolDef[] = [
     chartType: { type: 'string' },
     legend: { type: 'string' },
     seriesColors: { type: 'object' },
+    trendlines: CHART_TRENDLINES_SCHEMA,
   }),
   toolDef(
     'xlsx.format_range',
@@ -5448,6 +5797,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
   private activeWorkspaceId: string | null = null
   private defaultWorkspaceLoad: Promise<WorkspaceDescriptor> | null = null
   private workspacePersistQueue: Promise<void> = Promise.resolve()
+  get hasRunningSessions(): boolean {
+    for (const session of this.sessions.values()) if (session.running) return true
+    return false
+  }
+
   private sessions = new Map<string, RuntimeSession>()
   private sessionLoads = new Map<string, Promise<RuntimeSession>>()
   private initialized: Promise<void>
@@ -8269,7 +8623,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         call.name.startsWith('knowledge.')
       )
         return
-      for (const key of ['path', 'outputPath']) {
+      for (const key of ['path', 'outputPath', 'copyFrom']) {
         const value = call.input?.[key]
         if (typeof value !== 'string' || !value) continue
         if (
@@ -8476,8 +8830,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
     const petCapable = !record.purpose
     if (petCapable)
       registry.register(petSummaryDefinition, (call, context) => {
-        const enabled = runtime.running && !!runtime.activeRunId &&
-          runtime.petReplyMode === 'available' && !context.signal?.aborted
+        const enabled =
+          runtime.running &&
+          !!runtime.activeRunId &&
+          runtime.petReplyMode === 'available' &&
+          !context.signal?.aborted
         // A rejected draft also falls back locally without another summary request.
         if (enabled) runtime.petReplyMode = 'staged'
         return preparePetSummary(enabled, call.input)
@@ -8502,7 +8859,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
       const pet = runtime.petReplyMode === 'available'
       const visible = (name: string): boolean => {
         if (explorer) return explorerToolAllowed(name, explorer.deliver)
-        if (name === LOAD_TOOLS) return !!active && !active.readOnly
+        if (name === LOAD_TOOLS) return !!active && !active.readOnly && !active.paused(name)
         if (name === PET_SUMMARY_TOOL) return pet
         return active?.visible(name) ?? true
       }
@@ -8710,6 +9067,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             this.emit(runtime, { type: 'usage.updated', usage, ...(source && { usageSource: source }) })
         },
         onTurnStart: () => {
+          router?.advance()
           runtime.turnNumber += 1
           runtime.lastText = ''
           if (!runtime.deleted) this.emit(runtime, { type: 'agent.status', status: 'running' })
@@ -8750,6 +9108,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         },
         onToolExecuted: ({ call, execution }) => {
           if (runtime.deleted) return
+          router?.observe(call, execution)
           if (!runtime.stepIds.has(call.id))
             runtime.stepIds.set(
               call.id,
@@ -9566,7 +9925,10 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           return 'repeat_read'
         if (runtime.record.purpose === 'bot' && isBotTool(call.name))
           return 'verify_effect'
-        return recoveryForCapability(workspaceCallCapability(call, descriptor))
+        const capability = workspaceCallCapability(call, descriptor)
+        const recovery = recoveryForCapability(capability)
+        currentOfficeCore()?.compare({ kind: 'recovery', input: capability }, recovery)
+        return recovery
       },
       observe: async (call) => {
         const path = call ? toolCheckpointPath(call) : document?.path
@@ -9843,10 +10205,11 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           this.options.managedSessions!.saveContext(managed.id, snapshot)
         }
         this.emit(runtime, { type: 'agent.status', status: 'running' })
-        const selected = this.options.managedSessions && !runtime.explorerScope
-          ? await this.prepareSelectedContext(runtime, preflight.signal, true)
-          : { text: '', memoryText: '', images: [] }
-        runtime.memoryContext = independent?'':selected.memoryText
+        const selected =
+          this.options.managedSessions && !runtime.explorerScope
+            ? await this.prepareSelectedContext(runtime, preflight.signal, true)
+            : { text: '', memoryText: '', images: [] }
+        runtime.memoryContext = independent ? '' : selected.memoryText
         preflight.signal.throwIfAborted()
         if (selected.images.length + (message.images?.length ?? 0) > 8)
           throw new Error('A run supports at most eight images.')
@@ -10476,7 +10839,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
           }
           const content = stringInput(input, 'content', stringInput(input, 'text'))
-          await writeNewFile(target, utf8Bytes(content))
+          await writeNewFile(target, utf8Bytes(content), signal)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
             type: 'document.created',
@@ -10529,6 +10892,74 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
           }
+          if (input.copyFrom !== undefined) {
+            if (
+              typeof input.copyFrom !== 'string' ||
+              !input.copyFrom.trim() ||
+              ['text', 'content', 'html', 'markdown', 'title', 'paragraphs'].some(
+                (key) => input[key] !== undefined,
+              )
+            )
+              throw Error(
+                'Supply a DOCX copyFrom with optional replacements and insertions, without draft fields.',
+              )
+            const source = await runtime.documents.open(input.copyFrom)
+            if (
+              source.type !== 'docx' ||
+              !source.exportBytes ||
+              pathIdentity(source.path) === pathIdentity(target)
+            )
+              throw Error('Use a readable DOCX and a distinct new output path.')
+            const version = async () =>
+              bytesFingerprint(Buffer.from((await source.snapshot()).bytesBase64, 'base64'))
+            const prior = await version()
+            const original = await source.exportBytes()
+            const editing = input.replacements !== undefined || input.insertions !== undefined
+            if (editing && !this.options.wordFiles?.reviseCopy)
+              throw Error('The Word worker is unavailable. Copy first, then edit the copy.')
+            const bytes = editing
+              ? await this.options.wordFiles!.reviseCopy(
+                  original,
+                  input.replacements ?? [],
+                  input.insertions ?? [],
+                  signal,
+                )
+              : original
+            const structure = async (data: Uint8Array) =>
+              (await parseDocx(data)).blocks.flatMap((b) =>
+                b.table ? [b.table.rows.map((row) => row.map((cell) => cell.colSpan ?? 1))] : [],
+              )
+            const tables = await structure(original)
+            if (editing && JSON.stringify(tables) !== JSON.stringify(await structure(bytes)))
+              throw Error('The edit changed the original table structure; no copy published.')
+            await writeNewFile(target, bytes, signal, async () => {
+              if (
+                prior !== (await version()) ||
+                (source instanceof HeadlessDocumentSession &&
+                  bytesFingerprint(original) !== bytesFingerprint(await source.exportBytes()))
+              )
+                throw Error(
+                  'Source changed during revision. Inspect its current version before retrying.',
+                )
+            })
+            const outputPath = runtime.workspace.displayPath(target)
+            this.emit(runtime, {
+              type: 'document.created',
+              file: { path: outputPath, type: 'docx', operation: 'created' },
+            })
+            return {
+              output: JSON.stringify({
+                created: outputPath,
+                sourceUnchanged: true,
+                tablesPreserved: tables.length,
+                bytes: bytes.length,
+              }),
+              summary: 'Create Word copy ' + outputPath,
+              mutated: true,
+            }
+          }
+          if (input.replacements !== undefined || input.insertions !== undefined)
+            throw Error('Copy edits require copyFrom.')
           const sources = ['html', 'markdown', 'text', 'content'].filter(
             (key) => typeof input[key] === 'string',
           )
@@ -10553,7 +10984,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
                   input,
                   runtime.pendingInput ? wordBriefForFile(runtime.pendingInput, target) : '',
                 )
-          await writeNewFile(target, bytes)
+          await writeNewFile(target, bytes, signal)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
             type: 'document.created',
@@ -10677,13 +11108,33 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           } catch (error) {
             if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error
           }
-          await writeNewFile(target, await createXlsxBytes(input))
+          let bytes = await createXlsxBytes(input)
+          let receipt = ''
+          if (
+            Array.isArray(input.rows) &&
+            input.rows.some(
+              (row) =>
+                Array.isArray(row) && row.some((v) => typeof v === 'string' && v.startsWith('=')),
+            )
+          ) {
+            if (this.options.wordFiles?.recalculate) {
+              const calc = await this.options.wordFiles.recalculate(bytes, signal)
+              bytes = new Uint8Array(calc.bytes)
+              receipt = ' Verified formula caches: ' + calc.formulas + '.'
+            } else receipt = ' Formula caches unverified: local calculation worker unavailable.'
+          }
+          signal?.throwIfAborted()
+          await writeNewFile(target, bytes, signal)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
             type: 'document.created',
             file: { path: outputPath, type: 'xlsx', operation: 'created' },
           })
-          return { output: `Created ${outputPath}`, summary: `Create ${outputPath}`, mutated: true }
+          return {
+            output: `Created ${outputPath}` + receipt,
+            summary: `Create ${outputPath}`,
+            mutated: true,
+          }
         }
         case 'xlsx.search': {
           const session = await runtime.documents.open(path)
@@ -10806,7 +11257,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             const info = await stat(temporaryOutput)
             if (!info.isFile() || info.size === 0 || info.size > MAX_RUN_CHECKPOINT_BYTES)
               throw new Error('Export produced an empty file or exceeded the 64 MB artifact limit.')
-            await writeNewFile(outputPath, new Uint8Array(await readFile(temporaryOutput)))
+            await writeNewFile(outputPath, new Uint8Array(await readFile(temporaryOutput)), signal)
             const createdPath = runtime.workspace.displayPath(outputPath)
             this.emit(runtime, {
               type: 'document.created',
@@ -10858,7 +11309,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
             sourceBytes,
             pages.map((page) => page - 1),
           )
-          await writeNewFile(target, bytes)
+          await writeNewFile(target, bytes, signal)
           const createdPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
             type: 'document.created',
@@ -10960,7 +11411,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         case 'xlsx.save':
         case 'office.save': {
           const session = await runtime.documents.open(path)
-          await session.save()
+          await session.save(signal)
           const cell = runtime.taskTools?.cell
           if (
             cell &&
@@ -11063,7 +11514,7 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
           }
           const { bytes, warnings, templateId, resourceIds, verification } = generated
           signal?.throwIfAborted()
-          await writeNewFile(target, bytes)
+          await writeNewFile(target, bytes, signal)
           const outputPath = runtime.workspace.displayPath(target)
           this.emit(runtime, {
             type: 'document.created',
@@ -11259,6 +11710,9 @@ export class WorkspaceAgentRuntime implements WorkspaceAgentRuntimePort {
         output: error instanceof Error ? error.message : String(error),
         summary: call.name,
         isError: true,
+        ...(error instanceof OfficeInspectionError || error instanceof OfficeRevisionError
+          ? { effect: error.effect }
+          : {}),
       }
     }
   }

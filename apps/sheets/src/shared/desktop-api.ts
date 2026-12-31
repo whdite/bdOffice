@@ -1,3 +1,9 @@
+import { seriesTrendlinesSchema } from '@genoffice/xlsx-gateway/shared/chart-trendlines'
+import {
+  cellScalarSchema,
+  workbookFindCellsRequestSchema,
+  workbookFindCellsResultSchema,
+} from '@genoffice/xlsx-gateway/shared/workbook-find'
 import { REASONING_LEVELS } from '@genoffice/ai-provider/browser'
 import { z } from 'zod'
 import {
@@ -61,7 +67,7 @@ export type {
 } from '@genoffice/xlsx-gateway/shared/edit-schemas'
 
 const MAX_RANGE_CELLS = 100_000
-const cellScalarSchema = z.union([z.string(), z.number().finite(), z.boolean(), z.null()])
+
 const cellAreaSchema = z
   .object({
     startRow: z.number().int().nonnegative(),
@@ -624,6 +630,7 @@ const visualObjectSchema = z
               categoryFormat: z.string().optional(),
               color: z.string().optional(),
               trendline: z.string().optional(),
+              trendlines: seriesTrendlinesSchema.optional(),
               /// `c:f` range references (groundwork for E5 data-range editing).
               valuesRef: z.string().optional(),
               categoriesRef: z.string().optional(),
@@ -1329,55 +1336,11 @@ export const workbookFormulaCellsResultSchema = z
   })
   .strict()
 
-/// Per-page cap of the sidecar's find_cells (mirrors MAX_FIND_MATCHES).
-export const MAX_FIND_CELLS_PAGE = 100_000
-
-const findCellsCursorSchema = z
-  .object({
-    sheetId: z.string().min(1),
-    row: z.number().int().nonnegative(),
-    column: z.number().int().nonnegative(),
-  })
-  .strict()
-
-/// Excel-style Find executed in the sidecar over file cells (journal edits
-/// are overlaid by the renderer). `resumeAt` is the inclusive position the
-/// previous page's `nextCursor` reported.
-export const workbookFindCellsRequestSchema = z
-  .object({
-    sessionId: z.string().uuid(),
-    sheetId: z.string().min(1).optional(),
-    query: z.string().min(1).max(10_000),
-    matchCase: z.boolean(),
-    matchEntireCell: z.boolean(),
-    lookIn: z.enum(['values', 'formulas', 'formulas_only', 'both']),
-    wildcards: z.boolean(),
-    resumeAt: findCellsCursorSchema.optional(),
-    limit: z.number().int().min(1).max(MAX_FIND_CELLS_PAGE),
-  })
-  .strict()
-
-export const workbookFindCellsResultSchema = z
-  .object({
-    matches: z
-      .array(
-        z
-          .object({
-            sheetId: z.string().min(1),
-            row: z.number().int().nonnegative(),
-            column: z.number().int().nonnegative(),
-            value: cellScalarSchema,
-            valueText: z.string().nullable(),
-            formulaText: z.string().optional(),
-          })
-          .strict(),
-      )
-      .max(MAX_FIND_CELLS_PAGE),
-    complete: z.boolean(),
-    nextCursor: findCellsCursorSchema.optional(),
-    indexingComplete: z.boolean(),
-  })
-  .strict()
+export {
+  MAX_FIND_CELLS_PAGE,
+  workbookFindCellsRequestSchema,
+  workbookFindCellsResultSchema,
+} from '@genoffice/xlsx-gateway/shared/workbook-find'
 
 /// IronCalc recalculation fallback (closure mode unavailable): pending edits
 /// go in as user input (formulas verbatim), evaluated values come back for the
@@ -1791,6 +1754,7 @@ export const workbookVisualAddSchema = z
     anchor: drawingAnchorSchema,
     chart: z
       .object({
+        scatterStyle: z.enum(['marker', 'lineMarker']).optional(),
         chartType: z.enum([
           'column',
           'bar',
@@ -1812,6 +1776,8 @@ export const workbookVisualAddSchema = z
                 values: z.array(z.number().finite()).max(1_000),
                 valuesRef: z.string().max(512).optional(),
                 categoriesRef: z.string().max(512).optional(),
+                trendlines: seriesTrendlinesSchema.optional(),
+                blanks: z.array(z.number().int().min(0).max(999)).max(1000).optional(),
                 color: hexColorSchema.optional(),
                 /// Combo chart: plot group the series joins ('lineChart' =
                 /// line, anything else / absent = column). Untagged series

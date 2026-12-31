@@ -693,6 +693,64 @@ pub(crate) fn plot_grouping(document: &Document<'_>) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
+/// Only immediate trendline children belong to this series. Never treat
+/// an extension payload or a line on an adjacent series as an edit target.
+fn chart_trendlines(series: Node<'_, '_>) -> Vec<ChartTrendline> {
+    series
+        .children()
+        .filter(|node| node.has_tag_name("trendline"))
+        .filter_map(|node| {
+            let val = |key: &str| direct_child(node, key).and_then(|entry| entry.attribute("val"));
+            let on = |key: &str| {
+                direct_child(node, key)
+                    .is_some_and(|v| !matches!(v.attribute("val"), Some("0" | "off" | "false")))
+            };
+            let number = |key: &str| {
+                val(key)
+                    .and_then(|t| t.parse::<f64>().ok())
+                    .filter(|n| n.is_finite())
+            };
+            let kind = val("trendlineType")?;
+            if !matches!(
+                kind,
+                "linear" | "exp" | "log" | "poly" | "power" | "movingAvg"
+            ) {
+                return None;
+            }
+            let moving = kind == "movingAvg";
+            let order = if kind == "poly" {
+                val("order")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|n| (2..=6).contains(n))
+            } else {
+                None
+            };
+            let period = if moving {
+                val("period")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .filter(|n| (2..=255).contains(n))
+            } else {
+                None
+            };
+            Some(ChartTrendline {
+                kind: kind.to_owned(),
+                order,
+                period,
+                show_equation: !moving && on("dispEq"),
+                show_r_squared: !moving && on("dispRSqr"),
+                intercept: if matches!(kind, "linear" | "poly" | "exp") {
+                    number("intercept")
+                } else {
+                    None
+                },
+                forward: number("forward").filter(|v| !moving && *v >= 0.0),
+                backward: number("backward").filter(|v| !moving && *v >= 0.0),
+            })
+        })
+        .take(12)
+        .collect()
+}
+
 pub(crate) fn parse_chart_series(
     series: Node<'_, '_>,
     index: usize,
@@ -760,11 +818,9 @@ pub(crate) fn parse_chart_series(
             .as_deref()
             .and_then(|reference| lookup(reference))
     });
-    let trendline = series
-        .descendants()
-        .find(|node| node.has_tag_name("trendlineType"))
-        .and_then(|node| node.attribute("val"))
-        .map(ToOwned::to_owned);
+    let trendlines = chart_trendlines(series);
+    // Keep the original field for clients that only understand linear lines.
+    let trendline = trendlines.first().map(|line| line.kind.clone());
     let explosion_pct = direct_child(series, "explosion")
         .and_then(|node| node.attribute("val"))
         .and_then(|value| value.parse::<u32>().ok());
@@ -834,6 +890,7 @@ pub(crate) fn parse_chart_series(
         category_format,
         color,
         trendline,
+        trendlines,
         values_ref,
         categories_ref,
         point_colors: (!point_colors.is_empty()).then_some(point_colors),
@@ -1109,4 +1166,31 @@ pub(crate) fn marker_signed_value(marker: Node<'_, '_>, name: &str) -> Option<i6
 
 pub(crate) fn numeric_attribute(node: Node<'_, '_>, name: &str) -> Option<usize> {
     node.attribute(name)?.parse::<usize>().ok()
+}
+
+#[cfg(test)]
+mod trendline_tests {
+    use super::*;
+
+    #[test]
+    fn reads_direct_trendlines_and_their_individual_parameters() {
+        let chart=roxmltree::Document::parse(r#"<c:ser xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart">
+            <c:trendline><c:trendlineType val="poly"/><c:order val="3"/><c:forward val="2.5"/><c:intercept val="-1"/><c:dispRSqr val="1"/><c:dispEq val="true"/></c:trendline>
+            <c:trendline><c:trendlineType val="movingAvg"/><c:period val="4"/></c:trendline>
+            <c:trendline><c:trendlineType val="linear"/><c:dispRSqr val="0"/><c:dispEq/></c:trendline>
+            <c:extLst><c:trendline><c:trendlineType val="linear"/></c:trendline></c:extLst>
+        </c:ser>"#).unwrap();
+        let result = chart_trendlines(chart.root_element());
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(result.len(), 3);
+        assert_eq!(json[0]["type"], "poly");
+        assert_eq!(json[0]["order"], 3);
+        assert_eq!(json[0]["showRSquared"], true);
+        assert_eq!(json[0]["showEquation"], true);
+        assert_eq!(json[0]["forward"], 2.5);
+        assert_eq!(json[0]["intercept"], -1.0);
+        assert_eq!(json[1]["period"], 4);
+        assert!(json[1].get("order").is_none());
+        assert!(!result[2].show_r_squared && result[2].show_equation);
+    }
 }

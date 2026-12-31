@@ -1,3 +1,5 @@
+import { atomicWriteVia } from '@genoffice/electron-utils/atomic-write'
+import { watchFileRevision } from '@genoffice/office-core'
 import { convertOfficeImport } from '@genoffice/file-parse/import-file'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,7 +24,7 @@ import { convertLegacyWorkbook, sheetToCsv } from '../formats/xlsx'
 import { exportViaApp, type AppExportTarget } from '../formats/app-export'
 import { htmlToMarkdown, markdownToDocx, markdownToHtml } from '../formats/markdown'
 import { closeDocument, documentHtml, openDocument } from '../formats/docx'
-import { extension, readInput, resolveInput, resolveOutput, writeOutput } from '../fs'
+import { extension, readInput, resolveInput, resolveOutput, writeOfficeOutput } from '../fs'
 import type { CommandContext, CommandDef } from '../registry'
 import { CliError, EXIT } from '../result'
 /** see the hwp branch below: the one format whose parser is an unauditable WASM black box */
@@ -134,7 +136,7 @@ export const convertCommand: CommandDef = {
       // and GUI-open protections immediately before committing its bytes.
       if (isWpsFormat(to))
         resolveOutput(output, ctx, { fresh: true, force: flagBool(args, 'force') })
-      writeOutput(output, result.bytes)
+      await writeOfficeOutput(output, result.bytes)
     }
     return {
       summary: `converted ${basename(input)} → ${basename(output)}`,
@@ -280,7 +282,19 @@ async function run(
     const r = await convertLegacyPpt(readInput(input))
     return { bytes: r.bytes, detail: r.detail }
   }
-  const r = await convertLegacyWorkbook(input, output)
+  // Legacy converters write to a path. Publish their result only after
+  // the same package and revision checks as in-memory Office writers.
+  const currentSource = await watchFileRevision(input)
+  const currentOutput = await watchFileRevision(output)
+  const r = await atomicWriteVia(
+    output,
+    (stage) => convertLegacyWorkbook(input, stage),
+    async () => {
+      await currentSource()
+      await currentOutput()
+      resolveOutput(output, ctx, { fresh: true, force: flagBool(args, 'force') })
+    },
+  )
   const audit = r.formulaAudit
   if (audit && audit.status !== 'verified' && audit.status !== 'no_formulas') {
     ctx.warn({

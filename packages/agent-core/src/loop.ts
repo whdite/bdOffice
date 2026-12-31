@@ -21,6 +21,7 @@ import {
   type EditorHarnessKind,
 } from './editor-harness'
 import { validateToolInput } from './tool-input-schema'
+import { projectRepeatedReads } from './tool-progress'
 import { appendToolImages, durableMessages, withoutToolImages } from './tool-images'
 import type {
   AgentImage,
@@ -1165,7 +1166,8 @@ export class AgentLoop<TSnapshot = unknown> {
   }
 
   private providerRequestHistory(): AgentMessage[] {
-    const messages = this.providerMessages()
+    const history = this.providerMessages()
+    const messages = this.options.restrictToOfferedTools ? projectRepeatedReads(history) : history
     return this.options.projectProviderHistory?.(messages) ?? messages
   }
 

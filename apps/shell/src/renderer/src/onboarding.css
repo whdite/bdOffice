@@ -878,10 +878,10 @@
 }
 .release-community small { display: block; color: var(--text-secondary); font-size: 12px; margin-top: 8px; }
 .release-community button { flex: none; border: 0; padding: 0; background: transparent; cursor: zoom-in; color: var(--accent); font-size: 12px; }
-.release-community img { display: block; width: 136px; height: auto; border-radius: 10px; background: white; margin: 0 auto 4px; }
+.release-community img { display: block; width: min(183px, 48vw); height: auto; border-radius: 10px; background: white; margin: 0 auto 4px; }
 .release-log li.release-community:has([aria-expanded="true"]) { flex-direction: column; text-align: center; }
 .release-community button[aria-expanded="true"] { cursor: zoom-out; }
-.release-community [aria-expanded="true"] img { width: min(344px, 58vw, 46vh); }
+.release-community [aria-expanded="true"] img { width: min(366px, 58vw, 46vh); }
 @media (max-width: 490px) {
   .release-log li.release-community { flex-direction: column; text-align: center; }
 }

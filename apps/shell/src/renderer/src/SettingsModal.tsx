@@ -1,5 +1,6 @@
 import { ModelChecklist } from './settings/ModelChecklist'
 import {accountModelIds} from '../../shared/runtime-provider-api'
+import type { OfficePerformanceMode } from '@genoffice/office-core'
 import { ReasoningControl } from '@genoffice/ui'
 import {
   accountEfforts,
@@ -1149,6 +1150,7 @@ export function SettingsModal({
   const [theme, setTheme] = useState<UiTheme>('system')
   const [unitState, setUnitState] = useState<MeasurementUnitState | null>(null)
   const [csvLimitMb, setCsvLimitMb] = useState(CSV_IMPORT_DEFAULT_LIMIT_MB)
+  const [performanceMode, setPerformanceMode] = useState<OfficePerformanceMode>('auto')
   const [tabSleepOn, setTabSleepOn] = useState(true)
   const [stayOnHomeOn, setStayOnHomeOn] = useState(false)
   const [restoreSessionOn, setRestoreSessionOn] = useState(true)
@@ -1200,6 +1202,12 @@ export function SettingsModal({
       .getMeasurementUnit?.()
       .then((state) => {
         if (alive) setUnitState(state)
+      })
+      .catch(() => undefined)
+    void window.aiOffice
+      .getPerformanceMode?.()
+      .then((mode) => {
+        if (alive) setPerformanceMode(mode)
       })
       .catch(() => undefined)
     void window.aiOffice.getTabSleepEnabled?.().then((on) => {
@@ -1696,6 +1704,35 @@ export function SettingsModal({
                       const next = !restoreSessionOn
                       setRestoreSessionOn(next)
                       void window.aiOffice.setRestoreLastSession?.(next).catch(() => {})
+                    }}
+                  />
+                </div>
+                <div className="set-field">
+                  <div className="set-field-text">
+                    <div className="set-field-stack">
+                      <div className="set-field-label">{t('setPerformanceMode')}</div>
+                      <div className="set-field-desc">{t('setPerformanceDesc')}</div>
+                    </div>
+                  </div>
+                  <Dropdown
+                    className="set-dd"
+                    value={performanceMode}
+                    ariaLabel={t('setPerformanceMode')}
+                    options={[
+                      { value: 'auto', label: t('setPerformanceAuto') },
+                      { value: 'economy', label: t('setPerformanceSaver') },
+                      { value: 'responsive', label: t('setPerformanceFast') },
+                    ]}
+                    onPick={(value) => {
+                      if (value !== 'auto' && value !== 'economy' && value !== 'responsive')
+                        return
+                      void window.aiOffice
+                        .setPerformanceMode?.(value)
+                        .then(() => {
+                          setPerformanceMode(value)
+                          window.dispatchEvent(new Event('bdo-performance-changed'))
+                        })
+                        .catch(() => undefined)
                     }}
                   />
                 </div>

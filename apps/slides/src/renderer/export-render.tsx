@@ -3,6 +3,7 @@
  * and exports high-resolution PNGs. Reuses SlideThumb (same rendering as the main canvas and
  * thumbnails), guaranteeing the export matches what the editor shows.
  */
+import { resolveExportImages } from './export-images-cache'
 import React from 'react'
 import { createRoot } from 'react-dom/client'
 import type Konva from 'konva'
@@ -48,12 +49,14 @@ export async function renderSlidesToImageBase64(
   const root = createRoot(container)
   const out: string[] = []
   try {
+    let pageImages: Map<string, HTMLImageElement> | undefined
     for (const slide of slides) {
+      pageImages = await resolveExportImages([slide], images, pageImages)
       const stage = await new Promise<Konva.Stage>((resolve) => {
         root.render(
           <SlideThumb
             slide={slide}
-            images={images}
+            images={pageImages!}
             width={slide.widthPx}
             stageRef={(s) => s && resolve(s)}
           />,

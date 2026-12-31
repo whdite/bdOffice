@@ -213,3 +213,64 @@ export function canonicalizeNsPrefixes(xml: string): string {
       return want ? `${lead}${want}:` : lead
     })
 }
+
+/**
+ * New fragments use the conventional DrawingML and relationship prefixes.
+ * Some producers bind them on each old paragraph or id, so deleting a child
+ * can also delete the only declaration. Add a binding only on rewritten
+ * parts, preserving attributes, descendant scopes and untouched ZIP entries.
+ * Accept a slide's bodyPrefix as well as the complete XML document.
+ */
+export function bindPartNamespaces(xml: string, drawing = false): string {
+  let offset = 0
+  while (offset < xml.length) {
+    if (/\s/.test(xml[offset]!)) {
+      offset++
+      continue
+    }
+    const end = xml.startsWith('<?', offset) ? '?>' : xml.startsWith('<!--', offset) ? '-->' : ''
+    if (!end) break
+    const at = xml.indexOf(end, offset + 2)
+    if (at < 0) return xml
+    offset = at + end.length
+  }
+  // Parse the root once. A sticky match never scans ahead through
+  // malformed input, comments, nested tags or quoted attribute text.
+  const root = /[<]([^\s!/?<>'"=]+)/y
+  root.lastIndex = offset
+  if (!root.test(xml)) return xml
+  let pos = root.lastIndex
+  const attr = /([^\s=/<>"']+)\s*=\s*(?:"([^"<]*)"|'([^'<]*)')/y
+  const missing = new Set(drawing ? ['a', 'r'] : ['r'])
+  let strict = false
+  while (pos < xml.length) {
+    const start = pos
+    while (pos < xml.length && /\s/.test(xml[pos]!)) pos++
+    if (xml[pos] === '>' || xml.startsWith('/>', pos)) break
+    if (pos === start) return xml
+    attr.lastIndex = pos
+    const pair = attr.exec(xml)
+    if (!pair) return xml
+    pos = attr.lastIndex
+    const key = pair[1]!
+    if (key !== 'xmlns' && !key.startsWith('xmlns:')) continue
+    if (key.startsWith('xmlns:')) missing.delete(key.slice(6))
+    const value = pair[2] ?? pair[3]
+    if (value === 'http://purl.oclc.org/ooxml/presentationml/main') strict = true
+  }
+  if (pos >= xml.length) return xml
+  if (!missing.size) return xml
+  const uris = strict
+    ? {
+        a: 'http://purl.oclc.org/ooxml/drawingml/main',
+        r: 'http://purl.oclc.org/ooxml/officeDocument/relationships',
+      }
+    : {
+        a: 'http://schemas.openxmlformats.org/drawingml/2006/main',
+        r: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships',
+      }
+  const bindings =
+    (missing.has('a') ? ' xmlns:a="' + uris.a + '"' : '') +
+    (missing.has('r') ? ' xmlns:r="' + uris.r + '"' : '')
+  return xml.slice(0, pos) + bindings + xml.slice(pos)
+}

@@ -169,6 +169,7 @@ export interface SelectedShapeRibbon {
 }
 
 export interface SelectedChartRibbon {
+  readonly isScatter?: boolean
   readonly title: string
   /// Non-null when the chart's type can be rewritten (single-plot
   /// column/bar/line/area/pie/doughnut); scatter/combo/3D keep their type.
@@ -2276,6 +2277,18 @@ function Ribbon({
             ? largeMenu(t('appGroupingBtn'), '▤', t('appGroupingTitle'), groupingOptions)
             : null}
         </RibbonGroup>
+        {selectedChart?.isScatter && (
+          <RibbonGroup fitKey="appTrendline" label={t('appTrendline')}>
+            <RibbonButton
+              large
+              label={t('appTrendline')}
+              detail={t('appTrendAdd')}
+              symbol="↗"
+              disabled={!canEditChart}
+              onClick={() => onCommand('chart-trendlines')}
+            />
+          </RibbonGroup>
+        )}
         <RibbonGroup fitKey="appGroupData" label={t('appGroupData')}>
           <RibbonButton
             large

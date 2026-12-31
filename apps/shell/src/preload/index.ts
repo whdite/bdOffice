@@ -586,6 +586,18 @@ const homeApi: HomeApi = {
       throw new Error('Invalid CSV import limit.')
     await ipcRenderer.invoke(HOME_CHANNELS.setCsvImportLimit, mb)
   },
+  async isMemorySaverActive() {
+    return (await ipcRenderer.invoke(HOME_CHANNELS.isMemorySaverActive)) === true
+  },
+  async getPerformanceMode() {
+    const mode: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getPerformanceMode)
+    return mode === 'economy' || mode === 'responsive' ? mode : 'auto'
+  },
+  async setPerformanceMode(mode) {
+    if (mode !== 'auto' && mode !== 'economy' && mode !== 'responsive')
+      throw new Error('Invalid performance mode.')
+    await ipcRenderer.invoke(HOME_CHANNELS.setPerformanceMode, mode)
+  },
   async getTabSleepEnabled() {
     const result: unknown = await ipcRenderer.invoke(HOME_CHANNELS.getTabSleepEnabled)
     return result !== false

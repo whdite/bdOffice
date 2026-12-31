@@ -1,3 +1,12 @@
+import {
+  currentOfficeCore,
+  coreMode,
+  OfficeCore,
+  OfficeInspectionError,
+  OfficeRevisionError,
+  withOfficeCore,
+} from '@genoffice/office-core'
+import { xlsxSidecarPath } from './resources'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -223,8 +232,12 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
       ms: Date.now() - started,
       cwd: ctx.cwd,
     })
+  const inherited = currentOfficeCore()
+  // Keep one invocation's transient checks separate from every other caller.
+  const core =
+    inherited ?? new OfficeCore({ executable: xlsxSidecarPath(), mode: coreMode(ctx.env) })
   try {
-    const run = await def.run(args, ctx)
+    const run = await withOfficeCore(core, () => def.run(args, ctx))
     const result = warnings.length
       ? { ...run, warnings: [...(run.warnings ?? []), ...warnings] }
       : run
@@ -238,9 +251,18 @@ export async function runCli(argv: readonly string[], opts: RunOptions = {}): Pr
     const error =
       err instanceof CliError
         ? err
-        : new CliError(EXIT.conversion, err instanceof Error ? err.message : String(err))
+        : err instanceof OfficeRevisionError
+          ? new CliError(EXIT.file, err.message, { effect: err.effect })
+          : err instanceof OfficeInspectionError
+            ? new CliError(EXIT.conversion, err.message, {
+                effect: err.effect,
+                inspection: err.report,
+              })
+            : new CliError(EXIT.conversion, err instanceof Error ? err.message : String(err))
     audit('error', error.code)
     return fail(error)
+  } finally {
+    if (!inherited) core.close()
   }
 }
 

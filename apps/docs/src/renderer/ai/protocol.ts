@@ -1,3 +1,5 @@
+import { selectedCells, type CellSpan } from '../editor/cell-selection-ranges'
+import { selectedCellContext } from './selected-cells'
 import { eqLayoutText } from '../editor/eq-layout'
 import type { Editor } from '@tiptap/core'
 import { REDACT_MARK } from './redact'
@@ -211,6 +213,7 @@ export interface SelectionScope {
   endIndex: number
   /** true when the user has an actual range selected (not just a caret) */
   isRange: boolean
+  cells?: CellSpan[]
   /** exact ProseMirror positions; run-level commands narrow to them when the range is partial */
   from?: number
   to?: number
@@ -238,7 +241,8 @@ export function getSelectionScope(editor: Editor): SelectionScope {
     startIndex = doc.childCount - 1
     endIndex = doc.childCount - 1
   }
-  return { startIndex, endIndex, isRange: !empty, from, to }
+  const cells = selectedCells(editor.state.selection)
+  return { startIndex, endIndex, isRange: !empty, from, to, ...(cells ? { cells } : {}) }
 }
 
 /**
@@ -975,6 +979,11 @@ export function isBlankDocument(editor: Editor): boolean {
 
 /** the selection as the context quotes it: its blocks' HTML, with the exact span marked when partial */
 function selectionContextLines(editor: Editor, scope: SelectionScope): string[] {
+  if (scope.cells)
+    return [
+      `Selected table cells in block ${scope.startIndex} (zero-based row and column, one JSON object per selected cell):`,
+      selectedCellContext(editor.state.doc, scope.cells, SELECTION_MAX_CHARS),
+    ]
   const partial = partialSelection(editor, scope)
   const selectionHtml = scope.isRange
     ? clip(
@@ -1008,6 +1017,11 @@ function selectionContextLines(editor: Editor, scope: SelectionScope): string[] 
  * model may still read elsewhere with read_blocks when the request needs it.
  */
 export function buildSelectionOnlyContext(editor: Editor, scope: SelectionScope): string {
+  if (scope.cells)
+    return [
+      'Selection-only request. Edit only the cell contents listed below. No other cells or table structure may be changed.',
+      ...selectionContextLines(editor, scope),
+    ].join('\n')
   const total = editor.state.doc.childCount
   const exact = partialSelection(editor, scope)
   if (exact) {

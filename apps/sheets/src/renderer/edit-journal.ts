@@ -653,6 +653,7 @@ export function recordChartEdit(
     const {
       series: _series,
       seriesColors: _colors,
+      trendlines: _trendlines,
       pointColors: _points,
       pointExplosions: _explosions,
       ...rest
@@ -662,6 +663,9 @@ export function recordChartEdit(
   journal.chartEdits.set(chartPath, {
     ...previous,
     ...edit,
+    ...(previous?.trendlines || edit.trendlines
+      ? { trendlines: { ...previous?.trendlines, ...edit.trendlines } }
+      : {}),
     ...(previous?.seriesColors || edit.seriesColors
       ? { seriesColors: { ...previous?.seriesColors, ...edit.seriesColors } }
       : {}),
@@ -1227,6 +1231,9 @@ export function toSaveVisualAdds(journal: EditJournal): WorkbookVisualAdd[] {
       anchor: visual.anchor,
       chart: {
         chartType,
+        ...(chartType === 'scatter' && visual.chart.scatterStyle === 'marker'
+          ? { scatterStyle: 'marker' as const }
+          : {}),
         ...(chartProperties.altText ? { altText: chartProperties.altText } : {}),
         ...(chartProperties.editAs ? { editAs: chartProperties.editAs } : {}),
         title: clampWireText(visual.chart.title, CHART_TEXT_WIRE_MAX),
@@ -1234,6 +1241,8 @@ export function toSaveVisualAdds(journal: EditJournal): WorkbookVisualAdd[] {
           name: clampWireText(series.name, CHART_TEXT_WIRE_MAX),
           categories: clampCategories(series.categories),
           values: series.values,
+          ...(series.trendlines?.length ? { trendlines: series.trendlines } : {}),
+          ...(series.blanks?.length ? { blanks: series.blanks } : {}),
           ...(series.valuesRef === undefined ? {} : { valuesRef: series.valuesRef }),
           ...(series.categoriesRef === undefined ? {} : { categoriesRef: series.categoriesRef }),
           ...(series.color === undefined ? {} : { color: series.color }),

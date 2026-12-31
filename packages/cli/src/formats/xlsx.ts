@@ -1,3 +1,6 @@
+import type { ChartTrendline } from '@genoffice/xlsx-gateway/shared/chart-trendlines'
+import { workbookFindCellsResultSchema } from '@genoffice/xlsx-gateway/shared/workbook-find'
+import { watchFileRevision } from '../fs'
 import JSZip from 'jszip'
 import { loadUserZip } from './gated-zip'
 import { neutralizeCsvFormulaField } from '@genoffice/xlsx-gateway/domain/csv-formula-guard'
@@ -42,7 +45,10 @@ import {
   parseStylesheetFormats,
   type StylesheetFormats,
 } from '@genoffice/xlsx-gateway/gateway/xlsx-style-read'
-import { access, readFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { access, open, readFile, unlink } from 'node:fs/promises'
 import { z } from 'zod'
 import { atomicWriteFile } from '../../../../apps/sheets/src/main/atomic-write'
 import { XlsxSidecarClient } from '../../../../apps/sheets/src/main/xlsx-sidecar-client'
@@ -91,7 +97,12 @@ interface OpenedWorkbook {
     sheetId: string
     kind: string
     anchor: { fromRow: number; fromColumn: number }
-    chart?: { chartTypes: string[]; title: string; series: unknown[] }
+    chartPath?: string
+    chart?: {
+      chartTypes: string[]
+      title: string
+      series: { name: string; trendlines?: ChartTrendline[] }[]
+    }
   }[]
   date1904?: boolean
 }
@@ -238,7 +249,7 @@ interface RecalcResult {
   auditSkipped?: RecalcAuditSkip
 }
 
-/** One short-lived sidecar process per call; the CLI has no session to keep alive. */
+/** One scoped client per operation. A batch reuses the session until its final page. */
 async function withSidecar<T>(fn: (client: XlsxSidecarClient) => Promise<T>): Promise<T> {
   const binary = xlsxSidecarPath()
   if (!binary) {
@@ -276,6 +287,13 @@ export interface SheetSummary {
 
 export interface WorkbookSummary {
   sheets: SheetSummary[]
+  charts: {
+    chartPath: string
+    sheet: string
+    title: string
+    types: string[]
+    series: { index: number; name: string; trendlines?: ChartTrendline[] }[]
+  }[]
   definedNames: number
   activeSheet: string | null
 }
@@ -284,8 +302,102 @@ export async function workbookSummary(path: string): Promise<WorkbookSummary> {
   return withOpenWorkbook(path, async (_client, wb) => ({
     sheets: wb.sheets.map((s) => ({ name: s.name, rows: s.rowCount, columns: s.columnCount })),
     definedNames: wb.definedNames?.length ?? 0,
+    charts: (wb.visuals ?? []).flatMap((v) => {
+      if (!v.chartPath || !v.chart || v.kind !== 'chart') return []
+      return [
+        {
+          chartPath: v.chartPath,
+          sheet: wb.sheets.find((s) => s.id === v.sheetId)?.name ?? v.sheetId,
+          title: v.chart.title,
+          types: v.chart.chartTypes,
+          series: v.chart.series.map((s, index) => ({
+            index,
+            name: s.name,
+            ...(s.trendlines?.length ? { trendlines: s.trendlines } : {}),
+          })),
+        },
+      ]
+    }),
     activeSheet: wb.sheets[wb.activeTab]?.name ?? null,
   }))
+}
+
+/**
+ * Stream matching literal cells in workbook order from one read-only session.
+ * The native index can represent a very sparse sheet whose bounding rectangle
+ * is far too large to materialize as a JS array. Each page resumes at an
+ * inclusive cursor. A consumer never observes results from another session.
+ */
+export async function visitWorkbookText(
+  path: string,
+  query: string,
+  visit: (sheet: string, address: string, value: string) => void,
+): Promise<void> {
+  const current = await watchFileRevision(path)
+  await withOpenWorkbook(path, async (client, wb) => {
+    const sheets = new Map(wb.sheets.map((s, i) => [s.id, { name: s.name, index: i }]))
+    const start = Date.now()
+    type Cursor = { sheetId: string; row: number; column: number }
+    function position(c: Cursor) {
+      const sheet = sheets.get(c.sheetId)
+      if (!sheet || c.row > MAX_ROWS || c.column > MAX_COLUMNS)
+        throw new CliError(EXIT.conversion, 'Invalid workbook search position.')
+      return { sheet, row: c.row, column: c.column }
+    }
+    function order(a: Cursor, b: Cursor): number {
+      const x = position(a)
+      const y = position(b)
+      return x.sheet.index - y.sheet.index || x.row - y.row || x.column - y.column
+    }
+    let resumeAt: Cursor | undefined
+    let last: Cursor | undefined
+    for (;;) {
+      await current()
+      const response = workbookFindCellsResultSchema.safeParse(
+        await client.findCells({
+          sessionId: wb.sessionId,
+          query,
+          matchCase: true,
+          matchEntireCell: false,
+          lookIn: 'formulas',
+          wildcards: false,
+          limit: 1024,
+          ...(resumeAt ? { resumeAt } : {}),
+        }),
+      )
+      if (!response.success)
+        throw new CliError(EXIT.conversion, 'Invalid workbook search response.')
+      const page = response.data
+      for (const match of page.matches) {
+        const { sheet, row, column } = position(match)
+        if (
+          row >= MAX_ROWS ||
+          column >= MAX_COLUMNS ||
+          (last && order(match, last) <= 0) ||
+          (resumeAt && order(match, resumeAt) < 0)
+        )
+          throw new CliError(EXIT.conversion, 'Unexpected workbook search order.')
+        last = match
+        // A placeholder inside a formula, including its cached text, is never a data slot.
+        if (match.formulaText === undefined && typeof match.value === 'string')
+          visit(sheet.name, toA1Address(row, column), match.value)
+      }
+      if (page.complete) break
+      if (Date.now() - start > INDEXING_DEADLINE_MS)
+        throw new CliError(EXIT.conversion, 'The workbook search did not finish in time.')
+      const next = page.nextCursor
+      if (
+        !next ||
+        (last && order(next, last) <= 0) ||
+        (resumeAt && order(next, resumeAt) < (page.indexingComplete ? 1 : 0))
+      )
+        throw new CliError(EXIT.conversion, 'The workbook search cursor did not advance.')
+      position(next)
+      resumeAt = next
+      if (!page.indexingComplete) await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+  })
+  await current()
 }
 
 export interface LegacyConversion {
@@ -327,7 +439,14 @@ export interface SheetFeatures {
   filter: string | null
   /** merged ranges that touch the read range */
   merges: string[]
-  charts: { id: string; title: string; types: string[]; series: number; anchor: string }[]
+  charts: {
+    id: string
+    chartPath?: string
+    title: string
+    types: string[]
+    series: number
+    anchor: string
+  }[]
   tables: { name: string | null; range: string }[]
   /** output ranges of the sheet's pivot tables */
   pivots: string[]
@@ -900,6 +1019,7 @@ function sheetFeatures(wb: OpenedWorkbook, meta: SheetMeta, result: RangeResult)
       .filter((v) => v.sheetId === meta.id && v.kind === 'chart' && v.chart)
       .map((v) => ({
         id: v.id,
+        ...(v.chartPath ? { chartPath: v.chartPath } : {}),
         title: v.chart!.title,
         types: v.chart!.chartTypes,
         series: v.chart!.series.length,
@@ -1268,28 +1388,57 @@ export interface WriteOutcome {
   notes?: { code: string; message: string }[]
 }
 
-/**
- * Writes the edits, then evaluates the formulas on the written file and
- * re-applies the same edits with the results as cached values, so readers
- * that trust <v> (openpyxl, pandas, quick previews) see numbers too. The
- * file is complete after the first write; the cached-value pass is best
- * effort and never turns a finished write into a failure.
- */
+interface WorkbookWriteOptions {
+  plan?: SheetEditPlan
+  structuralOps?: readonly SheetStructuralOps[]
+  /** original → new sheet names applied by `plan`; the written file carries the new ones */
+  renames?: Record<string, string>
+  /** the declarative save payloads of the DSL ops the in-memory workbook cannot hold */
+  gateway?: GatewayPayloads
+  /** cached formula results to write as `<v>` (formulas untouched) */
+  formulaValues?: readonly SheetFormulaValues[]
+}
+
+/** Only the native formula evaluator needs a path. Use an exclusive, private
+ * file, keep the destination untouched, and never publish a save witness for it. */
+async function withCalculationFile<T>(bytes: Buffer, fn: (path: string) => Promise<T>): Promise<T> {
+  const stage = join(tmpdir(), 'bigdog-calc-' + randomUUID() + '.xlsx')
+  const file = await open(stage, 'wx', 0o600)
+  try {
+    try {
+      await file.writeFile(bytes)
+    } finally {
+      await file.close()
+    }
+    return await fn(stage)
+  } finally {
+    await unlink(stage)
+  }
+}
+
 export async function writeWorkbook(
   source: Buffer,
   edits: readonly CellEdit[],
   outputPath: string,
-  opts: {
-    plan?: SheetEditPlan
-    structuralOps?: readonly SheetStructuralOps[]
-    /** original → new sheet names applied by `plan`; the written file carries the new ones */
-    renames?: Record<string, string>
-    /** the declarative save payloads of the DSL ops the in-memory workbook cannot hold */
-    gateway?: GatewayPayloads
-    /** cached formula results to write as `<v>` (formulas untouched) */
-    formulaValues?: readonly SheetFormulaValues[]
-  } = {},
+  opts: WorkbookWriteOptions = {},
+  checkSource?: () => Promise<void>,
 ): Promise<WriteOutcome> {
+  const target = await watchFileRevision(outputPath)
+  const { bytes, outcome } = await prepareWorkbook(source, edits, opts)
+  await atomicWriteFile(outputPath, bytes, async () => {
+    await checkSource?.()
+    await target()
+  })
+  return outcome
+}
+
+/** Applying styles, computing caches and checking the bytes are preparation.
+ * An optional cache refresh may fail soft; the single actual write must not. */
+export async function prepareWorkbook(
+  source: Buffer,
+  edits: readonly CellEdit[],
+  opts: WorkbookWriteOptions = {},
+): Promise<{ bytes: Buffer; outcome: WriteOutcome }> {
   const { plan, structuralOps = [], renames = {}, gateway = EMPTY_PAYLOADS } = opts
   const notes: { code: string; message: string }[] = []
   if (edits.some((e) => e.style && styleHasThemeColor(e.style)) && !(await hasThemePart(source))) {
@@ -1339,104 +1488,108 @@ export async function writeWorkbook(
       { reason: 'op_rejected' },
     )
   }
-  await atomicWriteFile(outputPath, first.buffer)
-  const formulaCells = edits.filter((e) => e.cell.formula)
-  const base = {
-    cells: edits.length,
-    formulas: formulaCells.length,
-    ...(notes.length ? { notes } : {}),
-  }
-  // Style-only edits (and the other value-free payloads) cannot make a
-  // formula cache stale; do not start the engine for them.
-  const changesCellValues = edits.some((e) => e.writeValue) || structuralOps.length > 0
-  if (!changesCellValues) return { ...base, cachedValues: true }
-  if (!xlsxSidecarPath()) {
-    // Without the engine a value-only edit cannot refresh formula caches.
-    // Only a workbook that has formulas carries caches that can go stale;
-    // claiming `cached_values: true` unseen would be a guess.
-    if (formulaCells.length === 0 && !(await workbookHasFormulas(first.buffer))) {
-      return { ...base, cachedValues: true }
+  let bytes = first.buffer
+  const outcome = await refresh()
+  return { bytes, outcome }
+
+  async function refresh(): Promise<WriteOutcome> {
+    const formulaCells = edits.filter((e) => e.cell.formula)
+    const base = {
+      cells: edits.length,
+      formulas: formulaCells.length,
+      ...(notes.length ? { notes } : {}),
     }
-    return {
-      ...base,
-      cachedValues: false,
-      ...(formulaCells.length === 0
-        ? { dependentsWarning: DEPENDENTS_WITHOUT_ENGINE }
-        : { warning: 'xlsx engine not found; formulas recalculate on open' }),
-    }
-  }
-  try {
-    const { values, uncached, unparsed, dependents, batchValues, auditSkipped } =
-      await evaluateFormulas(outputPath, formulaCells, renames)
-    if (values.length) {
-      const second = await save(values)
-      await atomicWriteFile(outputPath, second.buffer)
-    }
-    // A skipped audit (the engine has no 1904 date system support) means no
-    // cache was compared, so no cache may be claimed current.
-    const dependentsWarning = auditSkipped
-      ? DEPENDENTS_NOT_AUDITED_1904
-      : dependents.length
-        ? `${dependents.length} formula(s) that depend on the edited cells could not be recalculated (${list(dependents)}); they keep their previous cached values and recalculate on open`
-        : undefined
-    if (formulaCells.length === 0) {
-      return {
-        ...base,
-        cachedValues: !auditSkipped && dependents.length === 0,
-        ...(dependentsWarning ? { dependentsWarning } : {}),
+    // Style-only edits (and the other value-free payloads) cannot make a
+    // formula cache stale; do not start the engine for them.
+    const changesCellValues = edits.some((e) => e.writeValue) || structuralOps.length > 0
+    if (!changesCellValues) return { ...base, cachedValues: true }
+    if (!xlsxSidecarPath()) {
+      // Without the engine a value-only edit cannot refresh formula caches.
+      // Only a workbook that has formulas carries caches that can go stale;
+      // claiming `cached_values: true` unseen would be a guess.
+      if (formulaCells.length === 0 && !(await workbookHasFormulas(first.buffer))) {
+        return { ...base, cachedValues: true }
       }
-    }
-    if (batchValues === 0) {
       return {
         ...base,
         cachedValues: false,
-        warning:
-          'the engine returned no results for the written formulas; the file recalculates on open',
-        ...(dependentsWarning ? { dependentsWarning } : {}),
+        ...(formulaCells.length === 0
+          ? { dependentsWarning: DEPENDENTS_WITHOUT_ENGINE }
+          : { warning: 'xlsx engine not found; formulas recalculate on open' }),
       }
     }
-    if (
-      !auditSkipped &&
-      uncached.length === 0 &&
-      unparsed.length === 0 &&
-      dependents.length === 0
-    ) {
-      return { ...base, cachedValues: true }
-    }
-    const skipped = uncached.length + unparsed.length
-    return {
-      ...base,
-      cachedValues: !auditSkipped && skipped < formulaCells.length && dependents.length === 0,
-      ...(uncached.length ? { uncached } : {}),
-      ...(unparsed.length ? { unparsed } : {}),
-      ...(uncached.length
-        ? {
-            warning: `${uncached.length} formula(s) use functions the local engine does not evaluate (${list(uncached)}); they have no cached value and recalculate on open`,
-          }
-        : {}),
-      ...(unparsed.length
-        ? {
-            formulaError: `${unparsed.length} formula(s) the local engine could not parse (${list(unparsed)}); check their references — they have no cached value and recalculate on open`,
-          }
-        : {}),
-      ...(dependentsWarning ? { dependentsWarning } : {}),
-    }
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    if (formulaCells.length > 0) {
+    try {
+      const { values, uncached, unparsed, dependents, batchValues, auditSkipped } =
+        await withCalculationFile(first.buffer, (staged) =>
+          evaluateFormulas(staged, formulaCells, renames),
+        )
+      if (values.length) bytes = (await save(values)).buffer
+      // A skipped audit (the engine has no 1904 date system support) means no
+      // cache was compared, so no cache may be claimed current.
+      const dependentsWarning = auditSkipped
+        ? DEPENDENTS_NOT_AUDITED_1904
+        : dependents.length
+          ? `${dependents.length} formula(s) that depend on the edited cells could not be recalculated (${list(dependents)}); they keep their previous cached values and recalculate on open`
+          : undefined
+      if (formulaCells.length === 0) {
+        return {
+          ...base,
+          cachedValues: !auditSkipped && dependents.length === 0,
+          ...(dependentsWarning ? { dependentsWarning } : {}),
+        }
+      }
+      if (batchValues === 0) {
+        return {
+          ...base,
+          cachedValues: false,
+          warning:
+            'the engine returned no results for the written formulas; the file recalculates on open',
+          ...(dependentsWarning ? { dependentsWarning } : {}),
+        }
+      }
+      if (
+        !auditSkipped &&
+        uncached.length === 0 &&
+        unparsed.length === 0 &&
+        dependents.length === 0
+      ) {
+        return { ...base, cachedValues: true }
+      }
+      const skipped = uncached.length + unparsed.length
+      return {
+        ...base,
+        cachedValues: !auditSkipped && skipped < formulaCells.length && dependents.length === 0,
+        ...(uncached.length ? { uncached } : {}),
+        ...(unparsed.length ? { unparsed } : {}),
+        ...(uncached.length
+          ? {
+              warning: `${uncached.length} formula(s) use functions the local engine does not evaluate (${list(uncached)}); they have no cached value and recalculate on open`,
+            }
+          : {}),
+        ...(unparsed.length
+          ? {
+              formulaError: `${unparsed.length} formula(s) the local engine could not parse (${list(unparsed)}); check their references — they have no cached value and recalculate on open`,
+            }
+          : {}),
+        ...(dependentsWarning ? { dependentsWarning } : {}),
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      if (formulaCells.length > 0) {
+        return {
+          ...base,
+          cachedValues: false,
+          warning: `formula results not cached (${message}); the file is complete and recalculates on open`,
+        }
+      }
+      // A value-only edit can still leave formula caches stale; without the
+      // engine's answer that is only knowable from the saved package.
+      if (!(await workbookHasFormulas(first.buffer))) return { ...base, cachedValues: true }
       return {
         ...base,
         cachedValues: false,
-        warning: `formula results not cached (${message}); the file is complete and recalculates on open`,
+        dependentsWarning: `formula caches were not refreshed (${message}); formula cells that depend on the edited cells keep their previous cached values and recalculate on open`,
       }
-    }
-    // A value-only edit can still leave formula caches stale; without the
-    // engine's answer that is only knowable from the saved package.
-    if (!(await workbookHasFormulas(first.buffer))) return { ...base, cachedValues: true }
-    return {
-      ...base,
-      cachedValues: false,
-      dependentsWarning: `formula caches were not refreshed (${message}); formula cells that depend on the edited cells keep their previous cached values and recalculate on open`,
     }
   }
 }
@@ -1677,7 +1830,10 @@ export interface RecalcReport {
  * reported. Then the written file is read back for its formulas and errors.
  */
 export async function recalcWorkbook(path: string, outputPath: string): Promise<RecalcReport> {
+  const current = await watchFileRevision(path)
+  const outputCurrent = await watchFileRevision(outputPath)
   const source = await readFile(path)
+  await current()
   if (!xlsxSidecarPath()) {
     throw new CliError(EXIT.app, 'the xlsx formula engine was not found', {
       hint: 'install GenOffice, or set XLSX_SIDECAR_PATH to the xlsx-sidecar executable',
@@ -1725,12 +1881,9 @@ export async function recalcWorkbook(path: string, outputPath: string): Promise<
     else write(cell)
   }
   const formulaValues = [...bySheet].map(([sheetName, cells]) => ({ sheetName, cells }))
-  let written = source
+  let written: Buffer = source
   if (formulaValues.length > 0) {
-    await writeWorkbook(source, [], outputPath, { formulaValues })
-    written = await readFile(outputPath)
-  } else if (outputPath !== path) {
-    await atomicWriteFile(outputPath, source)
+    written = (await prepareWorkbook(source, [], { formulaValues })).bytes
   }
   let scan = await scanFormulaCaches(written)
   let recalculated = formulaValues.reduce((sum, sheet) => sum + sheet.cells.length, 0)
@@ -1747,26 +1900,34 @@ export async function recalcWorkbook(path: string, outputPath: string): Promise<
       wanted.set(sheet, (wanted.get(sheet) ?? new Set()).add(at.slice(bang + 1)))
     }
     bySheet.clear()
-    await withSidecar(async (client) => {
-      for (const [sheet, cells] of wanted) {
-        const points = [...cells].map((a1) => parseAddress(a1))
-        const read = await recalcRange(client, outputPath, sheet, boundingBox(points))
-        for (const cell of read.cells) {
-          if (!cells.has(toA1Address(cell.row, cell.column))) continue
-          if (cell.isError && cell.formatted === UNPARSED_RESULT) continue
-          write(cell)
+    await withCalculationFile(written, (staged) =>
+      withSidecar(async (client) => {
+        for (const [sheet, cells] of wanted) {
+          const points = [...cells].map((a1) => parseAddress(a1))
+          const read = await recalcRange(client, staged, sheet, boundingBox(points))
+          for (const cell of read.cells) {
+            if (!cells.has(toA1Address(cell.row, cell.column))) continue
+            if (cell.isError && cell.formatted === UNPARSED_RESULT) continue
+            write(cell)
+          }
         }
-      }
-    })
+      }),
+    )
     const more = [...bySheet].map(([sheetName, cells]) => ({ sheetName, cells }))
     if (more.length > 0) {
-      await writeWorkbook(written, [], outputPath, { formulaValues: more })
-      written = await readFile(outputPath)
+      written = (await prepareWorkbook(written, [], { formulaValues: more })).bytes
       recalculated += more.reduce((sum, sheet) => sum + sheet.cells.length, 0)
       scan = await scanFormulaCaches(written)
     }
   }
   for (const cell of scan.uncached) if (!uncomputed.includes(cell)) uncomputed.push(cell)
+  await current()
+  if (outputPath !== path || written !== source) {
+    await atomicWriteFile(outputPath, written, async () => {
+      await current()
+      await outputCurrent()
+    })
+  }
   return {
     formulas: scan.formulas,
     recalculated,

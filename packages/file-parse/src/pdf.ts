@@ -134,11 +134,36 @@ function installDomMatrixPolyfill(): void {
   g.DOMMatrix = DOMMatrixPolyfill
 }
 
+export type PdfTextFallback = (
+  bytes: Uint8Array,
+  pages: number[],
+) => Promise<ReadonlyMap<number, string>>
+
 /** Extract selected PDF pages with pdfjs-dist (pure JS). Page numbers are 1-based. */
 export async function pdfPagesToText(
   bytes: Uint8Array,
   requestedPages?: readonly number[],
+  fallback?: PdfTextFallback,
 ): Promise<string[]> {
+  return (await extractPdfPages(bytes, requestedPages, fallback)).pages
+}
+
+/** A preview must not parse or OCR every page just to report the page count. */
+export function pdfTextWindow(
+  bytes: Uint8Array,
+  limit: number,
+  fallback?: PdfTextFallback,
+): Promise<{ pages: string[]; totalPages: number }> {
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('Invalid PDF page limit.')
+  return extractPdfPages(bytes, undefined, fallback, limit)
+}
+
+async function extractPdfPages(
+  bytes: Uint8Array,
+  requestedPages?: readonly number[],
+  fallback?: PdfTextFallback,
+  limit?: number,
+): Promise<{ pages: string[]; totalPages: number }> {
   installDomMatrixPolyfill()
   // Explicitly import the worker module (its top level registers globalThis.pdfjsWorker,
   // which the fake worker prefers) — otherwise pdfjs looks up pdf.worker.mjs by path at
@@ -156,8 +181,8 @@ export async function pdfPagesToText(
     ...(fontUrl ? { standardFontDataUrl: fontUrl } : {}),
     verbosity: 0,
   })
-  const doc = await loadingTask.promise
   try {
+    const doc = await loadingTask.promise
     const pages = requestedPages?.length
       ? requestedPages.map((page) => {
           if (!Number.isInteger(page) || page < 1 || page > doc.numPages) {
@@ -165,7 +190,10 @@ export async function pdfPagesToText(
           }
           return page
         })
-      : Array.from({ length: doc.numPages }, (_, index) => index + 1)
+      : Array.from(
+          { length: Math.min(doc.numPages, limit ?? doc.numPages) },
+          (_, index) => index + 1,
+        )
     const extracted: string[] = []
     for (const pageNumber of pages) {
       const page = await doc.getPage(pageNumber)
@@ -194,19 +222,35 @@ export async function pdfPagesToText(
       extracted.push(text.trim())
       page.cleanup()
     }
-    return extracted
+    if (fallback) {
+      const empty = [...new Set(pages.filter((_, i) => !extracted[i]?.trim()))]
+      if (empty.length) {
+        // Empty pages can be valid. A secondary parser failure must not discard good pages.
+        const extra = await fallback(bytes, empty).catch(() => undefined)
+        if (extra)
+          for (const [i, page] of pages.entries()) {
+            if (!extracted[i]?.trim()) extracted[i] = extra.get(page)?.trim() ?? ''
+          }
+      }
+    }
+    return { pages: extracted, totalPages: doc.numPages }
   } finally {
     await loadingTask.destroy()
   }
 }
 
 export interface PdfToTextOptions {
+  fallback?: PdfTextFallback
   /** Prefix each page with a 1-based `[Page N]` heading so downstream citations can locate pages */
   pageMarkers?: boolean
 }
 
 /** extract text from a pdf with pdfjs-dist (pure JS, no native deps), one section per page */
 export async function pdfToText(bytes: Uint8Array, opts: PdfToTextOptions = {}): Promise<string> {
-  const pages = await pdfPagesToText(bytes)
-  return pages.map((text, index) => opts.pageMarkers ? `[Page ${index + 1}]${text ? '\n' + text : ''}` : text).join('\n\n')
+  const pages = await pdfPagesToText(bytes, undefined, opts.fallback)
+  return pages
+    .map((text, index) =>
+      opts.pageMarkers ? `[Page ${index + 1}]${text ? '\n' + text : ''}` : text,
+    )
+    .join('\n\n')
 }

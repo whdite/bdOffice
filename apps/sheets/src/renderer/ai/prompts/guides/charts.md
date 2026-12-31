@@ -2,7 +2,7 @@
 
 ## Creating a chart
 
-`{op:"add_chart", sheetId, chartType:"column"|"bar"|"line"|"area"|"pie"|"doughnut"|"scatter"|"radar"|"combo", dataRange:"A1:C10", columns?:["A","C"], title?, anchorCell?}`
+`{op:"add_chart", sheetId, chartType:"column"|"bar"|"line"|"area"|"pie"|"doughnut"|"scatter"|"radar"|"combo", dataRange:"A1:C10", columns?:["A","C"], title?, anchorCell?, trendlines?}`
 
 - Works for both imported xlsx files and the demo workbook. In xlsx files, saving (⌘S) writes the chart into the file as a brand-new chart part; demo-workbook charts live in memory (undoable with ⌘Z) and cannot be saved to a file yet.
 - dataRange is the chart's data source (max 2000 cells; with `columns`, only the named columns count): if the first row contains text it is treated as series-name headers, and if the first column contains text it is treated as the category axis. **read_range the data first to confirm its shape before proposing** — unloaded cells read back as empty.
@@ -15,9 +15,21 @@
 - combo (column + line): the last series is drawn as a line on a secondary right-hand value axis, the remaining series are clustered columns on the left axis; requires ≥2 series — a single series degenerates into a plain column chart. A combo chart cannot be converted to another type once created.
 - Charts/shapes/images can also be inserted directly on sheets created in this session.
 
+## Scatter trendlines
+
+Read the numeric X column and each Y series first. Use a native trendline on a scatter chart. Add the following property to `add_chart` with `chartType:"scatter"` or to `edit_chart` using a path from workbook inspection.
+
+```json
+{"trendlines":{"0":[{"type":"linear","showEquation":true,"showRSquared":true}]}}
+```
+
+- The key is the zero-based series index. Omit other series to preserve them. The list replaces the selected series' trendlines. Include existing lines when adding another. An empty list removes them.
+- Choose `linear`, `log` (positive X), `exp` (positive Y), `power` (positive X and Y), `poly` (`order` 2–6) or `movingAvg` (`period` 2–255, shorter than the point count). Moving averages have no equation or R².
+- Keep irregular X values and ignore blank/error pairs. Require sufficient distinct X coordinates for regression. Inspect the saved chart and confirm the selected series and options.
+
 ## Editing an existing chart
 
-`{op:"edit_chart", chartPath:"xl/charts/chart1.xml", title?, chartType?, seriesColors?, legend?, dataLabels?, grouping?, axisTitles?, seriesData?}` — at least one property:
+`{op:"edit_chart", chartPath:"xl/charts/chart1.xml", title?, chartType?, seriesColors?, trendlines?, legend?, dataLabels?, grouping?, axisTitles?, seriesData?}` — at least one property:
 
 - To see which charts the workbook has, check the "Charts in the workbook" list from get_workbook_context: each entry gives the chartPath, current title, type, and owning sheetId. **chartPath must come from that list** — never invent one.
 - Charts that came with the file have chartPaths like `xl/charts/chart1.xml`; charts added this session and demo-workbook charts use the visual id from the list (like `added-chart-…` / `demo-chart-…`) as the chartPath and are equally editable.

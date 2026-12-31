@@ -1,3 +1,5 @@
+import type { ChartTrendline, TrendlineEdits } from '../shared/chart-trendlines'
+import { chartNumbers, validateScatterTrends } from './chart-trendline'
 import * as numfmt from 'numfmt'
 
 import { columnLabel, parseAddress, parseRange, type RangeBounds } from './cell-address'
@@ -44,6 +46,7 @@ export interface ChartSeriesVisualState {
   categoryFormat?: string | undefined
   color?: string | undefined
   trendline?: string | undefined
+  trendlines?: ChartTrendline[] | undefined
   valuesRef?: string | undefined
   categoriesRef?: string | undefined
   pointColors?: { index: number; color: string }[] | undefined
@@ -315,6 +318,7 @@ export interface ChartStateEdit {
   title?: string | undefined
   chartType?: 'column' | 'bar' | 'line' | 'area' | 'pie' | 'doughnut' | undefined
   seriesColors?: Record<string, string> | undefined
+  trendlines?: TrendlineEdits | undefined
   pointColors?: Record<string, Record<string, string>> | undefined
   legend?: ChartVisualState['legend']
   dataLabels?: ChartVisualState['dataLabels']
@@ -337,6 +341,7 @@ export interface ChartStateEdit {
         index: number
         name?: string | undefined
         values?: number[] | undefined
+        blanks?: number[] | undefined
         categories?: string[] | undefined
         valuesRef?: string | undefined
         categoriesRef?: string | undefined
@@ -348,6 +353,7 @@ export interface ChartStateEdit {
     | {
         name: string
         values: number[]
+        blanks?: number[] | undefined
         categories?: string[] | undefined
         valuesRef?: string | undefined
         categoriesRef?: string | undefined
@@ -514,6 +520,7 @@ export function applyChartStateEdit(
         name: entry.name,
         categories: entry.categories ?? fallbackCategories.slice(0, entry.values.length),
         values: entry.values,
+        ...(entry.blanks?.length ? { blanks: entry.blanks } : {}),
         ...(entry.valuesRef === undefined ? {} : { valuesRef: entry.valuesRef }),
         ...(entry.categoriesRef === undefined ? {} : { categoriesRef: entry.categoriesRef }),
         ...(entry.color === undefined ? {} : { color: entry.color }),
@@ -541,6 +548,7 @@ export function applyChartStateEdit(
     ...typeOverride,
     series: baseSeries.map((series, index) => {
       const color = edit.seriesColors?.[String(index)]
+      const lines = edit.trendlines?.[String(index)]
       const pointColors = mergePointColors(series.pointColors, edit.pointColors?.[String(index)])
       const pointExplosions =
         index === 0
@@ -549,6 +557,7 @@ export function applyChartStateEdit(
       const data = edit.series?.find((entry) => entry.index === index)
       return {
         ...series,
+        ...(lines === undefined ? {} : { trendlines: lines, trendline: lines[0]?.type }),
         // A type conversion lands on one plot group — stale combo tags
         // (which group the series used to ride) must not survive it.
         ...(typeOverride.chartTypes === undefined
@@ -563,7 +572,9 @@ export function applyChartStateEdit(
         ...(data?.name === undefined ? {} : { name: data.name }),
         // New values are dense numbers — stale blank markers must not
         // survive them.
-        ...(data?.values === undefined ? {} : { values: data.values, blanks: undefined }),
+        ...(data?.values === undefined
+          ? {}
+          : { values: data.values, blanks: data.blanks?.length ? data.blanks : undefined }),
         // Replacing the categories orphans the parsed outer-level spans.
         ...(data?.categories === undefined
           ? {}
@@ -585,7 +596,7 @@ export interface ParsedChartData {
   readonly hasCategoryColumn: boolean
   readonly categories: string[]
   /// Offset within the selection along the series axis (for range refs).
-  readonly series: { name: string; values: number[]; column: number }[]
+  readonly series: { name: string; values: number[]; column: number; blanks?: number[] }[]
   /// The label column's own offset within the selection, when named columns
   /// placed it somewhere other than the conventional first column. Unset for
   /// detected layouts, which always label the first column.
@@ -606,11 +617,22 @@ export function chartDataFromValues(
     /// Scatter: the first data vector is the X axis even when numeric,
     /// so it must become the category vector instead of a Y series.
     numericCategoryColumn?: boolean
+    scatter?: boolean
   },
 ): ParsedChartData | null {
   const sourceFirstRow = source[0]
   if (!sourceFirstRow || sourceFirstRow.length === 0) return null
-  const byRow = sourceFirstRow.length > 1 && source.length <= sourceFirstRow.length
+  // Square scatter selections with explicit X/Y column headings are not
+  // row series. Preserve row-oriented inputs with labels in the first column.
+  const scatterColumns =
+    options?.scatter &&
+    sourceFirstRow.length > 1 &&
+    (source.length === sourceFirstRow.length ||
+      (typeof sourceFirstRow[1] === 'string' &&
+        !Number.isFinite(Number(sourceFirstRow[1])) &&
+        source.slice(1).some((r) => typeof r[0] === 'number')))
+  const byRow =
+    !scatterColumns && sourceFirstRow.length > 1 && source.length <= sourceFirstRow.length
   const grid = byRow
     ? sourceFirstRow.map((_, column) => source.map((row) => row[column] ?? null))
     : source
@@ -654,7 +676,9 @@ export function chartDataFromValues(
     const header = hasHeaderRow ? firstRow[column] : null
     series.push({
       name: isBlank(header) ? `Series ${series.length + 1}` : String(header),
-      values: body.map((row) => toNumber(row[column])),
+      ...(options?.scatter
+        ? chartNumbers(body.map((row) => row[column]))
+        : { values: body.map((row) => toNumber(row[column])) }),
       column,
     })
     if (series.length >= MAX_CHART_SERIES) break
@@ -711,6 +735,7 @@ export function chartDataFromColumns(
   source: readonly (readonly ChartGridValue[])[],
   columns: readonly string[],
   bounds: { startColumn: number; endColumn: number },
+  scatter = false,
 ): ParsedChartData {
   if (columns.length < 2) {
     throw new Error('add_chart columns needs a label column and at least one series column.')
@@ -752,7 +777,9 @@ export function chartDataFromColumns(
         header === null || header === undefined || header === ''
           ? `Series ${series.length + 1}`
           : String(header),
-      values: body.map((row) => toNumber(row[offset])),
+      ...(scatter
+        ? chartNumbers(body.map((row) => row[offset]))
+        : { values: body.map((row) => toNumber(row[offset])) }),
       column: offset,
     })
     if (series.length >= MAX_CHART_SERIES) break
@@ -850,6 +877,7 @@ export interface BuildChartVisualInput {
   /// each named column is one series. Unset keeps the detected layout.
   readonly columns?: readonly string[] | undefined
   readonly values: readonly (readonly ChartGridValue[])[]
+  readonly trendlines?: TrendlineEdits | undefined
 }
 
 const CHART_KIND_TO_TYPES: Record<BuildChartVisualInput['chartType'], string[]> = {
@@ -874,8 +902,11 @@ export function buildChartVisual(input: BuildChartVisualInput): SheetVisual {
   const limit = chartCellLimitError(bounds, input.columns)
   if (limit) throw new Error(limit)
   const parsed = input.columns
-    ? chartDataFromColumns(input.values, input.columns, bounds)
-    : chartDataFromValues(input.values)
+    ? chartDataFromColumns(input.values, input.columns, bounds, input.chartType === 'scatter')
+    : chartDataFromValues(
+        input.values,
+        input.chartType === 'scatter' ? { numericCategoryColumn: true, scatter: true } : undefined,
+      )
   if (!parsed) throw new Error('The chart dataRange needs at least one numeric column.')
   const anchorBase = input.anchorCell === undefined ? null : parseAddress(input.anchorCell)
   const anchor: SheetVisualAnchor =
@@ -904,13 +935,14 @@ export function buildChartVisual(input: BuildChartVisualInput): SheetVisual {
   // by-row orientation: series names come from the first column, categories
   // from the first row
   const dataStartColumn = bounds.startColumn + (parsed.hasHeaderRow && parsed.byRow ? 1 : 0)
-  return {
+  const visual: SheetVisual = {
     id: input.id,
     sheetId: input.sheetId,
     kind: 'chart',
     anchor,
     chart: {
       chartTypes: [...CHART_KIND_TO_TYPES[input.chartType]],
+      ...(input.chartType === 'scatter' ? { scatterStyle: 'marker' } : {}),
       ...(input.chartType === 'column' || input.chartType === 'bar' || input.chartType === 'combo'
         ? {
             barDirection: input.chartType === 'bar' ? 'bar' : 'col',
@@ -922,7 +954,11 @@ export function buildChartVisual(input: BuildChartVisualInput): SheetVisual {
       title:
         input.title ??
         (parsed.series.length === 1 && parsed.series[0] ? parsed.series[0].name : 'Chart Title'),
-      series: parsed.series.map((series) => ({
+      series: parsed.series.map((series, index) => ({
+        ...(series.blanks?.length ? { blanks: series.blanks } : {}),
+        ...(input.trendlines?.[index]
+          ? { trendlines: input.trendlines[index], trendline: input.trendlines[index]?.[0]?.type }
+          : {}),
         name: series.name,
         categories: parsed.categories,
         values: series.values,
@@ -966,4 +1002,6 @@ export function buildChartVisual(input: BuildChartVisualInput): SheetVisual {
       })),
     },
   }
+  if (input.trendlines) validateScatterTrends(visual.chart, input.trendlines)
+  return visual
 }

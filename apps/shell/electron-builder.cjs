@@ -348,14 +348,9 @@ function ensureCliBundleCarriesAppVersion() {
     readFileSync(join(__dirname, '../../packages/cli/package.json'), 'utf8'),
   ).version
   const declaredVersion = packagedAppVersion()
-  const parts = (value) => String(value).split(/[.-]/).slice(0, 3).map(Number)
-  const left = parts(sourceVersion),
-    right = parts(declaredVersion)
-  const newer =
-    left[0] > right[0] ||
-    (left[0] === right[0] && (left[1] > right[1] || (left[1] === right[1] && left[2] > right[2])))
-  // BigDog's CLI has its own version; a desktop build must not downgrade it below the bundled skill's minimum.
-  const appVersion = newer ? sourceVersion : declaredVersion
+  const { bundledCliVersionFor } = require(join(__dirname, 'src/main/cli-version.mjs'))
+  const appVersion = bundledCliVersionFor(sourceVersion, declaredVersion)
+  if (!appVersion) throw new Error('Invalid app or CLI version for packaging')
   if (bundledCliVersion(bundlePath) === appVersion) return
   execFileSync(process.execPath, [join(__dirname, CLI_BUILD_REL)], {
     stdio: 'inherit',

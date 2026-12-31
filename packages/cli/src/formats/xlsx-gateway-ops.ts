@@ -494,6 +494,7 @@ export async function buildGatewayPayloads(input: GatewayBuildInput): Promise<Ga
           'title',
           'chartType',
           'seriesColors',
+          'trendlines',
           'legend',
           'dataLabels',
           'grouping',
@@ -1032,8 +1033,13 @@ export function chartAddFromVisual(chart: ChartVisualState): ChartAdd | null {
   }
   return {
     chartType,
+    ...(chartType === 'scatter' && chart.scatterStyle === 'marker'
+      ? { scatterStyle: 'marker' as const }
+      : {}),
     title: chart.title,
     series: chart.series.map((s) => ({
+      ...(s.trendlines?.length ? { trendlines: s.trendlines } : {}),
+      ...(s.blanks?.length ? { blanks: s.blanks } : {}),
       name: s.name,
       categories: s.categories,
       values: s.values,

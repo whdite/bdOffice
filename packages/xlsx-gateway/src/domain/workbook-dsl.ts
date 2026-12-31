@@ -1,3 +1,4 @@
+import { chartTrendlineEditsSchema } from '../shared/chart-trendlines'
 import { z } from 'zod'
 import {
   SHEET_PROTECTION_PERMISSIONS,
@@ -302,6 +303,7 @@ const editChartSchema = z.object({
   title: z.string().max(255).optional(),
   chartType: z.enum(['column', 'bar', 'line', 'area', 'pie', 'doughnut']).optional(),
   /** series index ("0"-based, as string) → #RRGGBB */
+  trendlines: chartTrendlineEditsSchema.optional(),
   seriesColors: z.record(z.string().regex(/^[0-9]{1,3}$/), hexColorSchema).optional(),
   /** 'none' hides the legend; a side moves it (creating it if absent) */
   legend: z.enum(['none', 'right', 'bottom', 'top', 'left']).optional(),
@@ -341,6 +343,7 @@ const editChartSchema = z.object({
 // header/direction guesses are settled by the caller.
 const addChartSchema = z.object({
   op: z.literal('add_chart'),
+  trendlines: chartTrendlineEditsSchema.optional(),
   sheetId: z.string().min(1),
   chartType: z.enum([
     'column',
@@ -2004,6 +2007,7 @@ export function expandToPrimitiveOps(
       if (
         operation.title === undefined &&
         operation.chartType === undefined &&
+        operation.trendlines === undefined &&
         (!operation.seriesColors || Object.keys(operation.seriesColors).length === 0) &&
         operation.legend === undefined &&
         operation.axisTitles === undefined &&
@@ -2012,7 +2016,7 @@ export function expandToPrimitiveOps(
         (!operation.seriesData || operation.seriesData.length === 0)
       ) {
         throw new Error(
-          'edit_chart needs at least one of title / chartType / seriesColors / legend / dataLabels / grouping / axisTitles / seriesData.',
+          'edit_chart needs at least one of title / chartType / seriesColors / trendlines / legend / dataLabels / grouping / axisTitles / seriesData.',
         )
       }
       for (const entry of operation.seriesData ?? []) {
@@ -2142,6 +2146,12 @@ export function layoutOpLabel(op: LayoutOperation): string {
       const parts: string[] = []
       if (op.title !== undefined) parts.push(`title "${op.title}"`)
       if (op.chartType !== undefined) parts.push(`type ${op.chartType}`)
+      if (op.trendlines)
+        parts.push(
+          `trendlines ${Object.entries(op.trendlines)
+            .map(([i, lines]) => i + '=' + (lines.map((l) => l.type).join('+') || 'none'))
+            .join(', ')}`,
+        )
       if (op.seriesColors && Object.keys(op.seriesColors).length > 0) {
         parts.push(
           `series colors ${Object.entries(op.seriesColors)

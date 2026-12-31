@@ -1,3 +1,5 @@
+import { scatterSamples } from '@genoffice/xlsx-gateway/domain/chart-trendline'
+import { ScatterTrendPlots } from './ScatterTrends'
 import { Fragment, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import { BooleanNumber, numfmt } from '@univerjs/core'
@@ -797,7 +799,7 @@ export function subscribeChartElementSelection(notify: () => void): () => void {
 
 /// Context-menu / dialog requests bubble to the app through one listener
 /// (same recipe as the visual-selection listener).
-export type ChartDialogKind = 'select-data' | 'format'
+export type ChartDialogKind = 'select-data' | 'format' | 'trendlines'
 let chartDialogListener: ((editKey: string, dialog: ChartDialogKind) => void) | null = null
 
 export function setChartDialogListener(
@@ -2254,7 +2256,7 @@ function ChartVisual({
           />
         ) : isScatter ? (
           <ScatterChart
-            seriesList={populated}
+            seriesList={chart.series}
             axisTitles={effectiveAxisTitles}
             dataLabels={chart.dataLabels}
             gridlines={chart.gridlines}
@@ -2364,6 +2366,14 @@ function ChartVisual({
               label: t('appSelectData'),
               action: () => chartDialogListener?.(editKey, 'select-data'),
             },
+            ...(isScatter && types.length === 1
+              ? [
+                  {
+                    label: t('appTrendline') + '…',
+                    action: () => chartDialogListener?.(editKey, 'trendlines'),
+                  },
+                ]
+              : []),
             ...(chartSupportsDataLabels(chart.chartTypes)
               ? [
                   {
@@ -4783,21 +4793,13 @@ export function ScatterChart({
   readonly scatterStyle?: string | undefined
   readonly categoryFormat?: string | undefined
 } & ChartElementProps): React.JSX.Element {
-  const points = seriesList.map((series) => {
-    const xValues = series.categories.map((value, index) => {
-      const parsed = Number.parseFloat(value)
-      return Number.isFinite(parsed) ? parsed : index
-    })
-    // Blank cache slots are 0 fillers, not data — Excel plots no point.
-    const blankSet = new Set(series.blanks ?? [])
-    return { series, xValues, blankSet }
-  })
-  const allX = points.flatMap((entry) =>
-    entry.xValues.filter((_, index) => !entry.blankSet.has(index)),
-  )
-  const allY = points.flatMap((entry) =>
-    entry.series.values.filter((_, index) => !entry.blankSet.has(index)),
-  )
+  const points = seriesList.map((series, index) => ({
+    series,
+    samples: scatterSamples(series),
+    color: seriesColor(series, index),
+  }))
+  const allX = points.flatMap((entry) => entry.samples.map((p) => p.x))
+  const allY = points.flatMap((entry) => entry.samples.map((p) => p.y))
   if (allY.length === 0) return <></>
   const boundsX = scatterAxisBounds(allX, xAxis)
   const boundsY = scatterAxisBounds(allY, valueAxis)
@@ -4879,16 +4881,11 @@ export function ScatterChart({
           )}
         </g>
       ))}
-      {points.map(({ series, xValues, blankSet }, seriesIndex) => (
+      {points.map(({ series, samples }, seriesIndex) => (
         <g key={seriesIndex}>
-          {styleWantsLines && series.lineColor !== 'none' && series.values.length > 1 && (
+          {styleWantsLines && series.lineColor !== 'none' && samples.length > 1 && (
             <polyline
-              points={series.values
-                .map((value, index) =>
-                  blankSet.has(index) ? null : `${plotX(xValues[index] ?? 0)},${plotY(value)}`,
-                )
-                .filter((point) => point !== null)
-                .join(' ')}
+              points={samples.map(({ x, y }) => `${plotX(x)},${plotY(y)}`).join(' ')}
               fill="none"
               stroke={
                 series.lineColor && series.lineColor !== 'none'
@@ -4899,45 +4896,45 @@ export function ScatterChart({
             />
           )}
           {series.marker !== 'none' &&
-            series.values.map((value, index) =>
-              blankSet.has(index) ? null : (
-                <circle
-                  key={index}
-                  cx={plotX(xValues[index] ?? 0)}
-                  cy={plotY(value)}
-                  r={isSelectedPoint(selectedEl, seriesIndex, index) ? 6 : 4}
-                  fill={seriesColor(series, seriesIndex)}
-                  opacity="0.85"
-                  {...(isSelectedPoint(selectedEl, seriesIndex, index)
-                    ? { stroke: '#107C41', strokeWidth: 2 }
-                    : {})}
-                  onClick={
-                    onElement
-                      ? (event) => {
-                          event.stopPropagation()
-                          onElement(narrowSelection(selectedEl ?? null, seriesIndex, index))
-                        }
-                      : undefined
-                  }
-                />
-              ),
-            )}
+            samples.map(({ x, y: value, index }) => (
+              <circle
+                key={index}
+                onContextMenu={
+                  onElement ? () => onElement({ kind: 'series', seriesIndex }) : undefined
+                }
+                cx={plotX(x)}
+                cy={plotY(value)}
+                r={isSelectedPoint(selectedEl, seriesIndex, index) ? 6 : 4}
+                fill={seriesColor(series, seriesIndex)}
+                opacity="0.85"
+                {...(isSelectedPoint(selectedEl, seriesIndex, index)
+                  ? { stroke: '#107C41', strokeWidth: 2 }
+                  : {})}
+                onClick={
+                  onElement
+                    ? (event) => {
+                        event.stopPropagation()
+                        onElement(narrowSelection(selectedEl ?? null, seriesIndex, index))
+                      }
+                    : undefined
+                }
+              />
+            ))}
           {dataLabels === 'value' &&
-            series.values.map((value, index) =>
-              blankSet.has(index) ? null : (
-                <text
-                  key={`label-${index}`}
-                  x={plotX(xValues[index] ?? 0)}
-                  y={plotY(value) - 8}
-                  textAnchor="middle"
-                  className="data-label"
-                >
-                  {formatAxisValue(value, series.numberFormat)}
-                </text>
-              ),
-            )}
+            samples.map(({ x, y: value, index }) => (
+              <text
+                key={`label-${index}`}
+                x={plotX(x)}
+                y={plotY(value) - 8}
+                textAnchor="middle"
+                className="data-label"
+              >
+                {formatAxisValue(value, series.numberFormat)}
+              </text>
+            ))}
         </g>
       ))}
+      <ScatterTrendPlots series={points} x={boundsX} y={boundsY} />
       <AxisTitleTexts
         bottom={axisTitles?.category}
         left={axisTitles?.value}

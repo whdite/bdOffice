@@ -37,7 +37,8 @@ import {
 import { portableResult } from '../workspace-agent/portable-results'
 import { taskFailureReason } from './failure-reason'
 import { DeliveryReview } from './delivery'
-import { taskToolEffect } from './tool-outcome'
+import { currentOfficeCore } from '@genoffice/office-core'
+import { taskDispatch, taskToolEffect } from './tool-outcome'
 import {
   checkEffectReadback,
   readbackFor,
@@ -108,6 +109,11 @@ const targets = (items: DocumentObservation[]) =>
 /** The local scheduler owns durable attempts; a panel is only an executor/client. */
 export class AssistantTaskService {
   readonly bootId = randomUUID()
+  // A task can still ask its editor for evidence after the visible change.
+  get hasRunningTasks(): boolean {
+    return this.active.size > 0 || this.workspacePromises.size > 0
+  }
+
   private readonly active = new Map<string, Active>()
   private readonly waitingFiles = new Set<string>()
   private readonly workspacePromises = new Set<string>()
@@ -318,17 +324,20 @@ export class AssistantTaskService {
       }
       for (const task of this.store.queued()) {
         if (this.closed) break
-        if (!this.options.isActiveSession(task.sessionId)) {
+        const input = {
+          sessionActive: this.options.isActiveSession(task.sessionId),
+          fileEntry: task.entry === 'file',
+          waitingFile: this.waitingFiles.has(task.id),
+          running: this.workspacePromises.has(task.id),
+          sessionBusy: this.workspaceOwners.has(task.sessionId),
+        }
+        const action = taskDispatch(input)
+        currentOfficeCore()?.compare({ kind: 'schedule', input }, action)
+        if (action === 'wait_session')
           this.store.wait(task.id, 'waiting_resource', 'session_inactive')
-          continue
-        }
-        if (task.entry === 'file') {
-          if (!this.waitingFiles.has(task.id))
-            this.store.wait(task.id, 'waiting_device', 'open_editor_to_continue')
-          continue
-        }
-        if (this.workspacePromises.has(task.id) || this.workspaceOwners.has(task.sessionId))
-          continue
+        if (action === 'wait_editor')
+          this.store.wait(task.id, 'waiting_device', 'open_editor_to_continue')
+        if (action !== 'claim') continue
         const lease = this.store.claim(task.id, this.bootId)
         if (!lease) continue
         this.workspacePromises.add(task.id)
@@ -866,6 +875,22 @@ export class AssistantTaskService {
         const complete =
           observed && after.length > 0 && after.every((item) => item.version.complete)
         const effect = taskToolEffect(started.recovery, result, changed, complete)
+        currentOfficeCore()?.compare(
+          {
+            kind: 'effect',
+            input: {
+              recovery: started.recovery,
+              denied: !!result.denied,
+              isError: !!result.isError,
+              mutated: result.mutated,
+              effect: result.effect,
+              externalEffect: result.externalEffect,
+              changed,
+              complete,
+            },
+          },
+          effect,
+        )
         const externalImageOnly =
           started.call.name === 'generate_image' && result.effect === 'not_applied'
         const changes =

@@ -13,20 +13,56 @@ function integer(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isInteger(value) ? value : undefined
 }
 
+/** Walk the editor's LF view without allocating a split array for the whole draft.
+ * Keep offsets in original JS code units for in-place patches and undo. */
+function walkLines(
+  text: string,
+  visit: (line: number, from: number, to: number) => void | false,
+): number {
+  let line = 1,
+    from = 0
+  for (;;) {
+    const lf = text.indexOf('\n', from)
+    const to = lf < 0 ? text.length : lf > from && text.charCodeAt(lf - 1) === 13 ? lf - 1 : lf
+    if (visit(line, from, to) === false || lf < 0) return line
+    from = lf + 1
+    line++
+  }
+}
+
+function lineBounds(text: string, start: number, end: number) {
+  let from = -1,
+    to = -1
+  const lines = walkLines(text, (line, left, right) => {
+    if (line === start) from = left
+    if (line === end && from >= 0) {
+      to = right
+      return false
+    }
+  })
+  return { from, to, lines }
+}
+
 export function inspectLiveMarkdown(text: string) {
-  const lines = text.split(/\r?\n/)
-  const blocks = lines.flatMap((line, index) => {
-    const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(line)
-    return heading
-      ? [{ id: `line-${index + 1}`, type: `heading-${heading[1]!.length}`, text: heading[2]! }]
-      : []
+  const blocks: { id: string; type: string; text: string }[] = []
+  const lines = walkLines(text, (line, from, to) => {
+    if (text[from] !== '#') return
+    const heading = /^(#{1,6})\s+(.+?)\s*$/.exec(text.slice(from, to))
+    if (heading)
+      blocks.push({ id: `line-${line}`, type: `heading-${heading[1]!.length}`, text: heading[2]! })
   })
   return {
     title: blocks[0]?.text ?? '',
     textLength: text.length,
-    pageEstimate: Math.max(1, Math.ceil(Math.max(1, lines.length) / 40)),
+    pageEstimate: Math.max(1, Math.ceil(lines / 40)),
     blocks,
   }
+}
+
+function clipLineText(text: string, limit: number) {
+  let end = Math.min(limit, text.length)
+  if (end < text.length && end > 0 && /[\ud800-\udbff]/.test(text[end - 1]!)) end--
+  return { text: text.slice(0, end), truncated: end < text.length }
 }
 
 export function readLiveMarkdown(
@@ -37,15 +73,15 @@ export function readLiveMarkdown(
   const startLine = integer(request.startLine)
   const endLine = integer(request.endLine)
   if (startLine !== undefined || endLine !== undefined) {
-    const lines = text.split(/\r?\n/)
     const start = startLine ?? 1
     const end = endLine ?? start
-    if (start < 1 || end < start || end > lines.length)
-      throw new Error(`Line range must satisfy 1 <= startLine <= endLine <= ${lines.length}.`)
-    const selected = lines.slice(start - 1, end).join('\n')
-    return { text: selected.slice(0, maxChars), truncated: selected.length > maxChars }
+    const { from, to, lines } = lineBounds(text, start, end)
+    if (from < 0 || to < from)
+      throw new Error(`Line range must satisfy 1 <= startLine <= endLine <= ${lines}.`)
+    const selected = text.slice(from, Math.min(to, from + 2 * maxChars + 2)).replace(/\r\n/g, '\n')
+    return clipLineText(selected, maxChars)
   }
-  return { text: text.slice(0, maxChars), truncated: text.length > maxChars }
+  return clipLineText(text, maxChars)
 }
 
 export function searchLiveMarkdown(text: string, query: unknown) {
@@ -53,23 +89,14 @@ export function searchLiveMarkdown(text: string, query: unknown) {
     .trim()
     .toLocaleLowerCase()
   if (!needle) return []
-  return text
-    .split(/\r?\n/)
-    .map((line, index) => ({ line, index }))
-    .filter(({ line }) => line.toLocaleLowerCase().includes(needle))
-    .slice(0, 100)
-    .map(({ line, index }) => ({
-      line: index + 1,
-      preview: line.trim().slice(0, 500),
-      location: { line: index + 1 },
-    }))
-}
-
-/** Same line-oriented semantic contract used by the closed-file session. */
-function lineEnd(text: string, line: number) {
-  let n = 0
-  for (const match of text.matchAll(/\r?\n/g)) if (++n === line) return match.index
-  return text.length
+  const matches: { line: number; preview: string; location: { line: number } }[] = []
+  walkLines(text, (line, from, to) => {
+    const value = text.slice(from, to)
+    if (!value.toLocaleLowerCase().includes(needle)) return
+    matches.push({ line, preview: clipLineText(value.trim(), 500).text, location: { line } })
+    if (matches.length === 100) return false
+  })
+  return matches
 }
 
 /** Read-by-line exposes LF, including for a CRLF source. Match that view but
@@ -162,12 +189,12 @@ export function mutateLiveMarkdown(
       : typeof command.text === 'string'
         ? command.text
         : ''
-  let next = current
-  let changed = 0
+  let next: string
+  let changed: number
   if (kind === 'insert' || kind === 'insert_content') {
     const afterLine = integer(command.afterLine) ?? 0
-    const lines = current.split(/\r?\n/)
-    if (afterLine < 0 || afterLine > lines.length) {
+    const at = afterLine === 0 ? 0 : lineBounds(current, afterLine, afterLine).to
+    if (at < 0) {
       return {
         ok: false,
         changed: 0,
@@ -178,7 +205,6 @@ export function mutateLiveMarkdown(
     if (!content) {
       return { ok: false, changed: 0, description: 'Provide Markdown content.', text: current }
     }
-    const at = afterLine === 0 ? 0 : lineEnd(current, afterLine)
     const joiner = current.slice(at).match(/^\r?\n/)?.[0] ?? eol
     const added = content.replace(/\r?\n/g, joiner)
     next =
@@ -197,10 +223,10 @@ export function mutateLiveMarkdown(
     const startLine = integer(command.startLine)
     const endLine = integer(command.endLine)
     if (startLine !== undefined || endLine !== undefined) {
-      const lines = current.split(/\r?\n/)
       const start = startLine ?? 1
       const end = endLine ?? start
-      if (start > lines.length || end > lines.length) {
+      const { from, to } = lineBounds(current, start, end)
+      if (from < 0 || to < from) {
         return {
           ok: false,
           changed: 0,
@@ -208,9 +234,6 @@ export function mutateLiveMarkdown(
           text: current,
         }
       }
-      const previous = start === 1 ? 0 : lineEnd(current, start - 1)
-      const from = start === 1 ? 0 : previous + (current[previous] === '\r' ? 2 : 1)
-      const to = lineEnd(current, end)
       const existing = current.slice(from, to)
       const joiner = existing.match(/\r?\n/)?.[0] ?? current.slice(to).match(/^\r?\n/)?.[0] ?? eol
       next =

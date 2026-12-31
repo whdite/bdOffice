@@ -1,7 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
-import { columnLabel } from '@genoffice/xlsx-gateway/domain/cell-address'
 import { flagBool, flagString } from '../args'
 import {
   applyDocOps,
@@ -20,9 +19,16 @@ import {
   type ElementSummary,
   type SlideSummary,
 } from '../formats/pptx'
-import { readSheet, workbookSummary, writeWorkbook } from '../formats/xlsx'
+import { visitWorkbookText, writeWorkbook } from '../formats/xlsx'
 import { runWorkbookDsl } from '../formats/xlsx-dsl'
-import { extension, readInput, resolveInput, resolveOutput, writeOutput } from '../fs'
+import {
+  extension,
+  readInput,
+  resolveInput,
+  resolveOutput,
+  watchFileRevision,
+  writeOfficeOutput,
+} from '../fs'
 import { readOpsStream } from '../ops-input'
 import type { OpenedPptx } from '@genoffice/pptx-engine'
 import type { CommandContext, CommandDef } from '../registry'
@@ -381,7 +387,7 @@ async function mergeDocx(path: string, values: Values, output: string): Promise<
     if (ops.length) await applyDocOps(doc, ops, { mode: 'best_effort' })
     const after = ops.length ? scanDocx(doc).texts : texts
     const bytes = ops.length ? await saveDocument(doc) : source
-    return { found, before: texts, after, write: async () => writeOutput(output, bytes) }
+    return { found, before: texts, after, write: async () => writeOfficeOutput(output, bytes) }
   } finally {
     closeDocument(doc)
   }
@@ -439,7 +445,7 @@ async function mergePptx(path: string, values: Values, output: string): Promise<
   }
   const after = changed ? scanDeck(opened).texts : texts
   const bytes = changed ? await saveDeck(opened) : source
-  return { found, before: texts, after, write: async () => writeOutput(output, bytes) }
+  return { found, before: texts, after, write: async () => writeOfficeOutput(output, bytes) }
 }
 
 /**
@@ -458,49 +464,50 @@ async function mergeXlsx(
   const found: Hit[] = []
   const before = new Map<string, string>()
   const ops: Record<string, unknown>[] = []
-  for (const sheet of (await workbookSummary(path)).sheets) {
-    if (!sheet.rows || !sheet.columns) continue
-    const range = `A1:${columnLabel(sheet.columns - 1)}${sheet.rows}`
-    const read = await readSheet(path, { sheet: sheet.name, range })
-    read.rows.forEach((row, r) =>
-      row.forEach((value, c) => {
-        const address = `${columnLabel(c)}${r + 1}`
-        if (typeof value !== 'string' || read.formulas[address]) return
-        const inCell = hits(value)
-        if (!inCell.length) return
-        const location = { sheet: sheet.name, cell: address }
-        before.set(locKey(location), value)
-        for (const h of inCell) found.push({ ...h, location })
-        if (!inCell.some((h) => values.has(h.key))) return
-        const whole = inCell.length === 1 && value.trim() === inCell[0]!.placeholder
-        const typed = whole ? values.get(inCell[0]!.key)! : undefined
-        ops.push(
-          whole && typeof typed !== 'string'
-            ? { op: 'set_cell', sheet: sheet.name, address, value: typed }
-            : {
-                op: 'set_cell',
-                sheet: sheet.name,
-                address,
-                value: substitute(value, values),
-                type: 'text',
-              },
-        )
-      }),
+  const current = await watchFileRevision(path)
+  await visitWorkbookText(path, '{{', (sheet, address, value) => {
+    const inCell = hits(value)
+    if (!inCell.length) return
+    const location = { sheet, cell: address }
+    before.set(locKey(location), value)
+    for (const h of inCell) found.push({ ...h, location })
+    if (!inCell.some((h) => values.has(h.key))) return
+    const whole = inCell.length === 1 && value.trim() === inCell[0]!.placeholder
+    const typed = whole ? values.get(inCell[0]!.key)! : undefined
+    ops.push(
+      whole && typeof typed !== 'string'
+        ? { op: 'set_cell', sheet, address, value: typed }
+        : {
+            op: 'set_cell',
+            sheet,
+            address,
+            value: substitute(value, values),
+            type: 'text',
+          },
     )
-  }
+  })
   return {
     found,
     before,
     write: async () => {
-      if (!ops.length) return writeOutput(output, readInput(path))
+      await current()
       const source = readFileSync(path)
+      await current()
+      if (!ops.length) return writeOfficeOutput(output, source)
       const r = await runWorkbookDsl(source, ops, undefined, ctx, { sourcePath: path })
-      await writeWorkbook(source, r.edits, output, {
-        plan: r.sheetPlan,
-        structuralOps: r.structuralOps,
-        renames: r.renames,
-        gateway: r.gateway,
-      })
+      await current()
+      await writeWorkbook(
+        source,
+        r.edits,
+        output,
+        {
+          plan: r.sheetPlan,
+          structuralOps: r.structuralOps,
+          renames: r.renames,
+          gateway: r.gateway,
+        },
+        current,
+      )
     },
   }
 }

@@ -16,43 +16,6 @@ use super::*;
 /// styled worksheets and would let one metadata part inflate to 500 MiB.
 pub(crate) const MAX_METADATA_PART_BYTES: u64 = 64 * 1024 * 1024;
 
-pub(crate) fn decode_uri_path(value: &str) -> Result<String, SidecarError> {
-    let bytes = value.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] != b'%' {
-            decoded.push(bytes[index]);
-            index += 1;
-            continue;
-        }
-        if index + 2 >= bytes.len() {
-            return Err(SidecarError::Workbook(
-                "OOXML relationship target is malformed.".into(),
-            ));
-        }
-        let high = hex_value(bytes[index + 1]).ok_or_else(|| {
-            SidecarError::Workbook("OOXML relationship target is malformed.".into())
-        })?;
-        let low = hex_value(bytes[index + 2]).ok_or_else(|| {
-            SidecarError::Workbook("OOXML relationship target is malformed.".into())
-        })?;
-        decoded.push(high << 4 | low);
-        index += 3;
-    }
-    String::from_utf8(decoded)
-        .map_err(|_| SidecarError::Workbook("OOXML relationship target is not valid UTF-8.".into()))
-}
-
-fn hex_value(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
-
 /// quick-xml's `Reader` only takes UTF-8, so part bytes go through
 /// `DecodingReader`. It picks UTF-16 up from the BOM; a code page that is
 /// only named in the XML declaration (windows-1252) is applied here.
@@ -108,7 +71,7 @@ pub(crate) fn zip_entry<'a>(
         let normalize = |value: &str| {
             crate::archive::canonical_entry_name(value).map(|name| name.to_ascii_lowercase())
         };
-        let decoded = decode_uri_path(name).ok();
+        let decoded = bigdog_office_core::opc::decode_uri_path(name).ok();
         let mut resolved = None;
         for candidate in [Some(name), decoded.as_deref()].into_iter().flatten() {
             let wanted = normalize(candidate);

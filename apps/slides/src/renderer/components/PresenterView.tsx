@@ -14,9 +14,14 @@
  * Keyboard: →/space/enter/PgDn next step; ←/PgUp previous page; Home/End first/last; B/. black
  * screen, W/, white screen; digits + Enter go to that slide number; Esc exit.
  */
+import { useSlideImages } from '../use-slide-images'
+import { imagePages, thumbBox } from '../slide-image-urls'
+import { useVisibleThumbs } from '../use-visible-thumbs'
+import { useShowMetadata, usePendingAdvance } from '../show-metadata'
+import { useShowWheel } from '../show-wheel'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { RenderSlide } from '@genoffice/pptx-render'
-import type { AnimationItem, ShowSyncState } from '../../shared/ipc'
+import type { ShowSyncState } from '../../shared/ipc'
 import { AnimatedSlideStage, useAnimPlayer } from './AnimatedSlide'
 import { ShowMediaLayer } from './ShowMediaLayer'
 import { useI18n } from '../i18n/locale'
@@ -57,7 +62,7 @@ function fmtWallClock(): string {
 
 export function PresenterView({
   slides,
-  images,
+  images: borrowedImages,
   startAt,
   onExit,
   onUseSlideShow,
@@ -87,9 +92,6 @@ export function PresenterView({
     setBlank(k.screen)
   }, [])
   const [size, setSize] = useState({ w: window.innerWidth, h: window.innerHeight })
-  /** Per-page animation lists + notes (prefetched once on entry, zero IPC on page turns) */
-  const [allAnims, setAllAnims] = useState<AnimationItem[][] | null>(null)
-  const [allNotes, setAllNotes] = useState<string[]>([])
   /** How the current page was entered: forward = initial state playing step by step, others = all-finished state */
   const navModeRef = useRef<'fresh' | 'all'>('fresh')
   /** Whether an external audience window was opened (swap-displays button availability) */
@@ -120,18 +122,15 @@ export function PresenterView({
   const drawingRef = useRef(false)
   const laserSentAtRef = useRef(0)
 
-  useEffect(() => {
-    let cancelled = false
-    void Promise.all(slides.map((_, i) => window.slidesApi.getAnimations(i))).then((lists) => {
-      if (!cancelled) setAllAnims(lists)
-    })
-    void Promise.all(slides.map((_, i) => window.slidesApi.getNotes(i))).then((notes) => {
-      if (!cancelled) setAllNotes(notes)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [slides])
+  const { current: page, enter } = useShowMetadata(
+    slides,
+    'presenter',
+    order[pos],
+    order[pos + 1],
+    order[pos - 1],
+    undefined,
+    order[pos + 2],
+  )
 
   const slide = slides[order[pos]!]
   const player = useAnimPlayer(slide?.heightPx ?? 540, slide?.widthPx ?? 960)
@@ -141,8 +140,8 @@ export function PresenterView({
   const loadedRef = useRef<{ idx: number; fresh: boolean }>({ idx: order[pos]!, fresh: true })
   useEffect(() => {
     loadedRef.current = { idx: order[pos]!, fresh: navModeRef.current === 'fresh' }
-    player.load(allAnims?.[order[pos]!] ?? [], navModeRef.current)
-  }, [allAnims, pos, order, player.load]) // eslint-disable-line react-hooks/exhaustive-deps
+    player.load(page?.animations ?? [], navModeRef.current)
+  }, [page, pos, order, player.load]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Multi-screen: open the audience window on entry, close on exit ─────────────
   useEffect(() => {
@@ -238,12 +237,19 @@ export function PresenterView({
     return () => window.removeEventListener('resize', onResize)
   }, [])
 
-  const goTo = useCallback((nextPos: number, fresh: boolean) => {
-    navModeRef.current = fresh ? 'fresh' : 'all'
-    setPos(nextPos)
-  }, [])
+  const goTo = useCallback(
+    (nextPos: number, fresh: boolean) => {
+      const target = order[nextPos]
+      if (target != null)
+        enter(target, () => {
+          navModeRef.current = fresh ? 'fresh' : 'all'
+          setPos(nextPos)
+        })
+    },
+    [enter, order],
+  )
 
-  const next = useCallback(() => {
+  const advance = useCallback(() => {
     if (ended) {
       exitRef.current()
       return
@@ -253,6 +259,7 @@ export function PresenterView({
     if (pos >= order.length - 1) setEnded(true)
     else goTo(pos + 1, true)
   }, [ended, pos, order.length, goTo, player.advance]) // eslint-disable-line react-hooks/exhaustive-deps
+  const next = usePendingAdvance(!!page, pos, player.epoch, advance)
 
   const prev = useCallback(() => {
     if (ended) {
@@ -263,6 +270,16 @@ export function PresenterView({
   }, [ended, pos, goTo])
 
   // Navigation sent back from the audience window (clicks/keys)
+  const wheelSurface = useShowWheel(
+    tool === 'none'
+      ? (direction) => {
+          if (showKeysRef.current.screen !== 'none') setKeys(INITIAL_SHOW_KEYS)
+          else if (direction === 'next') next()
+          else prev()
+        }
+      : null,
+  )
+
   const nextRef = useRef(next)
   nextRef.current = next
   const prevRef = useRef(prev)
@@ -319,6 +336,18 @@ export function PresenterView({
 
   // Scroll the current thumbnail into view
   const filmRef = useRef<HTMLDivElement>(null)
+  const visibleFilm = useVisibleThumbs(filmRef, '.pv-film-item', [order], 12, '0px 320px')
+  const pages = useMemo(
+    () =>
+      imagePages(slides, [
+        order[pos],
+        order[pos + 1],
+        order[pos - 1],
+        ...[...visibleFilm].map((i) => order[i]),
+      ]),
+    [slides, order, pos, visibleFilm],
+  )
+  const { images } = useSlideImages(pages, borrowedImages)
   useEffect(() => {
     filmRef.current
       ?.querySelector('.pv-film-cur')
@@ -400,7 +429,7 @@ export function PresenterView({
   const fitH = Math.round(fitW / ar)
 
   const nextSlide = ended ? null : (slides[order[pos + 1] ?? -1] ?? null)
-  const notes = allNotes[order[pos]!] ?? ''
+  const notes = page?.notes ?? ''
 
   const useShow = () => {
     keepFsRef.current = true
@@ -465,6 +494,7 @@ export function PresenterView({
           </div>
           <div
             className="pv-stage"
+            ref={wheelSurface}
             onClick={
               tool === 'none'
                 ? () => (blank === 'none' ? next() : setKeys(INITIAL_SHOW_KEYS))
@@ -613,6 +643,7 @@ export function PresenterView({
         {order.map((idx, i) => (
           <div
             key={idx}
+            data-index={i}
             className={`pv-film-item${i === pos ? ' pv-film-cur' : ''}`}
             onClick={() => {
               setEnded(false)
@@ -620,7 +651,11 @@ export function PresenterView({
             }}
             data-tip={t('panePresenterFilmSlideN', { n: i + 1 })}
           >
-            <SlideThumb slide={slides[idx]!} images={images} width={150} />
+            {visibleFilm.has(i) || pos === i ? (
+              <SlideThumb slide={slides[idx]!} images={images} width={150} />
+            ) : (
+              <div className="thumb-placeholder" style={thumbBox(slides[idx]!, 150)} />
+            )}
           </div>
         ))}
       </div>

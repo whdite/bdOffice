@@ -5,6 +5,7 @@ import type { EditorView } from '@tiptap/pm/view'
 import type { LineAnchor } from '../pagination'
 import type { RowFillPatch } from '../pagination-types'
 import { rangeSlot } from '../dom-range'
+import { pageGapKey as key } from './pagination-gap-key'
 import { additiveParagraphSpacing, autoLineMultOf } from '../line-metrics'
 import type { PlanOf } from '../pagination-plan'
 import {
@@ -23,8 +24,6 @@ import { sectionNoteSlot } from './section-endnotes'
 import { appliedFloatShift, floatShiftTarget, layoutHealth, writeFloatShift } from './layout-health'
 
 const anchorRange = rangeSlot()
-
-const key = new PluginKey<DecorationSet>('paginationGaps')
 
 /**
  * The decoration metas of one pagination pass, dispatched as a single

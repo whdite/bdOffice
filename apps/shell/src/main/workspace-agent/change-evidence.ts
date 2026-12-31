@@ -9,7 +9,7 @@ import {
   type SlideElement,
 } from '@genoffice/pptx-engine'
 import { readBasicWorkbook } from '@genoffice/xlsx-gateway/gateway/xlsx-gateway'
-import { pdfPagesToText } from '@genoffice/file-parse'
+import { pdfPagesToText } from './pdf-reading'
 import type { DocumentSnapshot } from './service'
 import type { ChangeLocation, LocatedChange } from '../../shared/change-evidence'
 import { officePackageEvidence, pdfPackageEvidence } from './package-evidence'

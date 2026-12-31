@@ -35,6 +35,7 @@ import {
 } from '@univerjs/ui'
 import type { IMenuButtonItem, IMenuSelectorItem, MenuSchemaType } from '@univerjs/ui'
 
+import { followLanguage } from './i18n/runtime'
 import { getLang, t, tFor, type StringKey } from './i18n/locale'
 import { NUMBER_FORMAT_LABEL, numberFormatCategories } from './number-format'
 import { collectPickListValues, filterCriteriaForText } from './pick-from-list'
@@ -448,7 +449,12 @@ export function installCellContextMenu(runtime: UniverRuntime): IDisposable {
   )
   disposables.push(
     { dispose: () => localeSubscription.unsubscribe() },
-    { dispose: window.desktopApi.onLanguageChanged((lang) => loadMenuLocale(localeService, lang)) },
+    {
+      dispose: followLanguage(
+        (handler) => window.desktopApi.onLanguageChanged(handler),
+        (lang) => loadMenuLocale(localeService, lang),
+      ),
+    },
   )
   const header = schemaFor(headerContextMenuLayout())
   injector.get(IMenuManagerService).mergeMenu({

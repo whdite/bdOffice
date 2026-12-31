@@ -229,6 +229,12 @@ export const strings = {
     setExcludedFoldersDesc: '这些文件夹下的文件不会进入最近列表、搜索和会话恢复。',
     setExcludedFoldersAdd: '添加文件夹…',
     setExcludedFoldersEmpty: '尚未排除任何文件夹',
+    setPerformanceMode: '性能模式',
+    setPerformanceAuto: '自动',
+    setPerformanceSaver: '节省内存',
+    setPerformanceFast: '响应优先',
+    setPerformanceDesc:
+      '自动模式会按设备资源调整表格预加载和标签页休眠。节省内存会减少后台预读，适合低配置电脑。',
     setTabSleep: '休眠不活跃的标签页',
     setTabSleepDesc:
       '标签页多到一定数量后，长时间没有查看的会释放内存；回到它时会重新打开文件。有未保存修改或已固定的标签页不会休眠。',
@@ -818,6 +824,12 @@ export const strings = {
       'Files under these folders stay out of recents, search and session restore.',
     setExcludedFoldersAdd: 'Add folder…',
     setExcludedFoldersEmpty: 'Nothing excluded yet',
+    setPerformanceMode: 'Performance mode',
+    setPerformanceAuto: 'Automatic',
+    setPerformanceSaver: 'Memory saver',
+    setPerformanceFast: 'Faster switching',
+    setPerformanceDesc:
+      'Automatic adjusts workbook preloading and tab sleep to your device. Memory saver reduces background reads.',
     setTabSleep: 'Sleep inactive tabs',
     setTabSleepDesc:
       'Once many tabs are open, ones you have not looked at for a while release their memory and reopen their file when you return. Tabs with unsaved changes or pinned tabs never sleep.',
@@ -1420,6 +1432,12 @@ export const strings = {
       'Tệp trong các thư mục này không vào danh sách gần đây, tìm kiếm và khôi phục phiên.',
     setExcludedFoldersAdd: 'Thêm thư mục…',
     setExcludedFoldersEmpty: 'Chưa loại trừ thư mục nào',
+    setPerformanceMode: 'Chế độ hiệu suất',
+    setPerformanceAuto: 'Tự động',
+    setPerformanceSaver: 'Tiết kiệm bộ nhớ',
+    setPerformanceFast: 'Chuyển nhanh',
+    setPerformanceDesc:
+      'Tự động điều chỉnh việc tải trước bảng tính và tạm ngủ thẻ theo thiết bị. Tiết kiệm bộ nhớ giảm đọc nền.',
     setTabSleep: 'Tạm ngủ các thẻ không hoạt động',
     setTabSleepDesc:
       'Khi mở nhiều thẻ, những thẻ lâu không xem sẽ giải phóng bộ nhớ và mở lại tệp khi bạn quay lại. Thẻ có thay đổi chưa lưu hoặc đã ghim sẽ không ngủ.',
@@ -2033,6 +2051,12 @@ export const strings = {
       'Bu klasörlerdeki dosyalar son kullanılanlar, arama ve oturum geri yükleme dışında tutulur.',
     setExcludedFoldersAdd: 'Klasör ekle…',
     setExcludedFoldersEmpty: 'Hariç tutulan klasör yok',
+    setPerformanceMode: 'Performans modu',
+    setPerformanceAuto: 'Otomatik',
+    setPerformanceSaver: 'Bellek tasarrufu',
+    setPerformanceFast: 'Hızlı geçiş',
+    setPerformanceDesc:
+      'Otomatik mod cihazınıza göre ön yüklemeyi ve sekme uykusunu ayarlar. Bellek tasarrufu arka plan okumalarını azaltır.',
     setTabSleep: 'Etkin olmayan sekmeleri uyut',
     setTabSleepDesc:
       'Çok sayıda sekme açıkken bir süredir bakmadıklarınız belleklerini serbest bırakır ve geri döndüğünüzde dosyalarını yeniden açar. Kaydedilmemiş değişiklikleri olan veya sabitlenmiş sekmeler hiçbir zaman uyumaz.',
@@ -2675,6 +2699,12 @@ export const strings = {
       'E mappák fájljai nem kerülnek a legutóbbiakba, a keresésbe és a munkamenet-helyreállításba.',
     setExcludedFoldersAdd: 'Mappa hozzáadása…',
     setExcludedFoldersEmpty: 'Nincs kizárt mappa',
+    setPerformanceMode: 'Teljesítmény',
+    setPerformanceAuto: 'Automatikus',
+    setPerformanceSaver: 'Memóriakímélő',
+    setPerformanceFast: 'Gyors váltás',
+    setPerformanceDesc:
+      'Az automatikus mód az eszközhöz igazítja az előtöltést és a lapok altatását. A memóriakímélő mód csökkenti a háttérben végzett olvasást.',
     setTabSleep: 'Inaktív lapok elaltatása',
     setTabSleepDesc:
       'Ha már sok lap van megnyitva, azok, amelyeket egy ideje nem néztél meg, felszabadítják a memóriájukat, és visszatéréskor újra betöltik a fájljukat. A mentetlen módosításokat tartalmazó lapok és a rögzített lapok soha nem kerülnek alvó állapotba.',
@@ -3276,6 +3306,12 @@ export const strings = {
       'これらのフォルダー内のファイルは、最近使った項目・検索・セッション復元の対象外になります。',
     setExcludedFoldersAdd: 'フォルダーを追加…',
     setExcludedFoldersEmpty: '除外されたフォルダーはありません',
+    setPerformanceMode: 'パフォーマンス',
+    setPerformanceAuto: '自動',
+    setPerformanceSaver: 'メモリ節約',
+    setPerformanceFast: '切り替え優先',
+    setPerformanceDesc:
+      '自動では端末に合わせてブックの先読みとタブの休止を調整します。メモリ節約ではバックグラウンドの読み込みを減らします。',
     setTabSleep: '非アクティブなタブをスリープ',
     setTabSleepDesc:
       '多くのタブを開いているとき、しばらく見ていないタブはメモリを解放し、戻ったときにファイルを再度開きます。未保存の変更があるタブやピン留めしたタブはスリープしません。',
@@ -3893,6 +3929,12 @@ export const strings = {
     setExcludedFoldersDesc: '이 폴더 안의 파일은 최근 목록, 검색, 세션 복원에서 제외됩니다.',
     setExcludedFoldersAdd: '폴더 추가…',
     setExcludedFoldersEmpty: '제외된 폴더가 없습니다',
+    setPerformanceMode: '성능 모드',
+    setPerformanceAuto: '자동',
+    setPerformanceSaver: '메모리 절약',
+    setPerformanceFast: '빠른 전환',
+    setPerformanceDesc:
+      '자동 모드는 기기에 맞춰 통합 문서 미리 로드와 탭 절전을 조정합니다. 메모리 절약은 백그라운드 읽기를 줄입니다.',
     setTabSleep: '비활성 탭 절전',
     setTabSleepDesc:
       '탭이 많이 열려 있으면 한동안 보지 않은 탭은 메모리를 해제하고 돌아올 때 파일을 다시 엽니다. 저장하지 않은 변경이 있거나 고정된 탭은 절전되지 않습니다.',
@@ -4510,6 +4552,12 @@ export const strings = {
       'Les fichiers de ces dossiers sont exclus des récents, de la recherche et de la restauration de session.',
     setExcludedFoldersAdd: 'Ajouter un dossier…',
     setExcludedFoldersEmpty: 'Aucun dossier exclu',
+    setPerformanceMode: 'Performances',
+    setPerformanceAuto: 'Automatique',
+    setPerformanceSaver: 'Économie de mémoire',
+    setPerformanceFast: 'Bascule rapide',
+    setPerformanceDesc:
+      'Le mode automatique adapte le préchargement et la veille des onglets à votre appareil. Le mode économe réduit les lectures en arrière-plan.',
     setTabSleep: 'Mettre en veille les onglets inactifs',
     setTabSleepDesc:
       'Lorsque de nombreux onglets sont ouverts, ceux que vous n’avez pas consultés depuis un moment libèrent leur mémoire et rouvrent leur fichier à votre retour. Les onglets avec des modifications non enregistrées ou épinglés ne sont jamais mis en veille.',
@@ -5146,6 +5194,12 @@ export const strings = {
       'Dateien in diesen Ordnern bleiben außerhalb von „Zuletzt verwendet“, der Suche und der Sitzungswiederherstellung.',
     setExcludedFoldersAdd: 'Ordner hinzufügen…',
     setExcludedFoldersEmpty: 'Keine Ordner ausgeschlossen',
+    setPerformanceMode: 'Leistungsmodus',
+    setPerformanceAuto: 'Automatisch',
+    setPerformanceSaver: 'Speichersparmodus',
+    setPerformanceFast: 'Schneller Wechsel',
+    setPerformanceDesc:
+      'Automatik passt das Vorladen und den Tab-Ruhezustand ans Gerät an. Der Sparmodus reduziert Lesezugriffe im Hintergrund.',
     setTabSleep: 'Inaktive Tabs schlafen legen',
     setTabSleepDesc:
       'Sind viele Tabs offen, geben länger nicht angesehene ihren Speicher frei und öffnen ihre Datei bei der Rückkehr neu. Tabs mit ungespeicherten Änderungen oder angeheftete Tabs schlafen nie.',
@@ -5775,6 +5829,12 @@ export const strings = {
       'Los archivos de estas carpetas quedan fuera de recientes, búsqueda y restauración de sesión.',
     setExcludedFoldersAdd: 'Añadir carpeta…',
     setExcludedFoldersEmpty: 'Ninguna carpeta excluida',
+    setPerformanceMode: 'Rendimiento',
+    setPerformanceAuto: 'Automático',
+    setPerformanceSaver: 'Ahorrar memoria',
+    setPerformanceFast: 'Cambio rápido',
+    setPerformanceDesc:
+      'El modo automático adapta la precarga y el reposo de pestañas al equipo. El ahorro de memoria reduce las lecturas en segundo plano.',
     setTabSleep: 'Suspender pestañas inactivas',
     setTabSleepDesc:
       'Con muchas pestañas abiertas, las que no has mirado durante un tiempo liberan su memoria y vuelven a abrir el archivo al regresar. Las pestañas con cambios sin guardar o fijadas nunca se suspenden.',
@@ -6396,6 +6456,12 @@ export const strings = {
       'ไฟล์ในโฟลเดอร์เหล่านี้จะไม่อยู่ในรายการล่าสุด การค้นหา และการกู้คืนเซสชัน',
     setExcludedFoldersAdd: 'เพิ่มโฟลเดอร์…',
     setExcludedFoldersEmpty: 'ยังไม่มีโฟลเดอร์ที่ยกเว้น',
+    setPerformanceMode: 'โหมดประสิทธิภาพ',
+    setPerformanceAuto: 'อัตโนมัติ',
+    setPerformanceSaver: 'ประหยัดหน่วยความจำ',
+    setPerformanceFast: 'สลับอย่างรวดเร็ว',
+    setPerformanceDesc:
+      'โหมดอัตโนมัติปรับการโหลดล่วงหน้าและพักแท็บตามอุปกรณ์ โหมดประหยัดหน่วยความจำลดการอ่านเบื้องหลัง',
     setTabSleep: 'พักแท็บที่ไม่ได้ใช้งาน',
     setTabSleepDesc:
       'เมื่อเปิดแท็บจำนวนมาก แท็บที่ไม่ได้ดูสักพักจะคืนหน่วยความจำและเปิดไฟล์ใหม่เมื่อคุณกลับมา แท็บที่มีการเปลี่ยนแปลงที่ยังไม่บันทึกหรือปักหมุดไว้จะไม่พัก',
@@ -7007,6 +7073,12 @@ export const strings = {
       'Berkas di folder ini tidak masuk daftar terbaru, pencarian, dan pemulihan sesi.',
     setExcludedFoldersAdd: 'Tambah folder…',
     setExcludedFoldersEmpty: 'Belum ada folder yang dikecualikan',
+    setPerformanceMode: 'Mode kinerja',
+    setPerformanceAuto: 'Otomatis',
+    setPerformanceSaver: 'Hemat memori',
+    setPerformanceFast: 'Beralih cepat',
+    setPerformanceDesc:
+      'Mode otomatis menyesuaikan pramuat dan penangguhan tab dengan perangkat. Hemat memori mengurangi pembacaan latar belakang.',
     setTabSleep: 'Tidurkan tab tidak aktif',
     setTabSleepDesc:
       'Saat banyak tab terbuka, tab yang lama tidak dilihat melepaskan memorinya dan membuka kembali berkasnya saat Anda kembali. Tab dengan perubahan belum disimpan atau yang disematkan tidak pernah tidur.',
@@ -7627,6 +7699,12 @@ export const strings = {
       'Файлы в этих папках не попадают в недавние, поиск и восстановление сеанса.',
     setExcludedFoldersAdd: 'Добавить папку…',
     setExcludedFoldersEmpty: 'Нет исключённых папок',
+    setPerformanceMode: 'Режим работы',
+    setPerformanceAuto: 'Автоматически',
+    setPerformanceSaver: 'Экономия памяти',
+    setPerformanceFast: 'Быстрое переключение',
+    setPerformanceDesc:
+      'Автоматический режим учитывает ресурсы устройства при загрузке книг и переводе вкладок в сон. Экономия памяти уменьшает фоновое чтение.',
     setTabSleep: 'Усыплять неактивные вкладки',
     setTabSleepDesc:
       'Когда открыто много вкладок, давно не просматриваемые освобождают память и заново открывают файл при возврате. Вкладки с несохранёнными изменениями и закреплённые не усыпляются.',
@@ -8245,6 +8323,12 @@ export const strings = {
       'الملفات في هذه المجلدات لا تظهر في الأخيرة ولا في البحث ولا في استعادة الجلسة.',
     setExcludedFoldersAdd: 'إضافة مجلد…',
     setExcludedFoldersEmpty: 'لا توجد مجلدات مستبعدة',
+    setPerformanceMode: 'وضع الأداء',
+    setPerformanceAuto: 'تلقائي',
+    setPerformanceSaver: 'توفير الذاكرة',
+    setPerformanceFast: 'تبديل سريع',
+    setPerformanceDesc:
+      'يضبط الوضع التلقائي التحميل المسبق وسكون علامات التبويب حسب الجهاز. يقلل وضع توفير الذاكرة القراءة في الخلفية.',
     setTabSleep: 'إسبات علامات التبويب غير النشطة',
     setTabSleepDesc:
       'عند فتح علامات تبويب كثيرة، تحرّر التي لم تطّلع عليها منذ فترة ذاكرتها وتعيد فتح ملفها عند عودتك. علامات التبويب ذات التغييرات غير المحفوظة أو المثبّتة لا تُسبَت أبدًا.',
@@ -8847,6 +8931,12 @@ export const strings = {
     setRestoreSession: 'Reabrir os documentos da última vez',
     setRestoreSessionDesc:
       'Os documentos abertos ao fechar o BigDogOffice são reabertos automaticamente na próxima vez que ele for iniciado.',
+    setPerformanceMode: 'Desempenho',
+    setPerformanceAuto: 'Automático',
+    setPerformanceSaver: 'Economizar memória',
+    setPerformanceFast: 'Troca rápida',
+    setPerformanceDesc:
+      'O modo automático adapta o pré-carregamento e a suspensão de guias ao dispositivo. A economia de memória reduz leituras em segundo plano.',
     setTabSleep: 'Suspender separadores inativos',
     setExcludedFolders: 'Pastas excluídas',
     setExcludedFoldersDesc:
@@ -9467,6 +9557,12 @@ export const strings = {
       'I file in queste cartelle restano fuori da recenti, ricerca e ripristino della sessione.',
     setExcludedFoldersAdd: 'Aggiungi cartella…',
     setExcludedFoldersEmpty: 'Nessuna cartella esclusa',
+    setPerformanceMode: 'Prestazioni',
+    setPerformanceAuto: 'Automatico',
+    setPerformanceSaver: 'Risparmio memoria',
+    setPerformanceFast: 'Passaggio rapido',
+    setPerformanceDesc:
+      'La modalità automatica regola precaricamento e sospensione delle schede in base al dispositivo. Il risparmio memoria riduce le letture in background.',
     setTabSleep: 'Sospendi le schede inattive',
     setTabSleepDesc:
       'Con molte schede aperte, quelle che non guardi da un po’ liberano la memoria e riaprono il file al tuo ritorno. Le schede con modifiche non salvate o fissate non vengono mai sospese.',
@@ -10083,6 +10179,12 @@ export const strings = {
       'Pliki w tych folderach nie trafiają do ostatnich, wyszukiwania i przywracania sesji.',
     setExcludedFoldersAdd: 'Dodaj folder…',
     setExcludedFoldersEmpty: 'Brak wykluczonych folderów',
+    setPerformanceMode: 'Tryb wydajności',
+    setPerformanceAuto: 'Automatyczny',
+    setPerformanceSaver: 'Oszczędzanie pamięci',
+    setPerformanceFast: 'Szybkie przełączanie',
+    setPerformanceDesc:
+      'Tryb automatyczny dostosowuje wczytywanie i usypianie kart do urządzenia. Oszczędzanie pamięci ogranicza odczyty w tle.',
     setTabSleep: 'Usypiaj nieaktywne karty',
     setTabSleepDesc:
       'Gdy otwartych jest wiele kart, te dawno nieoglądane zwalniają pamięć i ponownie otwierają plik po powrocie. Karty z niezapisanymi zmianami lub przypięte nigdy nie są usypiane.',
@@ -10915,6 +11017,12 @@ export const strings = {
       'Soubory v těchto složkách se nezobrazují v nedávných, hledání ani v obnově relace.',
     setExcludedFoldersAdd: 'Přidat složku…',
     setExcludedFoldersEmpty: 'Žádné vyloučené složky',
+    setPerformanceMode: 'Režim výkonu',
+    setPerformanceAuto: 'Automaticky',
+    setPerformanceSaver: 'Úspora paměti',
+    setPerformanceFast: 'Rychlé přepnutí',
+    setPerformanceDesc:
+      'Automatika přizpůsobí přednačítání a uspávání karet zařízení. Úspora paměti omezí čtení na pozadí.',
     setTabSleep: 'Uspávat neaktivní karty',
     setTabSleepDesc:
       'Když je otevřeno mnoho karet, ty dlouho nezobrazené uvolní paměť a při návratu znovu otevřou soubor. Karty s neuloženými změnami nebo připnuté se nikdy neuspí.',
@@ -11304,6 +11412,12 @@ export const strings = {
       'Bestanden in deze mappen blijven buiten Recent, zoeken en sessieherstel.',
     setExcludedFoldersAdd: 'Map toevoegen…',
     setExcludedFoldersEmpty: 'Geen mappen uitgesloten',
+    setPerformanceMode: 'Prestatiemodus',
+    setPerformanceAuto: 'Automatisch',
+    setPerformanceSaver: 'Geheugen besparen',
+    setPerformanceFast: 'Snel schakelen',
+    setPerformanceDesc:
+      'Automatisch past het vooraf laden en de slaapstand van tabbladen aan uw apparaat aan. De spaarstand beperkt lezen op de achtergrond.',
     setTabSleep: 'Inactieve tabbladen laten slapen',
     setTabSleepDesc:
       'Als er veel tabbladen open zijn, geven tabbladen die u een tijd niet hebt bekeken hun geheugen vrij en openen ze het bestand opnieuw als u terugkeert. Tabbladen met niet-opgeslagen wijzigingen of vastgemaakte tabbladen slapen nooit.',
@@ -11917,6 +12031,12 @@ export const strings = {
       'Fail dalam folder ini tidak masuk senarai terkini, carian dan pemulihan sesi.',
     setExcludedFoldersAdd: 'Tambah folder…',
     setExcludedFoldersEmpty: 'Tiada folder dikecualikan',
+    setPerformanceMode: 'Mod prestasi',
+    setPerformanceAuto: 'Automatik',
+    setPerformanceSaver: 'Jimat memori',
+    setPerformanceFast: 'Tukar pantas',
+    setPerformanceDesc:
+      'Mod automatik melaraskan pramuat dan penggantungan tab mengikut peranti. Jimat memori mengurangkan bacaan latar belakang.',
     setTabSleep: 'Tidurkan tab tidak aktif',
     setTabSleepDesc:
       'Apabila banyak tab dibuka, tab yang lama tidak dilihat melepaskan memorinya dan membuka semula failnya apabila anda kembali. Tab dengan perubahan belum disimpan atau yang disemat tidak akan tidur.',
@@ -12528,6 +12648,12 @@ export const strings = {
     setExcludedFoldersDesc: 'קבצים בתיקיות אלה לא יופיעו באחרונים, בחיפוש ובשחזור ההפעלה.',
     setExcludedFoldersAdd: 'הוסף תיקייה…',
     setExcludedFoldersEmpty: 'אין תיקיות שהוחרגו',
+    setPerformanceMode: 'מצב ביצועים',
+    setPerformanceAuto: 'אוטומטי',
+    setPerformanceSaver: 'חיסכון בזיכרון',
+    setPerformanceFast: 'מעבר מהיר',
+    setPerformanceDesc:
+      'המצב האוטומטי מתאים טעינה מוקדמת והשהיית כרטיסיות למכשיר. מצב חיסכון בזיכרון מפחית קריאה ברקע.',
     setTabSleep: 'השהה כרטיסיות לא פעילות',
     setTabSleepDesc:
       'כשפתוחות כרטיסיות רבות, כרטיסיות שלא נצפו זמן מה משחררות את הזיכרון ופותחות מחדש את הקובץ כשחוזרים אליהן. כרטיסיות עם שינויים שלא נשמרו או מוצמדות לעולם לא מושהות.',
@@ -13127,6 +13253,12 @@ export const strings = {
       'इन फ़ोल्डर की फ़ाइलें हाल की सूची, खोज और सत्र पुनर्स्थापना में नहीं आतीं।',
     setExcludedFoldersAdd: 'फ़ोल्डर जोड़ें…',
     setExcludedFoldersEmpty: 'अभी कोई फ़ोल्डर बहिष्कृत नहीं है',
+    setPerformanceMode: 'प्रदर्शन मोड',
+    setPerformanceAuto: 'स्वचालित',
+    setPerformanceSaver: 'मेमोरी बचत',
+    setPerformanceFast: 'तेज़ बदलाव',
+    setPerformanceDesc:
+      'स्वचालित मोड डिवाइस के अनुसार प्रीलोड और टैब स्लीप समायोजित करता है। मेमोरी बचत से बैकग्राउंड रीड कम होती हैं।',
     setTabSleep: 'निष्क्रिय टैब को सुलाएँ',
     setTabSleepDesc:
       'कई टैब खुले होने पर, जिन्हें आपने कुछ समय से नहीं देखा वे मेमोरी छोड़ देते हैं और लौटने पर फ़ाइल फिर खोलते हैं। बिना सहेजे बदलाव वाले या पिन किए गए टैब कभी नहीं सोते।',
@@ -13727,6 +13859,12 @@ export const strings = {
     setExcludedFoldersDesc: '這些資料夾下的檔案不會進入最近清單、搜尋與工作階段還原。',
     setExcludedFoldersAdd: '新增資料夾…',
     setExcludedFoldersEmpty: '尚未排除任何資料夾',
+    setPerformanceMode: '效能模式',
+    setPerformanceAuto: '自動',
+    setPerformanceSaver: '節省記憶體',
+    setPerformanceFast: '優先快速切換',
+    setPerformanceDesc:
+      '自動模式會依裝置資源調整試算表預先載入與分頁休眠。節省記憶體會減少背景預讀。',
     setTabSleep: '休眠閒置的標籤頁',
     setTabSleepDesc:
       '開啟的標籤頁多到一定數量後，長時間未查看的會釋放記憶體；回到它時會重新開啟檔案。有未儲存變更或已釘選的標籤頁不會休眠。',

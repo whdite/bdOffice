@@ -63,11 +63,14 @@ export async function checkExplorerCall(
     typeof p === 'string' &&
     p.length > 0 &&
     !/^[\\/]{2}/.test(p) &&
-    !/[:\x00]/.test(p.slice(win32.parse(p).root.length))
+    !p.includes('\0') &&
+    !p.slice(win32.parse(p).root.length).includes(':')
   if (!local(scope.folder)) return 'Use a local output directory.'
   const directory = await canonical(scope.folder)
   if (relative(directory, scope.folder)) return 'The Explorer output folder changed.'
   const read = async (p: unknown) => local(p) && allowed(await canonical(p))
+  if (name === 'docx.create' && input.copyFrom !== undefined && !(await read(input.copyFrom)))
+    return 'Select the original document as an input.'
   if (officeWorkflow(name)) {
     if (!Array.isArray(input.files) || !input.files.length)
       return 'Supply the selected source files.'

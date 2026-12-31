@@ -4,7 +4,8 @@ import { CliError, EXIT } from './result'
 /** Clip to `max` characters; the marker names how much is missing so a reader can decide whether to fetch it. */
 export function clipText(text: string, max: number): { text: string; truncated: boolean } {
   if (text.length <= max) return { text, truncated: false }
-  return { text: `${text.slice(0, max)}…(+${text.length - max} chars)`, truncated: true }
+  const end = max > 0 && /[\ud800-\udbff]/.test(text[max - 1]!) ? max - 1 : max
+  return { text: `${text.slice(0, end)}…(+${text.length - end} chars)`, truncated: true }
 }
 
 /** `--full` lifts the cap, `--max-chars n` moves it. */

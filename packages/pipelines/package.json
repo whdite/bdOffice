@@ -26,6 +26,7 @@
   "dependencies": {
     "@genoffice/agent-core": "*",
     "@genoffice/file-parse": "*",
+    "@genoffice/office-core": "*",
     "@genoffice/pptx-engine": "*",
     "@genoffice/pptx-render": "*",
     "@genoffice/zip-gate": "*",

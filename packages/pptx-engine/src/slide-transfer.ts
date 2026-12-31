@@ -9,7 +9,7 @@
 /// paste does.
 
 import { PackageArchive, relsPathFor, resolveTarget, type Relationship } from './zip'
-import { hasContentTypeOverride, maxRelationshipIdNumber } from './xml-utils'
+import { bindPartNamespaces, hasContentTypeOverride, maxRelationshipIdNumber } from './xml-utils'
 
 const LAYOUT_REL = '/slideLayout'
 const NOTES_REL = '/notesSlide'
@@ -440,7 +440,7 @@ function registerMaster(archive: PackageArchive, masterPath: string): boolean {
   archive.entries.set(
     PRES_PATH,
     Buffer.from(
-      pres.replace(
+      bindPartNamespaces(pres).replace(
         '</p:sldMasterIdLst>',
         `<p:sldMasterId id="${maxId + 1}" r:id="${rid}"/></p:sldMasterIdLst>`,
       ),

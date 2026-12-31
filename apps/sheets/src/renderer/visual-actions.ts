@@ -3,13 +3,18 @@
  * the App component passes a VisualActionContext built fresh per call so
  * refs and state never go stale.
  */
+import { chartNumbers, validateScatterTrends } from '@genoffice/xlsx-gateway/domain/chart-trendline'
 import { columnLabel, parseAddress, parseRange } from '@genoffice/xlsx-gateway/domain/cell-address'
 import {
   hasNumericYearAxis,
   recommendCharts,
   type ChartRecommendations,
 } from '@genoffice/xlsx-gateway/domain/chart-recommend'
-import { buildChartVisual, chartDataFromValues } from '@genoffice/xlsx-gateway/domain/chart-visual'
+import {
+  applyChartStateEdit,
+  buildChartVisual,
+  chartDataFromValues,
+} from '@genoffice/xlsx-gateway/domain/chart-visual'
 import type { InMemoryWorkbookAdapter } from '@genoffice/xlsx-gateway/domain/in-memory-workbook'
 import { buildPivotChartData } from '@genoffice/xlsx-gateway/domain/pivot-chart'
 import type {
@@ -225,7 +230,7 @@ export async function handleInsertChart(
   // Scatter reads its X values from the first data vector.
   let parsed = chartDataFromValues(
     values,
-    chartKind === 'scatter' ? { numericCategoryColumn: true } : undefined,
+    chartKind === 'scatter' ? { numericCategoryColumn: true, scatter: true } : undefined,
   )
   if (!parsed) {
     ctx.setMessage(t('appChartNeedsNumericColumn'))
@@ -276,10 +281,12 @@ export async function handleInsertChart(
         ? { barDirection: chartKind === 'bar' ? 'bar' : 'col' }
         : {}),
       title: parsed.series.length === 1 && parsed.series[0] ? parsed.series[0].name : 'Chart Title',
+      ...(chartKind === 'scatter' ? { scatterStyle: 'marker' } : {}),
       series: parsed.series.map((series) => ({
         name: series.name,
         categories: parsed.categories,
         values: series.values,
+        ...(series.blanks?.length ? { blanks: series.blanks } : {}),
         ...(parsed.byRow
           ? {
               valuesRef: a1RowRangeRef(
@@ -500,13 +507,28 @@ export async function buildAiChartEdit(
   const edit: ChartEditData = {
     ...(op.title !== undefined ? { title: op.title } : {}),
     ...(op.chartType !== undefined ? { chartType: op.chartType } : {}),
+    ...(op.trendlines ? { trendlines: op.trendlines } : {}),
     ...(op.seriesColors ? { seriesColors: op.seriesColors } : {}),
     ...(op.legend !== undefined ? { legend: op.legend } : {}),
     ...(op.dataLabels !== undefined ? { dataLabels: op.dataLabels } : {}),
     ...(op.grouping !== undefined ? { grouping: op.grouping } : {}),
     ...(op.axisTitles !== undefined ? { axisTitles: op.axisTitles } : {}),
   }
-  if (!op.seriesData || op.seriesData.length === 0) return edit
+  const checked = (candidate: ChartEditData) => {
+    if (op.trendlines) {
+      const found = [...state.file.visuals, ...state.editJournal.visualAdds].find(
+        (v) => v.chartPath === op.chartPath || v.id === op.chartPath,
+      )
+      if (!found?.chart) throw Error('Trendline target chart not found.')
+      const current = applyChartStateEdit(
+        found.chart,
+        state.editJournal.chartEdits.get(op.chartPath),
+      )
+      validateScatterTrends(applyChartStateEdit(current, candidate), op.trendlines)
+    }
+    return candidate
+  }
+  if (!op.seriesData || op.seriesData.length === 0) return checked(edit)
   const runtime = ctx.univerRef.current
   const chartSheetId = [...state.file.visuals, ...state.editJournal.visualAdds].find(
     (candidate) => candidate.chartPath === op.chartPath || candidate.id === op.chartPath,
@@ -529,10 +551,7 @@ export async function buildAiChartEdit(
       ...(entry.valuesRange === undefined
         ? {}
         : {
-            values: (await vector(entry.valuesRange)).map((value) => {
-              const numeric = typeof value === 'number' ? value : Number(String(value ?? '').trim())
-              return Number.isFinite(numeric) ? numeric : 0
-            }),
+            ...chartNumbers(await vector(entry.valuesRange)),
             valuesRef: absRangeRef(target.getSheetName(), entry.valuesRange),
           }),
       ...(entry.categoriesRange === undefined
@@ -543,7 +562,7 @@ export async function buildAiChartEdit(
           }),
     })
   }
-  return { ...edit, series }
+  return checked({ ...edit, series })
 }
 
 /// AI add_image: same visual pipeline as the picker-based insert, sized
@@ -638,6 +657,7 @@ export async function insertAiChartVisual(
     sheetId: op.sheetId,
     sheetName: target.getSheetName(),
     chartType: op.chartType,
+    trendlines: op.trendlines,
     dataRange: op.dataRange,
     title: op.title,
     anchorCell: op.anchorCell,

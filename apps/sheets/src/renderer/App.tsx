@@ -167,6 +167,7 @@ import {
 import { imageGenerationAvailable, type AiSettings } from '@genoffice/ai-provider/browser'
 import { sendRoute } from '../ai/agent-configured'
 import { type WorkbookOperation } from '../domain/workbook-dsl'
+import { livePresentationOperations } from '@genoffice/xlsx-gateway/domain/worksheet-presentation'
 import {
   columnLabel,
   parseAddress,
@@ -460,8 +461,6 @@ import { registerExcelJumpNav } from './excel-jump-nav'
 import { registerEditorWordJump } from './editor-word-jump'
 import {
   registerExcelShortcuts,
-  SELECT_SHEET_END_ID,
-  SELECT_SHEET_HOME_ID,
 } from './excel-shortcuts'
 import { InsertDeleteCellsDialog } from './InsertDeleteCellsDialog'
 import { runCellsChoice } from './insert-delete-cells'
@@ -2022,13 +2021,6 @@ export function App({
 
   async function handleAddPastedImage(data: ArrayBuffer, ext: string): Promise<void> {
     mergeAttachments(await window.desktopApi.addPastedImage(data, ext))
-  }
-
-  /** Files handed over with a request join the composer first, so the send that follows consumes them like picked ones. */
-  function handleAttach(files: readonly AttachmentMeta[]): void {
-    const seen = new Set(attachmentsRef.current.map((a) => a.path))
-    attachmentsRef.current = [...attachmentsRef.current, ...files.filter((a) => !seen.has(a.path))]
-    setAttachments(attachmentsRef.current)
   }
 
   function handleRemoveAttachment(path: string): void {
@@ -6315,6 +6307,7 @@ export function App({
         if (invalid) return { ok: false, changed: 0, effect: 'not_applied', description: invalid }
         const kind = typeof command.kind === 'string' ? command.kind : 'edit'
         let operation: Record<string, unknown>
+        let presentation: WorkbookOperation[] = []
         if (kind === 'insert_sheet') {
           operation = { op: 'add_sheet', name: command.name }
         } else if (kind === 'edit_chart') {
@@ -6325,6 +6318,7 @@ export function App({
             ...(command.chartType === undefined ? {} : { chartType: command.chartType }),
             ...(command.legend === undefined ? {} : { legend: command.legend }),
             ...(command.seriesColors === undefined ? {} : { seriesColors: command.seriesColors }),
+            ...(command.trendlines === undefined ? {} : { trendlines: command.trendlines }),
           }
         } else {
           let sheet
@@ -6351,12 +6345,25 @@ export function App({
               description: error instanceof Error ? error.message : `Invalid range: ${rawRange}`,
             }
           }
+          if (command.formats !== undefined || command.columnWidths !== undefined) {
+            try {
+              presentation = livePresentationOperations(sheet.id, command, bounds)
+            } catch (error) {
+              return {
+                ok: false,
+                changed: 0,
+                effect: 'not_applied',
+                description: error instanceof Error ? error.message : 'Invalid worksheet styles.',
+              }
+            }
+          }
           if (kind === 'create_chart') {
             operation = {
               op: 'add_chart',
               sheetId: sheet.id,
               chartType: command.chartType,
               dataRange: rawRange,
+              ...(command.trendlines === undefined ? {} : { trendlines: command.trendlines }),
               ...(command.title === undefined ? {} : { title: command.title }),
               ...(command.anchorCell === undefined ? {} : { anchorCell: command.anchorCell }),
             }
@@ -6466,7 +6473,7 @@ export function App({
                 return {
                   ok: false,
                   changed: 0,
-                  description: `Spreadsheet values must match the selected range (${expectedRows}x${expectedColumns}).`,
+                  description: `Spreadsheet values must match the selected range (${expectedRows}x${expectedColumns}). Received ${values.length} rows; check the width of each row before retrying.`,
                 }
               }
               Object.assign(operation, {
@@ -6478,7 +6485,7 @@ export function App({
           }
         }
         const proposal = proposeOperations(
-          [operation as WorkbookOperation],
+          [operation as WorkbookOperation, ...presentation],
           'Workspace Agent workbook edit',
         )
         if (!proposal.ok)
@@ -6768,6 +6775,8 @@ export function App({
       currentType,
       canEdit: !state || live.chartPath !== undefined || live.id.startsWith('added-'),
       isPie,
+      isScatter:
+        currentChart.chartTypes.length === 1 && currentChart.chartTypes[0] === 'scatterChart',
       hasAxes: currentType !== null && !isPie,
       // A pending conversion always lands on a labelable family.
       canLabel: pending?.chartType !== undefined || chartSupportsDataLabels(live.chart.chartTypes),
@@ -6968,8 +6977,10 @@ export function App({
           onClose={() => setViewImage(null)}
         />
       )}
-      {chartDialog && chartDialogTarget && chartDialog.kind === 'format' && (
+      {chartDialog && chartDialogTarget && chartDialog.kind !== 'select-data' && (
         <ChartFormatPane
+          key={chartDialog.editKey}
+          trendsOnly={chartDialog.kind === 'trendlines'}
           chart={chartDialogTarget.chart}
           element={
             chartElement?.visualId === chartDialogTarget.visualId ? chartElement.element : null

@@ -9,7 +9,7 @@ export { docxToText } from './docx'
 export { pptToText } from './ppt'
 export { pptxToText } from './pptx'
 export { xlsxToText } from './xlsx'
-export { pdfPagesToText, pdfToText, type PdfToTextOptions } from './pdf'
+export { pdfPagesToText, pdfTextWindow, pdfToText, type PdfToTextOptions } from './pdf'
 export {
   configureWorkbookImportConverter,
   convertOfficeImport,

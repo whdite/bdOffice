@@ -17,6 +17,7 @@ export default defineConfig({
           '@genoffice/file-parse',
           '@genoffice/electron-utils',
           '@genoffice/i18n',
+          '@genoffice/office-core',
           '@genoffice/pptx-render',
           '@genoffice/xlsx-gateway',
         ],

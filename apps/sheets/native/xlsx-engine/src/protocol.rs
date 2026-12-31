@@ -33,6 +33,10 @@ pub enum Command {
         path: PathBuf,
         #[serde(default)]
         progressive: bool,
+        // A scheduling hint only. It does not change what can be read or
+        // increase parser limits. Older hosts keep the original schedule.
+        #[serde(default, rename = "memorySaver")]
+        memory_saver: bool,
         #[serde(default = "default_locale")]
         locale: String,
         #[serde(default, rename = "shortDateFormat")]
@@ -538,6 +542,7 @@ pub fn handle_request(
         Command::Open {
             path,
             progressive,
+            memory_saver,
             locale,
             short_date_format,
         } => {
@@ -551,6 +556,7 @@ pub fn handle_request(
                     &locale,
                     short_date_format.as_deref(),
                     progressive,
+                    memory_saver,
                     &in_flight_cancelled,
                 )
                 .and_then(to_json_value)

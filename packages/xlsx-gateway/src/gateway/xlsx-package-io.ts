@@ -92,6 +92,8 @@ export interface ArchiveClient {
 }
 
 export interface StreamingSaveRequest {
+  /** A verifier may pin the checked revisions across readback and Windows lock retries. */
+  readonly inspectStaged?: (staged: string) => Promise<void | (() => Promise<void>)>
   /** Optional complete package witness, consumed only after promotion. */
   readonly prepareWitness?: (staged: string) => Promise<(() => void) | undefined>
   readonly client: ArchiveClient
@@ -258,6 +260,7 @@ export async function saveWorkbookViaSidecar(
       throw new Error('The workbook changed on disk while saving — aborted.')
     }
     assertManifestPreserved(plan, result.beforeEntries, result.afterEntries)
+    const recheck = await request.inspectStaged?.(temporaryTarget)
 
     let publish: (() => void) | undefined
     if (
@@ -295,7 +298,7 @@ export async function saveWorkbookViaSidecar(
       publish = await request.prepareWitness(temporaryTarget)
     }
 
-    await promoteFileAtomically(temporaryTarget, request.targetPath)
+    await promoteFileAtomically(temporaryTarget, request.targetPath, recheck || undefined)
     publish?.()
     return {
       touchedEntries: plan.touchedEntries,
@@ -484,9 +487,14 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  * Excel) still fails: surface an actionable message instead of the raw errno,
  * keyed by a stable substring for the renderer's save-error localization table.
  */
-export async function promoteFileAtomically(temporaryPath: string, path: string): Promise<void> {
+export async function promoteFileAtomically(
+  temporaryPath: string,
+  path: string,
+  recheck?: () => Promise<void>,
+): Promise<void> {
   await syncFileBestEffort(temporaryPath)
   for (let attempt = 0; ; attempt += 1) {
+    await recheck?.()
     try {
       await rename(temporaryPath, path)
       return
@@ -497,14 +505,19 @@ export async function promoteFileAtomically(temporaryPath: string, path: string)
       await sleep(50 * 2 ** attempt)
     }
   }
-  await copyOverLockedTarget(temporaryPath, path)
+  await copyOverLockedTarget(temporaryPath, path, recheck)
   await unlink(temporaryPath).catch(() => {})
 }
 
 const lockedTargetError = (path: string, cause: unknown) =>
   new Error(`The save target is locked by another program: ${path}`, { cause })
 
-async function copyOverLockedTarget(temporaryPath: string, path: string): Promise<void> {
+async function copyOverLockedTarget(
+  temporaryPath: string,
+  path: string,
+  recheck?: () => Promise<void>,
+): Promise<void> {
+  await recheck?.()
   const before = await stat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
     throw error
@@ -517,6 +530,14 @@ async function copyOverLockedTarget(temporaryPath: string, path: string): Promis
       const code = (error as NodeJS.ErrnoException).code ?? ''
       throw RETRYABLE_RENAME_CODES.has(code) ? lockedTargetError(path, error) : error
     }
+  }
+  // A changed target cannot be restored from the backup either. No write
+  // has occurred yet, so keep the new user copy and discard only our backup.
+  try {
+    await recheck?.()
+  } catch (error) {
+    if (backup) await unlink(backup).catch(() => {})
+    throw error
   }
   try {
     await copyInPlace(temporaryPath, path)

@@ -2,6 +2,9 @@
 /// OOXML parts: a chart part, a drawing part (created or extended), the
 /// worksheet/drawing relationships, and the [Content_Types].xml overrides.
 
+import { scatterCoordinates } from '../domain/chart-trendline'
+import { seriesTrendlinesSchema, type ChartTrendline } from '../shared/chart-trendlines'
+import { scatterPointXml, trendlineXml } from './xlsx-chart-trendlines'
 import { ensureRelationshipNamespace } from './xlsx-namespace'
 import { nextFreeRelationshipId } from './xlsx-sheets'
 
@@ -19,6 +22,8 @@ export interface DrawingAnchor {
 }
 
 export interface ChartAddSeries {
+  readonly trendlines?: ChartTrendline[] | undefined
+  readonly blanks?: number[] | undefined
   readonly name: string
   readonly categories: readonly string[]
   readonly values: readonly number[]
@@ -40,6 +45,7 @@ export interface ChartAddSeries {
 }
 
 export interface ChartAdd {
+  readonly scatterStyle?: 'marker' | 'lineMarker' | undefined
   /// 'combo' plots the last series as a line on a secondary right axis, the
   /// rest as clustered columns (single series degrades to plain columns).
   readonly chartType:
@@ -550,6 +556,8 @@ function paletteArgb(index: number): string {
 }
 
 export function buildChartXml(chart: ChartAdd): string {
+  if (chart.chartType !== 'scatter' && chart.series.some((s) => s.trendlines?.length))
+    throw new VisualAddError('Trendline editing requires a scatter chart.')
   const isPieLike = chart.chartType === 'pie' || chart.chartType === 'doughnut'
   const isScatter = chart.chartType === 'scatter'
   const isCombo = chart.chartType === 'combo'
@@ -561,7 +569,7 @@ export function buildChartXml(chart: ChartAdd): string {
   const seriesXml = chart.series
     .map((series, index) =>
       isScatter
-        ? buildScatterSeriesXml(series, index)
+        ? buildScatterSeriesXml(series, index, chart.scatterStyle === 'marker')
         : buildSeriesXml(series, index, chart.chartType),
     )
     .join('')
@@ -675,7 +683,7 @@ export function buildChartXml(chart: ChartAdd): string {
       : isScatter
         ? /// XY scatter plots against two value axes (X on bottom, Y on left)
           /// instead of the category + value pair the other plots use.
-          `<c:scatterChart><c:scatterStyle val="lineMarker"/>${seriesXml}${dLbls}` +
+          `<c:scatterChart><c:scatterStyle val="${chart.scatterStyle === 'marker' ? 'marker' : 'lineMarker'}"/>${seriesXml}${dLbls}` +
           `<c:axId val="${axCat}"/><c:axId val="${axVal}"/>` +
           '</c:scatterChart>' +
           `<c:valAx><c:axId val="${axCat}"/><c:scaling><c:orientation val="minMax"/></c:scaling>` +
@@ -885,36 +893,45 @@ function dataPointsXml(
 /// Scatter series plot X/Y number pairs (`c:xVal` + `c:yVal`) rather than
 /// category + value. Categories become the X values when they are all
 /// numeric; otherwise ordinals 0,1,2,… stand in.
-function buildScatterSeriesXml(series: ChartAddSeries, index: number): string {
-  const categories = series.categories.slice(0, series.values.length)
-  const numericCategories = categories.map((value) => Number(value))
-  const categoriesAreNumeric =
-    categories.length === series.values.length &&
-    categories.length > 0 &&
-    numericCategories.every((value) => Number.isFinite(value))
-  const xValues = categoriesAreNumeric ? numericCategories : series.values.map((_, i) => i)
+function buildScatterSeriesXml(
+  series: ChartAddSeries,
+  index: number,
+  markersOnly: boolean,
+): string {
+  const color = series.color ?? `#${paletteArgb(index)}`
+  const { xValues, ordinal } = scatterCoordinates(series.categories, series.values.length)
+  const trendlines = series.trendlines
+    ? seriesTrendlinesSchema
+        .parse(series.trendlines)
+        .map((line) => trendlineXml(line))
+        .join('')
+    : ''
   const xVal =
     '<c:xVal>' +
-    (categoriesAreNumeric && series.categoriesRef
+    (!ordinal && series.categoriesRef
       ? `<c:numRef><c:f>${escapeXmlText(series.categoriesRef)}</c:f>` +
         `<c:numCache><c:formatCode>General</c:formatCode>` +
-        `${pointCount(xValues.length)}${numPoints(xValues)}</c:numCache></c:numRef>`
-      : `<c:numLit>${pointCount(xValues.length)}${numPoints(xValues)}</c:numLit>`) +
+        `${pointCount(xValues.length)}${scatterPointXml(xValues)}</c:numCache></c:numRef>`
+      : `<c:numLit>${pointCount(xValues.length)}${scatterPointXml(xValues)}</c:numLit>`) +
     '</c:xVal>'
   const yVal =
     '<c:yVal>' +
     (series.valuesRef
       ? `<c:numRef><c:f>${escapeXmlText(series.valuesRef)}</c:f>` +
         `<c:numCache><c:formatCode>General</c:formatCode>` +
-        `${pointCount(series.values.length)}${numPoints(series.values)}</c:numCache></c:numRef>`
-      : `<c:numLit>${pointCount(series.values.length)}${numPoints(series.values)}</c:numLit>`) +
+        `${pointCount(series.values.length)}${scatterPointXml(series.values, series.blanks)}</c:numCache></c:numRef>`
+      : `<c:numLit>${pointCount(series.values.length)}${scatterPointXml(series.values, series.blanks)}</c:numLit>`) +
     '</c:yVal>'
   return (
     '<c:ser>' +
     `<c:idx val="${index}"/><c:order val="${index}"/>` +
     `<c:tx><c:v>${escapeXmlText(series.name)}</c:v></c:tx>` +
-    seriesColorXml(series.color ?? `#${paletteArgb(index)}`, true) +
+    (markersOnly
+      ? seriesColorXml(color, false).replace('</c:spPr>', '<a:ln><a:noFill/></a:ln></c:spPr>') +
+        '<c:marker><c:symbol val="circle"/><c:size val="5"/></c:marker>'
+      : seriesColorXml(color, true)) +
     dataPointsXml(series.pointColors, series.pointExplosions) +
+    trendlines +
     xVal +
     yVal +
     '</c:ser>'

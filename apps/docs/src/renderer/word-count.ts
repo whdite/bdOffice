@@ -7,6 +7,7 @@
  * Asian-character figure.
  */
 
+import { selectedCells } from './editor/cell-selection-ranges'
 import { eqLayoutText } from './editor/eq-layout'
 import {
   computeListMarkerInfos,
@@ -145,6 +146,21 @@ export function selectedWordCount(
   selection: Selection,
   defs?: Map<string, NumberingDef> | null,
 ): number {
+  const cells = selectedCells(selection)
+  if (cells) {
+    let labels = 0,
+      cell = 0
+    for (const label of listLabels(doc, defs)) {
+      const pos = label.pos + 1
+      while (cell < cells.length && cells[cell]!.to <= pos) cell++
+      if (cell === cells.length) break
+      if (cells[cell]!.from <= pos) labels += countWords(label.text)
+    }
+    return cells.reduce(
+      (count, s) => count + countWords(doc.textBetween(s.from, s.to, ' ', leafTextForWordCount)),
+      labels,
+    )
+  }
   // the same leaf reader as the total: an inline formula's text counts in both
   const text = doc.textBetween(selection.from, selection.to, ' ', leafTextForWordCount)
   if (selection.empty) return countWords(text)

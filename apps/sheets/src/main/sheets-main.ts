@@ -1,3 +1,4 @@
+import { checkOfficeOutput } from '@genoffice/office-core'
 import {
   readUiThemePreference,
   registerStandaloneThemeIpc,
@@ -5183,6 +5184,7 @@ async function writeWorkbookTo(
   let mutation: Awaited<ReturnType<typeof saveWorkbookViaSidecar>>
   try {
     mutation = await saveWorkbookViaSidecar({
+      inspectStaged: (staged) => checkOfficeOutput(plainTargetPath, { staged }),
       prepareWitness: async (staged) => {
         const witness = await witnessStagedFile(staged)
         return witness ? () => publishSaveWitness(plainTargetPath, witness) : undefined
