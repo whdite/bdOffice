@@ -287,6 +287,11 @@ export const AI_PROVIDER_ADAPTERS: Partial<Record<AiProviderId, ProviderAdapter>
       anthropic: /^(minimax-|qwen3\.8-flash$)/,
     }),
   },
+  'aiapi-network': {
+    meta: metaOf('aiapi-network'),
+    capabilities: { auth: 'api-key', vision: true },
+    resolveEndpoint: fixedEndpoint('openai-compatible', 'https://api.aiapi.network/v1'),
+  },
   custom: {
     meta: metaOf('custom'),
     capabilities: { auth: 'api-key', vision: true },

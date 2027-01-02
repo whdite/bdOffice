@@ -190,6 +190,7 @@ export function apiEfforts(provider: string, model: string): ReasoningLevel[] {
       'opper',
       'opencode-zen',
       'opencode-go',
+      'aiapi-network',
     ].includes(provider)
   )
     return []
