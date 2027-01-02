@@ -256,6 +256,14 @@ export const AI_PROVIDERS: AiProviderMeta[] = [
     keyPlaceholder: 'API Key',
   },
   {
+    id: 'aiapi-network',
+    label: 'AI API (aiapi.network)',
+    // Ids as listed at aiapi.network/models (2027-01-02); all three take images.
+    models: ['glm-5.3-flash', 'glm-5.4', 'gpt-6.1-terra'],
+    defaultModel: 'glm-5.3-flash',
+    keyPlaceholder: 'aiapi_...',
+  },
+  {
     id: 'custom',
     label: 'Custom',
     models: [],

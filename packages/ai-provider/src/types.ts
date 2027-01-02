@@ -25,6 +25,7 @@ export type AiProviderId =
   | 'opper'
   | 'opencode-zen'
   | 'opencode-go'
+  | 'aiapi-network'
   | 'custom'
 
 export interface AiProviderConfig {
